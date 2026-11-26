@@ -202,7 +202,7 @@ def _strokes(root) -> list[tuple[tuple[float, float], tuple[float, float], int]]
             pieces.append((tail, head, order[id(arrow)]))
     for curve in root.iter('curve'):
         k = order[id(curve)]
-        v = [float(x) for x in curve.get('CurvePoints', '').split()]
+        v = _curve_floats(curve)
         pts = list(zip(v[0::2], v[1::2]))
         # CurvePoints are (in-handle, anchor, out-handle) triples: one cubic Bezier per pair of anchors.
         triples = [pts[i:i + 3] for i in range(0, len(pts) - 2, 3)]
@@ -222,7 +222,7 @@ def _knockouts(root) -> list[tuple[tuple[float, float, float, float], int]]:
         if el.tag not in ('curve', 'graphic') or el.get('FillType') != 'Solid' or el.get('color', '0') not in white:
             continue
         if el.tag == 'curve':
-            v = [float(x) for x in el.get('CurvePoints', '').split()]
+            v = _curve_floats(el)
             xs, ys = v[0::2], v[1::2]
             if not xs:
                 continue
@@ -322,7 +322,7 @@ def _curved_arrows(root) -> list[tuple[str, list[tuple[float, float]]]]:
         heads = [curve.get(end, 'None') != 'None' for end in ('ArrowheadHead', 'ArrowheadTail')]
         if not any(heads):
             continue
-        v = [float(x) for x in curve.get('CurvePoints', '').split()]
+        v = _curve_floats(curve)
         pts3 = list(zip(v[0::2], v[1::2]))
         triples = [pts3[i:i + 3] for i in range(0, len(pts3) - 2, 3)]
         pts = []
@@ -387,7 +387,7 @@ def _overlay_outlines(root) -> list[tuple[str, list[tuple[float, float]]]]:
         if not dashed or curve.get('FillType') \
                 or any(curve.get(end, 'None') != 'None' for end in ('ArrowheadHead', 'ArrowheadTail')):
             continue
-        v = [float(x) for x in curve.get('CurvePoints', '').split()]
+        v = _curve_floats(curve)
         pts = list(zip(v[0::2], v[1::2]))
         triples = [pts[i:i + 3] for i in range(0, len(pts) - 2, 3)]
         if len(triples) < 2:
@@ -559,21 +559,7 @@ def check_cdxml(source, *, profile: str = 'acs1996', palette: Iterable[str] | No
                                                      f'object(s) {" ".join(missing)}')
 
     # ---- constructs ChemDraw drops or renders blank
-    for curve in root.iter('curve'):
-        values = (curve.get('CurvePoints') or '').split()
-        # One triple (handle, point, handle) is six numbers and is the smallest curve
-        # ChemDraw draws; Clipware stationery is full of them and they render (deleting
-        # 13 of them from a native apparatus drawing changed 9k pixels). Only a count
-        # that is not a whole number of triples is dropped.
-        if len(values) % 6 or len(values) < 6:
-            _issue(errors, 'curve_points', f'<curve id="{curve.get("id")}"> has {len(values) // 2} points; ChemDraw '
-                                           'needs whole (handle, point, handle) triples and silently drops other curves')
-            continue
-        # A curve that states Closed or FillType but not CurveType is dropped from the native render
-        # (curves saved by ChemDraw itself carry none of the three and render fine).
-        if curve.get('CurveType') is None and (curve.get('Closed') is not None or curve.get('FillType') is not None):
-            _issue(errors, 'curve_type_missing', f'<curve id="{curve.get("id")}"> sets Closed/FillType without '
-                                                 'CurveType; ChemDraw drops such a curve from the native render')
+    _check_curves(root, errors, warnings, bond_length=rules['settings']['BondLength'])
     for arrow in root.iter('arrow'):
         try:
             head = float(arrow.get('HeadSize', '1000'))
@@ -667,3 +653,373 @@ def check_cdxml(source, *, profile: str = 'acs1996', palette: Iterable[str] | No
     return {'ok': not errors, 'file': str(path) if path else None, 'profile': profile, 'errors': errors,
             'warnings': warnings, 'summary': summary,
             'not_checked': 'chemical correctness (ring sizes, electron counts, stereo, identity): inspect the native render'}
+
+
+# ---- curve universal encoding and curved mechanism-arrow rules
+# CDXML CurveType bitmask (kCDXProp_Curve_Type):
+#   1 Closed, 2 Dashed, 4 Bold, 8 ArrowAtEnd (full), 16 ArrowAtStart (full),
+#   32 HalfArrowAtEnd (fishhook), 64 HalfArrowAtStart (fishhook),
+#   128 Filled (Solid), 256 Shaded, 512 Doubled.
+_CURVE_TYPE_CLOSED = 1
+_CURVE_TYPE_ARROW_HEAD_FULL = 8
+_CURVE_TYPE_ARROW_TAIL_FULL = 16
+_CURVE_TYPE_ARROW_HEAD_HALF = 32
+_CURVE_TYPE_ARROW_TAIL_HALF = 64
+_CURVE_TYPE_FILLED = 128
+_CURVE_TYPE_SHADED = 256
+_CURVE_TYPE_VALID_MASK = 0x03FF
+_CURVE_HEAD_ARROW_BITS = _CURVE_TYPE_ARROW_HEAD_FULL | _CURVE_TYPE_ARROW_HEAD_HALF
+_CURVE_TAIL_ARROW_BITS = _CURVE_TYPE_ARROW_TAIL_FULL | _CURVE_TYPE_ARROW_TAIL_HALF
+_CURVE_ARROW_BITS = _CURVE_HEAD_ARROW_BITS | _CURVE_TAIL_ARROW_BITS
+
+_CURVE_CLOSED_VALUES = frozenset({'yes', 'no'})
+_CURVE_FILL_VALUES = frozenset({'None', 'Solid', 'Shaded', 'Faded', 'Unspecified'})
+_CURVE_ARROWHEAD_VALUES = frozenset({'None', 'Full', 'HalfLeft', 'HalfRight'})
+_CURVE_ARROWHEAD_TYPE_VALUES = frozenset({'Solid', 'Hollow', 'Angle'})
+_CURVE_ACTIVE_HEADS = frozenset({'Full', 'HalfLeft', 'HalfRight'})
+
+
+def _curve_floats(curve) -> list[float]:
+    """Parse CurvePoints as finite floats; return [] on missing or malformed coordinates."""
+    tokens = (curve.get('CurvePoints') or '').split()
+    if not tokens:
+        return []
+    out: list[float] = []
+    for token in tokens:
+        try:
+            val = float(token)
+        except ValueError:
+            return []
+        if not math.isfinite(val):
+            return []
+        out.append(val)
+    return out
+
+
+def _fragment_anchors(root) -> list[tuple[float, float]]:
+    """Atom positions and bond midpoints of every <fragment> in the document."""
+    anchors: list[tuple[float, float]] = []
+    for fragment in root.iter('fragment'):
+        pos: dict[str, tuple[float, float]] = {}
+        for node in fragment.findall('n'):
+            raw = node.get('p')
+            if not raw:
+                continue
+            parts = raw.split()
+            if len(parts) < 2:
+                continue
+            try:
+                xy = (float(parts[0]), float(parts[1]))
+            except ValueError:
+                continue
+            if math.isfinite(xy[0]) and math.isfinite(xy[1]):
+                pos[node.get('id') or ''] = xy
+                anchors.append(xy)
+        for bond in fragment.findall('b'):
+            a = pos.get(bond.get('B') or '')
+            b = pos.get(bond.get('E') or '')
+            if a and b:
+                anchors.append(((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5))
+    return anchors
+
+
+def _point_to_line_distance(pt: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Perpendicular distance from ``pt`` to the segment ``a``-``b``."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dx, dy)
+    if length < 1e-9:
+        return math.dist(pt, a)
+    return abs(dy * (pt[0] - a[0]) - dx * (pt[1] - a[1])) / length
+
+
+def _classify_arrow_curve(
+    curve,
+    triples: list[list[tuple[float, float]]],
+    flags: int | None,
+    head_active: bool,
+    tail_active: bool,
+    anchors: list[tuple[float, float]],
+    bond_length: float,
+) -> dict[str, Any]:
+    """Identify whether an arrowhead <curve> is a confirmed curved mechanism arrow,
+    an ambiguous candidate with insufficient mechanism evidence, or non-mechanism."""
+    open_unfilled = (
+        curve.get('Closed') != 'yes'
+        and curve.get('FillType') in (None, 'None')
+        and not (flags is not None and (flags & (_CURVE_TYPE_CLOSED | _CURVE_TYPE_FILLED | _CURVE_TYPE_SHADED)))
+    )
+    single_ended = head_active != tail_active
+    n_triples = len(triples)
+    start_pt, end_pt = triples[0][1], triples[-1][1]
+    max_handle_offset = max(
+        max(math.dist(triple[0], triple[1]), math.dist(triple[2], triple[1]))
+        for triple in triples
+    )
+    interior_pts = [pt for triple in triples for pt in triple]
+    chord_sag = max((_point_to_line_distance(pt, start_pt, end_pt) for pt in interior_pts), default=0.0)
+    is_curved = chord_sag > 0.5 or max_handle_offset > 0.5
+    is_polyline_like = n_triples > 2 and max_handle_offset <= 0.1
+
+    if not open_unfilled or not single_ended:
+        return {
+            'kind': 'non_mechanism',
+            'evidence': 'non_mechanism',
+            'n_triples': n_triples,
+            'is_curved': is_curved,
+            'is_polyline_like': is_polyline_like,
+            'd_start': None,
+            'd_end': None,
+        }
+
+    anchor_radius = max(14.0, 1.15 * bond_length)
+    d_start = min((math.dist(start_pt, a) for a in anchors), default=None)
+    d_end = min((math.dist(end_pt, a) for a in anchors), default=None)
+    both_anchored = (
+        d_start is not None
+        and d_end is not None
+        and d_start <= anchor_radius
+        and d_end <= anchor_radius
+    )
+    evidence = 'confirmed' if both_anchored else 'insufficient'
+    return {
+        'kind': 'mechanism_arrow',
+        'evidence': evidence,
+        'n_triples': n_triples,
+        'is_curved': is_curved,
+        'is_polyline_like': is_polyline_like,
+        'd_start': d_start,
+        'd_end': d_end,
+        'anchor_radius': anchor_radius,
+    }
+
+
+def _expected_arrow_curve_type(head: str | None, tail: str | None) -> int:
+    expected = 0
+    if head == 'Full':
+        expected |= _CURVE_TYPE_ARROW_HEAD_FULL
+    elif head in ('HalfLeft', 'HalfRight'):
+        expected |= _CURVE_TYPE_ARROW_HEAD_HALF
+    if tail == 'Full':
+        expected |= _CURVE_TYPE_ARROW_TAIL_FULL
+    elif tail in ('HalfLeft', 'HalfRight'):
+        expected |= _CURVE_TYPE_ARROW_TAIL_HALF
+    return expected
+
+
+def _check_curves(root, errors: list[dict], warnings: list[dict], *, bond_length: float) -> None:
+    """Universal <curve> encoding checks plus curved mechanism-arrow rules with
+    warning downgrade when mechanism context evidence is insufficient."""
+    raw_bl = root.get('BondLength')
+    try:
+        effective_bl = float(raw_bl) if raw_bl is not None else float(bond_length)
+        if not math.isfinite(effective_bl) or effective_bl <= 0:
+            effective_bl = float(bond_length)
+    except ValueError:
+        effective_bl = float(bond_length)
+
+    anchors: list[tuple[float, float]] | None = None
+
+    for curve in root.iter('curve'):
+        cid = curve.get('id')
+        tag = f'<curve id="{cid}">'
+
+        # ---- 1. Universal <curve> encoding hard checks (all <curve> elements)
+        raw_points = (curve.get('CurvePoints') or '').split()
+        coords = _curve_floats(curve)
+        if not raw_points or len(coords) != len(raw_points):
+            _issue(errors, 'curve_points',
+                   f'{tag} has missing, non-numeric, or non-finite CurvePoints; ChemDraw drops invalid curves',
+                   curve_id=cid)
+            continue
+        # One triple (handle, point, handle) is six numbers and is the smallest curve
+        # ChemDraw draws; Clipware stationery is full of them and they render (deleting
+        # 13 of them from a native apparatus drawing changed 9k pixels). Only a count
+        # that is not a whole number of triples is dropped.
+        if len(coords) % 6 or len(coords) < 6:
+            _issue(errors, 'curve_points',
+                   f'{tag} has {len(coords) // 2} points; ChemDraw needs whole (handle, point, handle) triples '
+                   'and silently drops other curves',
+                   curve_id=cid)
+            continue
+
+        pts = list(zip(coords[0::2], coords[1::2]))
+        triples = [pts[i:i + 3] for i in range(0, len(pts), 3)]
+
+        # Validate CurveType bitmask when present
+        ct_raw = curve.get('CurveType')
+        flags: int | None = None
+        ct_valid = True
+        if ct_raw is not None:
+            stripped = ct_raw.strip()
+            if not re.fullmatch(r'\d+', stripped):
+                ct_valid = False
+                _issue(errors, 'curve_type_invalid',
+                       f'{tag} has non-integer CurveType={ct_raw!r}; expected a non-negative bitmask integer',
+                       curve_id=cid, found=ct_raw)
+            else:
+                flags = int(stripped)
+                bad_bits = flags & ~_CURVE_TYPE_VALID_MASK
+                exclusive_conflict = (
+                    ((flags & _CURVE_TYPE_ARROW_HEAD_FULL) and (flags & _CURVE_TYPE_ARROW_HEAD_HALF))
+                    or ((flags & _CURVE_TYPE_ARROW_TAIL_FULL) and (flags & _CURVE_TYPE_ARROW_TAIL_HALF))
+                    or ((flags & _CURVE_TYPE_FILLED) and (flags & _CURVE_TYPE_SHADED))
+                )
+                if bad_bits or exclusive_conflict:
+                    ct_valid = False
+                    _issue(errors, 'curve_type_invalid',
+                           f'{tag} has invalid CurveType={flags} bitmask (unknown or mutually exclusive flags)',
+                           curve_id=cid, found=ct_raw)
+
+        # Validate known enum attributes on <curve>
+        closed = curve.get('Closed')
+        fill = curve.get('FillType')
+        head = curve.get('ArrowheadHead')
+        tail = curve.get('ArrowheadTail')
+        head_type = curve.get('ArrowheadType')
+        for attr_name, attr_val, allowed_vals in (
+            ('Closed', closed, _CURVE_CLOSED_VALUES),
+            ('FillType', fill, _CURVE_FILL_VALUES),
+            ('ArrowheadHead', head, _CURVE_ARROWHEAD_VALUES),
+            ('ArrowheadTail', tail, _CURVE_ARROWHEAD_VALUES),
+            ('ArrowheadType', head_type, _CURVE_ARROWHEAD_TYPE_VALUES),
+        ):
+            if attr_val is not None and attr_val not in allowed_vals:
+                _issue(errors, 'curve_attr_invalid',
+                       f'{tag} sets {attr_name}={attr_val!r}, expected one of {", ".join(sorted(allowed_vals))}',
+                       curve_id=cid, attribute=attr_name, found=attr_val)
+
+        head_active = (head in _CURVE_ACTIVE_HEADS) or bool(ct_valid and flags is not None and (flags & _CURVE_HEAD_ARROW_BITS))
+        tail_active = (tail in _CURVE_ACTIVE_HEADS) or bool(ct_valid and flags is not None and (flags & _CURVE_TAIL_ARROW_BITS))
+        has_arrow = head_active or tail_active
+
+        # Hard bitmask vs explicit attribute contradictions
+        if ct_valid and flags is not None:
+            conflicts: list[str] = []
+            if closed == 'yes' and not (flags & _CURVE_TYPE_CLOSED):
+                conflicts.append('Closed="yes" requires CurveType bit 1')
+            elif closed == 'no' and (flags & _CURVE_TYPE_CLOSED):
+                conflicts.append('Closed="no" conflicts with CurveType closed bit 1')
+            if fill == 'Solid' and not (flags & _CURVE_TYPE_FILLED):
+                conflicts.append('FillType="Solid" requires CurveType bit 128')
+            elif fill == 'Shaded' and not (flags & _CURVE_TYPE_SHADED):
+                conflicts.append('FillType="Shaded" requires CurveType bit 256')
+            elif fill == 'None' and (flags & (_CURVE_TYPE_FILLED | _CURVE_TYPE_SHADED)):
+                conflicts.append('FillType="None" conflicts with CurveType fill bits 128/256')
+            if head == 'Full' and not (flags & _CURVE_TYPE_ARROW_HEAD_FULL):
+                conflicts.append('ArrowheadHead="Full" requires CurveType bit 8')
+            elif head in ('HalfLeft', 'HalfRight') and not (flags & _CURVE_TYPE_ARROW_HEAD_HALF):
+                conflicts.append(f'ArrowheadHead="{head}" requires CurveType bit 32')
+            elif head == 'None' and (flags & _CURVE_HEAD_ARROW_BITS):
+                conflicts.append('ArrowheadHead="None" conflicts with CurveType head-arrow bits 8/32')
+            if tail == 'Full' and not (flags & _CURVE_TYPE_ARROW_TAIL_FULL):
+                conflicts.append('ArrowheadTail="Full" requires CurveType bit 16')
+            elif tail in ('HalfLeft', 'HalfRight') and not (flags & _CURVE_TYPE_ARROW_TAIL_HALF):
+                conflicts.append(f'ArrowheadTail="{tail}" requires CurveType bit 64')
+            elif tail == 'None' and (flags & _CURVE_TAIL_ARROW_BITS):
+                conflicts.append('ArrowheadTail="None" conflicts with CurveType tail-arrow bits 16/64')
+            if conflicts:
+                _issue(errors, 'curve_type_conflict',
+                       f'{tag} CurveType={flags} contradicts explicit attributes: ' + '; '.join(conflicts),
+                       curve_id=cid, curve_type=flags, conflicts=conflicts)
+
+        # A non-arrow (or closed/filled) curve that states Closed or FillType without CurveType
+        # is dropped from ChemDraw's native render. Unfilled open arrowhead curves (FillType="None"
+        # without Closed) are opened by ChemDraw and handled under mechanism-arrow rules below.
+        if ct_raw is None and (
+            closed is not None
+            or (fill is not None and not (has_arrow and fill == 'None'))
+        ):
+            _issue(errors, 'curve_type_missing',
+                   f'{tag} sets Closed/FillType without CurveType; ChemDraw drops such a curve from the native render',
+                   curve_id=cid)
+
+        if not has_arrow:
+            continue
+
+        # Universal geometry hard check for any arrowhead curve: must span at least one segment.
+        if len(triples) < 2:
+            _issue(errors, 'curve_points',
+                   f'{tag} carries an arrowhead but has only {len(triples)} triple; at least 2 triples (12 numbers) '
+                   'are required to form a Bezier segment',
+                   curve_id=cid)
+            continue
+        span = max(math.dist(pts[0], pt) for pt in pts[1:])
+        if span < 1e-3:
+            _issue(errors, 'curve_points',
+                   f'{tag} carries an arrowhead but all CurvePoints collapse to one spot (zero-length curve)',
+                   curve_id=cid)
+            continue
+
+        # Check explicit arrowhead proportions on <curve> if provided
+        if any(curve.get(k) is not None for k in ('HeadSize', 'ArrowheadCenterSize', 'ArrowheadWidth')):
+            try:
+                h_size = float(curve.get('HeadSize', '1000'))
+                c_size = float(curve.get('ArrowheadCenterSize', h_size * 0.875))
+                w_size = float(curve.get('ArrowheadWidth', h_size * 0.25))
+            except ValueError:
+                pass
+            else:
+                if abs(c_size - 0.875 * h_size) > 1.5 or abs(w_size - 0.25 * h_size) > 1.5:
+                    _issue(warnings, 'arrowhead_ratio',
+                           f'{tag} head {h_size:g}/{c_size:g}/{w_size:g} is not the house 1 : 0.875 : 0.25 shape',
+                           curve_id=cid)
+
+        # ---- 2. Curved mechanism-arrow identification & evidence-based rule grading
+        if anchors is None:
+            anchors = _fragment_anchors(root)
+        info = _classify_arrow_curve(curve, triples, flags if ct_valid else None,
+                                     head_active, tail_active, anchors, effective_bl)
+        if info['kind'] != 'mechanism_arrow':
+            continue
+
+        evidence = info['evidence']
+        n_triples = info['n_triples']
+
+        # Missing CurveType on an open unfilled arrowhead curve: warn with expected native bitmask
+        # (ChemDraw 26 opens legacy FillType="None" arrowhead curves and assigns CurveType="8",
+        # so keep this non-fatal to avoid false rejections while flagging missing native metadata).
+        if ct_raw is None:
+            expected_ct = _expected_arrow_curve_type(head, tail)
+            _issue(warnings, 'mechanism_arrow_curve_type_missing',
+                   f'{tag} omits CurveType on a curved arrow (set CurveType="{expected_ct}" so ChemDraw keeps '
+                   'native editable Bezier handles)',
+                   curve_id=cid, evidence=evidence, expected_curve_type=str(expected_ct))
+        elif ct_valid and flags is not None:
+            if (flags & _CURVE_HEAD_ARROW_BITS) and head is None:
+                _issue(warnings, 'curve_arrowhead_attr_missing',
+                       f'{tag} sets CurveType={flags} head-arrow bit without explicit ArrowheadHead attribute',
+                       curve_id=cid, evidence=evidence)
+            if (flags & _CURVE_TAIL_ARROW_BITS) and tail is None:
+                _issue(warnings, 'curve_arrowhead_attr_missing',
+                       f'{tag} sets CurveType={flags} tail-arrow bit without explicit ArrowheadTail attribute',
+                       curve_id=cid, evidence=evidence)
+            if flags & ~_CURVE_ARROW_BITS:
+                _issue(warnings, 'mechanism_arrow_style',
+                       f'{tag} uses CurveType={flags} with non-standard styling bits on a curved mechanism arrow '
+                       '(standard native values are 8 for 2e- or 32 for 1e- fishhook)',
+                       curve_id=cid, evidence=evidence, curve_type=flags)
+
+        # Multi-segment polyline masquerading as a curved mechanism arrow:
+        # Hard error when confirmed by molecular anchor proximity; downgraded to warning when
+        # mechanism context evidence is insufficient (e.g., no fragments or unanchored diagram curve).
+        if n_triples > 4 or info['is_polyline_like']:
+            if evidence == 'confirmed':
+                _issue(errors, 'mechanism_arrow_polyline',
+                       f'{tag} is a {n_triples}-anchor polyline used as a curved mechanism arrow; use a native '
+                       '2-triple (12-number) cubic Bezier with CurveType="8" or "32"',
+                       curve_id=cid, evidence=evidence, triples=n_triples)
+            else:
+                _issue(warnings, 'mechanism_arrow_polyline',
+                       f'{tag} has {n_triples} anchors with an arrowhead (downgraded to warning: insufficient '
+                       'molecular anchor evidence to confirm a curved mechanism arrow)',
+                       curve_id=cid, evidence=evidence, downgraded_from='error', triples=n_triples)
+        elif n_triples > 2:
+            _issue(warnings, 'mechanism_arrow_segments',
+                   f'{tag} uses {n_triples} Bezier triples instead of the standard single-segment (2-triple / '
+                   '12-number) curved mechanism arrow',
+                   curve_id=cid, evidence=evidence, triples=n_triples)
+        elif not info['is_curved']:
+            _issue(warnings, 'mechanism_arrow_flat',
+                   f'{tag} has collapsed Bezier handles (straight path); use <arrow> for straight arrows or '
+                   'offset handles for a curved mechanism arrow',
+                   curve_id=cid, evidence=evidence)
