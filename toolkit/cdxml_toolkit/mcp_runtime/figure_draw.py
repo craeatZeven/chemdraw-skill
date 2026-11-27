@@ -620,11 +620,11 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
             tx = bx2 + 2.5
             ty = by1 - 2.0
             fg_xml.append(
-                f'<graphic id="{left_id}" BoundingBox="{bx1:.2f} {by1:.2f} {bx1 + lip:.2f} {by2:.2f}" '
+                f'<graphic id="{left_id}" BoundingBox="{bx1:.2f} {by2:.2f} {bx1:.2f} {by1:.2f}" '
                 f'GraphicType="Bracket" BracketType="{bracket_type}" LipSize="{lip:g}"/>'
             )
             fg_xml.append(
-                f'<graphic id="{right_id}" BoundingBox="{bx2:.2f} {by1:.2f} {bx2 - lip:.2f} {by2:.2f}" '
+                f'<graphic id="{right_id}" BoundingBox="{bx2:.2f} {by1:.2f} {bx2:.2f} {by2:.2f}" '
                 f'GraphicType="Bracket" BracketType="{bracket_type}" LipSize="{lip:g}"/>'
             )
             # Python 3.10 rejects a same-quoted expression inside an f-string (PEP 701 allows it only from 3.12).

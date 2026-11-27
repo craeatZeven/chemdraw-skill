@@ -498,6 +498,33 @@ def _ground_header(header: dict | None) -> tuple[dict | None, list[str]]:
     return out, errors
 
 
+def _header_has_aromatic_r_mark(header: dict | None) -> bool:
+    """True when a scope header carries a numbered R mark ([*:1]..) on an aromatic ring."""
+    if not isinstance(header, dict):
+        return False
+    for side in ("substrates", "products"):
+        for item in header.get(side) or []:
+            smi = item.get("smiles") if isinstance(item, dict) else None
+            if not smi:
+                continue
+            mol = Chem.MolFromSmiles(smi)
+            if mol is None:
+                continue
+            ring_info = mol.GetRingInfo()
+            for atom in mol.GetAtoms():
+                if atom.GetAtomicNum() != 0 or not atom.GetAtomMapNum() or atom.GetDegree() != 1:
+                    continue
+                bond, = atom.GetBonds()
+                anchor = bond.GetOtherAtom(atom)
+                if (
+                    bond.GetBondType() == Chem.BondType.SINGLE
+                    and anchor.GetIsAromatic()
+                    and ring_info.NumAtomRings(anchor.GetIdx()) == 1
+                ):
+                    return True
+    return False
+
+
 def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[dict], render: bool,
                   header: dict | None = None, header_mark_color: str | None = None,
                   group_colors: dict[str, str] | None = None) -> Path:
@@ -546,7 +573,10 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         # Turns the reference depiction of the whole table, so a benzothiazole can sit on the left
         # where the source figure has it rather than on the right where RDKit puts it.
         **({"depiction_rotation": brief["depiction_rotation"]} if brief.get("depiction_rotation") else {}),
-        **({"rmark_in_ring": True} if brief.get("rmark_in_ring") else {}),
+        **({"rmark_in_ring": True} if (
+            brief["rmark_in_ring"] if "rmark_in_ring" in brief and brief["rmark_in_ring"] is not None
+            else _header_has_aromatic_r_mark(header)
+        ) else {}),
         **({"header_mark_color": header_mark_color} if header_mark_color else {}),
         **({"group_colors": group_colors} if group_colors else {}),
         **({"columns": brief["columns"]} if brief.get("columns") is not None else {}),

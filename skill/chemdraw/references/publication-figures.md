@@ -108,7 +108,7 @@ The same applies to `rdkit_workbench` and `compare_figure_images`. Native render
 - [RDKit CDXML support](https://www.rdkit.org/docs/cppapi/namespaceRDKit_1_1v2_1_1CDXMLParser.html): CDXML coverage is partial, not a full native-format implementation.
 - [CDX SDK archive maintained by IUPAC FAIRSpec](https://iupac.github.io/IUPAC-FAIRSpec/cdx_sdk/TableOfProperties.htm): native curve, arrow, color and graphic properties.
 
-Fresh generation rejects radical, axial and non-tetrahedral stereo encodings; use a native template for those. Fischer/Newman/Haworth/chair layouts need explicit coordinates or a native template; there is no automatic projection conversion.
+Manifest fresh generation rejects radical, axial and non-tetrahedral stereo encodings (use `cdx.py draw` / `cdx.py build` for conformer templates `chair`/`newman`/`haworth`/`fischer`/`norbornane`/`bicyclo_222`/`adamantane` and native radicals, or use a native template here).
 
 ## Native bond display and crossing edits
 

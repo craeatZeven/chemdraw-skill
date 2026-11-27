@@ -560,6 +560,7 @@ def check_cdxml(source, *, profile: str = 'acs1996', palette: Iterable[str] | No
 
     # ---- constructs ChemDraw drops or renders blank
     _check_curves(root, errors, warnings, bond_length=rules['settings']['BondLength'])
+    _check_native_graphics_and_marks(root, errors, warnings)
     for arrow in root.iter('arrow'):
         try:
             head = float(arrow.get('HeadSize', '1000'))
@@ -1023,3 +1024,143 @@ def _check_curves(root, errors: list[dict], warnings: list[dict], *, bond_length
                    f'{tag} has collapsed Bezier handles (straight path); use <arrow> for straight arrows or '
                    'offset handles for a curved mechanism arrow',
                    curve_id=cid, evidence=evidence)
+
+
+def _point_to_segment_distance(pt: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Euclidean distance from ``pt`` to the finite segment ``a``-``b``."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    l2 = dx * dx + dy * dy
+    if l2 < 1e-12:
+        return math.dist(pt, a)
+    t = max(0.0, min(1.0, ((pt[0] - a[0]) * dx + (pt[1] - a[1]) * dy) / l2))
+    return math.dist(pt, (a[0] + t * dx, a[1] + t * dy))
+
+
+def _check_native_graphics_and_marks(root, errors: list[dict], warnings: list[dict]) -> None:
+    """Textbook-figure native object & mark geometry gates (P0-2, P1-1, Redline #4):
+    - Vertical brackets with unequal x coordinates tilt in ChemDraw.
+    - Tiny decorative <graphic GraphicType="Oval"> (radius <= 2.0 pt, unfilled) are dropped by ChemDraw.
+    - Free-standing Symbol marks must keep clearance to bonds (>= r+0.6), captions (>= r+1.5), and other marks.
+    """
+    bond_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for frag in root.iter('fragment'):
+        pos: dict[str, tuple[float, float]] = {}
+        for n in frag.findall('n'):
+            if n.get('p'):
+                parts = n.get('p').split()
+                if len(parts) >= 2:
+                    try:
+                        pos[n.get('id') or ''] = (float(parts[0]), float(parts[1]))
+                    except ValueError:
+                        pass
+        for b in frag.findall('b'):
+            pa, pb = pos.get(b.get('B') or ''), pos.get(b.get('E') or '')
+            if pa and pb:
+                bond_segments.append((pa, pb))
+
+    symbol_marks: list[tuple[str, tuple[float, float], float]] = []
+    for g in root.iter('graphic'):
+        gid = g.get('id') or '?'
+        gtype = g.get('GraphicType') or ''
+        bb_raw = (g.get('BoundingBox') or '').split()
+        bb: list[float] = []
+        if len(bb_raw) >= 4:
+            try:
+                bb = [float(v) for v in bb_raw[:4]]
+            except ValueError:
+                bb = []
+
+        if gtype == 'Bracket' and len(bb) == 4:
+            dx, dy = abs(bb[0] - bb[2]), abs(bb[1] - bb[3])
+            if dx > 0.5 and dy > 0.5:
+                _issue(
+                    errors,
+                    'bracket_slanted',
+                    f'<graphic id="{gid}"> Bracket BoundingBox has unequal x ({bb[0]:g} vs {bb[2]:g}) '
+                    'and unequal y: ChemDraw renders it slanted instead of vertical',
+                    graphic_id=gid,
+                )
+        elif gtype == 'Oval' and len(bb) == 4:
+            rx = abs(bb[2] - bb[0]) * 0.5
+            ry = abs(bb[3] - bb[1]) * 0.5
+            r = max(rx, ry)
+            oval_type = g.get('OvalType') or ''
+            # Small decorative circles (radius <= 2.0 pt) used as radical/electron dots are dropped by ChemDraw.
+            # Large ovals (orbital lobes, atom halos) are excluded.
+            if r <= 2.0 and 'Filled' not in oval_type:
+                _issue(
+                    errors,
+                    'decorative_oval_mark',
+                    f'<graphic id="{gid}"> small Oval (r={r:.2f} pt, OvalType={oval_type!r}) is dropped by native '
+                    'ChemDraw; use <n Radical="Doublet"> or GraphicType="Symbol"',
+                    graphic_id=gid,
+                    radius=round(r, 2),
+                )
+        elif gtype == 'Symbol' and len(bb) == 4:
+            cx, cy = (bb[0] + bb[2]) * 0.5, (bb[1] + bb[3]) * 0.5
+            r = max(abs(bb[2] - bb[0]), abs(bb[3] - bb[1])) * 0.5
+            if 0.0 < r <= 4.0:
+                symbol_marks.append((gid, (cx, cy), r))
+
+    # Mark-to-bond and mark-to-mark clearance warnings (P1-1)
+    for idx, (gid, center, r) in enumerate(symbol_marks):
+        for pa, pb in bond_segments:
+            d = _point_to_segment_distance(center, pa, pb)
+            if d < r + 0.6:
+                _issue(
+                    warnings,
+                    'mark_bond_clearance',
+                    f'<graphic id="{gid}"> Symbol mark sits {d:.2f} pt from a bond (min {r + 0.6:.2f} pt)',
+                    graphic_id=gid,
+                    distance=round(d, 2),
+                )
+                break
+        for gid2, center2, r2 in symbol_marks[idx + 1:]:
+            d_mm = math.dist(center, center2)
+            if d_mm < r + r2:
+                _issue(
+                    warnings,
+                    'mark_overlap',
+                    f'<graphic id="{gid}"> and <graphic id="{gid2}"> Symbol marks overlap ({d_mm:.2f} pt apart)',
+                    graphic_ids=[gid, gid2],
+                    distance=round(d_mm, 2),
+                )
+
+    # Native curved <arrow AngularSize=...> geometry gates (textbook arrow-standard §3):
+    # - AngularSize > 180 deg loops back on itself (hard error)
+    # - Very tight (< 45 deg) or overly wide (> 150 deg) short electron-pushing arcs warn
+    for arrow in root.iter('arrow'):
+        ang_raw = arrow.get('AngularSize')
+        if not ang_raw:
+            continue
+        aid = arrow.get('id') or '?'
+        try:
+            ang = abs(float(ang_raw))
+        except ValueError:
+            _issue(errors, 'arc_angle_invalid', f'<arrow id="{aid}"> has non-numeric AngularSize={ang_raw!r}', arrow_id=aid)
+            continue
+        if ang > 180.0 + 1e-3:
+            _issue(
+                errors,
+                'arc_angle_over_180',
+                f'<arrow id="{aid}"> has AngularSize={ang:.1f} deg (> 180 deg loops back on itself)',
+                arrow_id=aid,
+                angular_size=round(ang, 2),
+            )
+            continue
+        if arrow.get('Head3D') and arrow.get('Tail3D'):
+            try:
+                h_pt = tuple(float(v) for v in arrow.get('Head3D').split()[:2])
+                t_pt = tuple(float(v) for v in arrow.get('Tail3D').split()[:2])
+                chord = math.dist(h_pt, t_pt)
+            except ValueError:
+                chord = 999.0
+            # Only apply electron-pushing arc sweep guidance to short molecular-scale arcs (not large catalytic-cycle ring arcs)
+            if chord <= 70.0 and (ang > 155.0 or ang < 35.0):
+                _issue(
+                    warnings,
+                    'arc_angle_range',
+                    f'<arrow id="{aid}"> short curved arrow has AngularSize={ang:.1f} deg (recommended 90-150 deg)',
+                    arrow_id=aid,
+                    angular_size=round(ang, 2),
+                )

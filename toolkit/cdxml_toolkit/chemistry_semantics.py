@@ -1,6 +1,7 @@
 """Output-derived chemical identity. Never infer success from drawing metadata."""
 from __future__ import annotations
 
+import copy as _copy
 from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -117,6 +118,52 @@ def inventory_keys(mols, like=None):
     return found
 
 
+_SUP_TO_ASCII = str.maketrans("\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079", "0123456789")
+
+
+def _normalize_fragment_for_rdkit(fragment):
+    """Return an in-memory copy of ``fragment`` with ChemDraw VariableAttachment nodes
+    rewired to their first listed ring atom and delocalized partial-double (Display2="Dash")
+    bonds valence-normalized so RDKit preserves chemical identity."""
+    has_va = any(n.get("NodeType") == "VariableAttachment" for n in fragment.findall("n"))
+    has_partial = any(b.get("Display2") == "Dash" for b in fragment.findall("b"))
+    if not has_va and not has_partial:
+        return fragment
+    clone = _copy.deepcopy(fragment)
+    va_anchor = {}
+    for node in list(clone.findall("n")):
+        if node.get("NodeType") == "VariableAttachment":
+            attachments = (node.get("Attachments") or "").split()
+            if attachments:
+                va_anchor[node.get("id")] = attachments[0]
+                clone.remove(node)
+        elif node.get("NodeType") == "GenericNickname":
+            nick = node.get("GenericNickname")
+            for s in node.iter("s"):
+                if s.text:
+                    cleaned = s.text.translate(_SUP_TO_ASCII)
+                    s.text = nick if nick and cleaned != nick else cleaned
+    if va_anchor:
+        for bond in clone.findall("b"):
+            for end in ("B", "E"):
+                ref = bond.get(end)
+                if ref in va_anchor:
+                    bond.set(end, va_anchor[ref])
+    if has_partial:
+        # Two partial-double bonds (1.5 + 1.5) + 1 single on one C = valence 4 chemically,
+        # but RDKit counts Order="2" as 2+2+1=5; demote excess partial doubles on the same atom.
+        seen_double_on = set()
+        for bond in clone.findall("b"):
+            if bond.get("Display2") == "Dash" and bond.get("Order") == "2":
+                b_id, e_id = bond.get("B"), bond.get("E")
+                if b_id in seen_double_on or e_id in seen_double_on:
+                    bond.set("Order", "1")
+                else:
+                    seen_double_on.add(b_id)
+                    seen_double_on.add(e_id)
+    return clone
+
+
 def read_fragments(value):
     """Top-level CDXML fragments as ``(fragment_id, mol)`` pairs, in document order."""
     root = ET.parse(str(value)).getroot() if isinstance(value, Path) else ET.fromstring(value)
@@ -133,7 +180,8 @@ def read_fragments(value):
             parent = parents.get(parent)
         if nested:
             continue
-        block = '<CDXML><page id="90000000">' + ET.tostring(fragment, encoding='unicode') + '</page></CDXML>'
+        rdkit_frag = _normalize_fragment_for_rdkit(fragment)
+        block = '<CDXML><page id="90000000">' + ET.tostring(rdkit_frag, encoding='unicode') + '</page></CDXML>'
         parsed = Chem.MolsFromCDXML(block)
         if not parsed:
             raise ValueError('unreadable_chemical_fragment: ' + fragment.get('id', '?'))

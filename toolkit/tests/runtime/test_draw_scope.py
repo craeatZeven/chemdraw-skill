@@ -501,48 +501,48 @@ def test_scope_ring_edge_marks_keep_the_bonded_r_in_chemical_readback(tmp_path):
     assert report["readback"]["status"] == "matched", report["readback"]
     (root,) = _pages(report)
     page = root.find("page")
-    labels = [t for t in page.findall("t") if t.findtext("s") == "R\u00b9"]
-    assert len(labels) == 2
+    var_nodes = [n for n in root.iter("n") if n.get("NodeType") == "VariableAttachment"]
+    assert len(var_nodes) == 2, f"expected 2 native VariableAttachment nodes, got {len(var_nodes)}"
+    for vn in var_nodes:
+        assert len((vn.get("Attachments") or "").split()) >= 2
     table = root.find("colortable").findall("color")
     fragments = [f for f in page.findall("fragment") if f.find('n[@GenericNickname="R1"]') is not None]
     assert len(fragments) == 2
     smiles = [source["header"]["substrates"][0]["smiles"], source["header"]["products"][0]["smiles"]]
-    for fragment, label, structure in zip(fragments, labels, smiles):
-        run = label.find("s")
+    for fragment, structure in zip(fragments, smiles):
+        mark = fragment.find('n[@GenericNickname="R1"]')
+        assert mark.get("Visible") != "no"
+        label = mark.find("t")
         assert label.get("InterpretChemically") == "no"
+        run = label.find("s")
+        assert run.text == "R\u00b9"
         red = table[int(run.get("color")) - 2]
         assert tuple(float(red.get(k)) for k in "rgb") == (1.0, 0.0, 0.0)
-        mark = fragment.find('n[@GenericNickname="R1"]')
-        assert mark.get("Visible") == "no"
-        assert mark.findtext("t/s") == "R1"
+        va = fragment.find('n[@NodeType="VariableAttachment"]')
+        assert va is not None
         nodes = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in fragment.findall("n")}
         bonds = [(b, b.get("B"), b.get("E")) for b in fragment.findall("b")]
         [(attachment, begin, end)] = [item for item in bonds if mark.get("id") in item[1:]]
-        assert attachment.get("Visible") == "no"
-        anchor = end if begin == mark.get("id") else begin
-        (ax, ay) = nodes[anchor]
-        # Any ring edge can carry the stroke after the ring is put upright, not only a double bond.
-        ring_neighbours = [nodes[e if b == anchor else b] for bond, b, e in bonds
-                           if anchor in (b, e)]
-        # The stroke is the normal of the edge it crosses: its midpoint sits on that edge and its
-        # direction is square to it, at whatever angle the ring was depicted.
-        strokes = []
-        for line in page.findall('arrow[@ArrowheadHead="None"]'):
-            x0, y0 = map(float, line.get("Tail3D").split()[:2])
-            x1, y1 = map(float, line.get("Head3D").split()[:2])
-            strokes.append(((x0 + x1) / 2, (y0 + y1) / 2, math.degrees(math.atan2(y1 - y0, x1 - x0))))
-        assert strokes, "no ring-edge stroke was drawn"
+        assert attachment.get("Visible") != "no"
+        assert va.get("id") in (begin, end)
+        # Crossing bond runs squarely (~90 deg) across an aromatic ring edge.
+        x0, y0 = nodes[va.get("id")]
+        x1, y1 = nodes[mark.get("id")]
+        stroke = math.degrees(math.atan2(y1 - y0, x1 - x0))
+        smid = ((x0 + x1) / 2, (y0 + y1) / 2)
+        att_set = set((va.get("Attachments") or "").split())
         crossings = []
-        for nx, ny in ring_neighbours:
-            mid = ((ax + nx) / 2, (ay + ny) / 2)
-            edge = math.degrees(math.atan2(ny - ay, nx - ax))
-            for mx, my, stroke in strokes:
-                # The stroke reaches further into the ring than out of it, so its midpoint sits
-                # a point or so inside the edge midpoint.
-                if math.dist(mid, (mx, my)) < 2.5:
+        for bond_el, b_id, e_id in bonds:
+            if bond_el is attachment:
+                continue
+            if b_id in att_set or e_id in att_set:
+                ax, ay = nodes[b_id]
+                nx, ny = nodes[e_id]
+                mid = ((ax + nx) / 2, (ay + ny) / 2)
+                edge = math.degrees(math.atan2(ny - ay, nx - ax))
+                if math.dist(mid, smid) < 4.0:
                     crossings.append(abs(90 - abs((stroke - edge + 90) % 180 - 90)))
-        assert crossings and min(crossings) < 5, (crossings, ring_neighbours)
-        assert label.get("InterpretChemically") == "no"
+        assert crossings and min(crossings) < 5, crossings
         assert validate_fragment(structure, ET.tostring(fragment, encoding="unicode"))["status"] == "preserved"
         fragment.remove(attachment)
         with pytest.raises(ValueError, match="chemical_semantics_changed"):
@@ -573,7 +573,7 @@ def test_a_ring_edge_mark_crosses_its_edge_squarely():
     style = style_settings({})
     marks = _ring_edge_marks(xy, mol, style["bond_length"], style)
     assert marks, "no ring mark was placed"
-    _nickname, start, end, _position, _align, _label, edge = next(iter(marks.values()))
+    _nickname, start, end, _position, _align, _label, edge, _att = next(iter(marks.values()))
     stroke = _math.atan2(end[1] - start[1], end[0] - start[0])
     edge_angle = _math.atan2(edge[3] - edge[1], edge[2] - edge[0])
     difference = abs(((_math.degrees(stroke - edge_angle) + 90) % 180) - 90)

@@ -1014,7 +1014,8 @@ def test_build_keeps_the_previous_file_when_the_spec_is_bad(tmp_path, monkeypatc
     ({'type': 'arrow', 'from': [0, 0], 'to': [40, 0], 'kind': 'equilibrium'}, 'ArrowheadHead="HalfLeft"'),
     ({'type': 'arrow', 'from': [0, 0], 'to': [40, 0], 'kind': 'retro'}, 'ArrowShaftSpacing'),
     ({'type': 'arrow', 'from': [0, 0], 'to': [40, 0], 'kind': 'failed'}, 'NoGo="Cross"'),
-    ({'type': 'curved_arrow', 'from': [0, 0], 'to': [30, 0], 'electrons': 1}, '<curve'),
+    ({'type': 'curved_arrow', 'from': [0, 0], 'to': [30, 0], 'electrons': 1}, 'AngularSize='),
+    ({'type': 'curved_arrow', 'points': [[0, 0], [10, -12], [20, -12], [30, 0]], 'electrons': 2}, '<curve'),
     ({'type': 'symbol', 'at': [0, 0], 'symbol': 'LonePair'}, 'SymbolType="LonePair"'),
     ({'type': 'circle', 'at': [0, 0], 'radius': 4, 'fill': 'black'}, 'OvalType="Circle Filled"'),
     ({'type': 'polymer_bracket', 'box': [0, 0, 40, 30]}, 'GraphicType="Bracket"'),
@@ -1026,7 +1027,13 @@ def test_builder_draws_the_new_objects(obj, needle):
 
 
 def test_builder_curves_are_whole_native_triples():
-    text = acs_builder.build_from_spec({'objects': [{'type': 'curved_arrow', 'from': [0, 0], 'to': [30, 0]}]})
+    # Default from/to emits ChemDraw's native editable arc <arrow AngularSize=... Center3D=...>
+    arc_text = acs_builder.build_from_spec({'objects': [{'type': 'curved_arrow', 'from': [0, 0], 'to': [30, 0]}]})
+    assert '<arrow ' in arc_text and 'AngularSize=' in arc_text and 'Center3D=' in arc_text
+    # Explicit 4-point Bezier emits a single-segment 12-number <curve CurveType="8">
+    text = acs_builder.build_from_spec({
+        'objects': [{'type': 'curved_arrow', 'points': [[0, 0], [10, -12], [20, -12], [30, 0]]}]
+    })
     points = re.search(r'CurvePoints="([^"]+)"', text).group(1).split()
     assert len(points) % 6 == 0 and len(points) >= 12
 

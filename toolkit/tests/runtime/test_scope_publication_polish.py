@@ -143,7 +143,8 @@ def test_scope_header_combines_text_rotation_color_and_ring_marks(tmp_path):
     assert report["pages"][0]["grid"]["columns"] == 3
     root = _root(report)
     assert "S8" in _texts(root)
-    assert any(n.get("GenericNickname") == "R1" and n.get("Visible") == "no" for n in root.iter("n"))
+    assert any(n.get("NodeType") == "VariableAttachment" and n.get("Attachments") for n in root.iter("n"))
+    assert any(n.get("GenericNickname") == "R1" and n.get("Visible") != "no" for n in root.iter("n"))
     assert any(
         tuple(round(float(c.get(key, 0)) * 255) for key in ("r", "g", "b")) == (11, 79, 138)
         for c in root.findall("colortable/color")

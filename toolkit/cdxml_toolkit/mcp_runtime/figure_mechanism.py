@@ -610,6 +610,8 @@ def _arc(src, src_r: float, dst, dst_r: float, side: float, scale: float) -> dic
     ux, uy = _unit(dst[0] - src[0], dst[1] - src[1])
     nx, ny = -uy * side, ux * side
     height = min(max(0.45 * chord, BULGE_MIN), BULGE_MAX) * scale
+    if chord < 15.0:
+        height = min(height, 0.60 * chord * min(scale, 1.25))
     radius = chord * chord / (8.0 * height) + height / 2.0
     mx, my = (src[0] + dst[0]) / 2.0, (src[1] + dst[1]) / 2.0
     centre = (mx - nx * (radius - height), my - ny * (radius - height))
@@ -621,8 +623,10 @@ def _arc(src, src_r: float, dst, dst_r: float, side: float, scale: float) -> dic
         return centre[0] + radius * math.cos(angle), centre[1] - radius * math.sin(angle)
     # Turn the way that passes the apex half-way: anticlockwise (+1) or clockwise (-1) on the page.
     turn = 1.0 if math.dist(at(begin + total / 2.0), apex) <= math.dist(at(begin - total / 2.0), apex) else -1.0
-    trim_src = 2.0 * math.asin(min(1.0, src_r / (2.0 * radius)))
-    trim_dst = 2.0 * math.asin(min(1.0, dst_r / (2.0 * radius)))
+    eff_src_r = min(src_r, 0.55 * chord) if chord < 15.0 else src_r
+    eff_dst_r = min(dst_r, 0.55 * chord) if chord < 15.0 else dst_r
+    trim_src = 2.0 * math.asin(min(1.0, eff_src_r / (2.0 * radius)))
+    trim_dst = 2.0 * math.asin(min(1.0, eff_dst_r / (2.0 * radius)))
     sweep = max(total - trim_src - trim_dst, 0.15 * total)
     first = begin + turn * trim_src
     pts = [at(first + turn * sweep * k / SAMPLES) for k in range(SAMPLES + 1)]

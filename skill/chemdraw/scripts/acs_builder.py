@@ -249,8 +249,8 @@ class Fig:
     # ------------------------------------------------------------------ molecule
     def mol(self, smiles, at=(100, 100), labels=None, coords=None, rotate=0.0, flip=False, scale=BL,
             displays=None, radicals=(), wedge=True, explicitH=None, center=True, hide_charge_label=False,
-            lone_pairs=(), double_pos=None, label_text=None, ring_fills=None, atom_halos=None,
-            multi_attachments=None, carbon_labels='auto'):
+            lone_pairs=(), double_pos=None, bond_orders=None, label_text=None, ring_fills=None, atom_halos=None,
+            multi_attachments=None, variable_attachments=None, carbon_labels='auto'):
         """smiles may contain [*:n] dummy atoms; labels maps n -> label text (e.g. 'C10H21').
         coords: optional list of (x,y) in drawing units (y down) per atom index (overrides layout).
         displays: dict bond_idx -> CDXML Display (WedgeBegin etc., B = bond begin atom).
@@ -258,6 +258,9 @@ class Fig:
         ring_fills: optional list of {'ring_index': 0, 'color': 'pastel_blue', 'style': 'polygon'|'spline', 'inset': 1.0}.
         atom_halos: optional list of {'atoms': [0, 1], 'color': 'pastel_yellow', 'radius': 8.0}.
         multi_attachments: optional list of {'metal_atom': 0, 'ligand_atoms': [1..5], 'bond_display': 'Dash', 'bond_order': 'dative'}.
+        variable_attachments: optional list of {'label': 'R¹', 'ring_atoms': [0..5] or 'ring_index': 0,
+            'side': 'left'|'right'|'top'|'bottom'|(ux,uy), 'color': '#DC3220'} emitting native ChemDraw
+            NodeType="VariableAttachment" crossing an aromatic ring edge into the ring interior.
         carbon_labels: 'auto' writes CH4, H3C-, H2C= on the carbons of one- and two-atom molecules (a bare
             carbon there would render as nothing or as a dangling bond end), 'all' labels every carbon,
             'none' keeps the plain skeletal drawing."""
@@ -401,7 +404,7 @@ class Fig:
             else:
                 chg = a.GetFormalCharge()
                 nh = a.GetTotalNumHs()
-                if sym != 'C' or chg or i in show_carbon or (label_text and i in label_text):
+                if sym != 'C' or chg or i in show_carbon or i in radicals or (label_text and i in label_text):
                     attrs += f' Element="{ELEM.get(sym, a.GetAtomicNum())}" NumHydrogens="{nh}"'
                     if chg:
                         attrs += f' Charge="{chg}"'
@@ -409,10 +412,10 @@ class Fig:
                         attrs += ' Radical="Doublet"'
                     if label_text and i in label_text:
                         text = label_text[i]
-                    elif sym != 'C' or chg or i in show_carbon:
+                    elif sym != 'C' or chg or i in show_carbon or (i in radicals and len(nb[i]) == 0):
                         hpart = '' if nh == 0 else ('H' if nh == 1 else 'H{sub:%d}' % nh)
                         cs = '' if not chg or hide_charge_label else ('{sup:+}' if chg == 1 else '{sup:\u2212}' if chg == -1 else '{sup:%d%s}' % (abs(chg), '+' if chg > 0 else '\u2212'))
-                        if sym == 'C' and chg:
+                        if sym == 'C' and (chg or i in radicals):
                             text = sym + hpart + cs if nh else sym + cs
                         else:
                             text = (hpart + sym + cs) if (right and hpart) else (sym + hpart + cs)
@@ -446,11 +449,90 @@ class Fig:
                     b_attrs += f' Order="{b_order}"'
                 ma_bonds_xml.append(f'<b {b_attrs}/>')
 
+        if variable_attachments:
+            _side_dirs = {'left': (-1.0, 0.0), 'right': (1.0, 0.0), 'top': (0.0, -1.0), 'bottom': (0.0, 1.0)}
+            _sup_ascii = str.maketrans('\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079', '0123456789')
+            atom_rings = list(ring.AtomRings())
+            for va in variable_attachments:
+                r_indices = va.get('ring_atoms')
+                if r_indices is None:
+                    r_idx = int(va.get('ring_index', 0))
+                    if not (0 <= r_idx < len(atom_rings)):
+                        continue
+                    r_indices = [k for k in atom_rings[r_idx] if m.GetAtomWithIdx(k).GetAtomicNum() == 6 and len(nb[k]) == 2]
+                    if len(r_indices) < 2:
+                        r_indices = list(atom_rings[r_idx])
+                else:
+                    r_indices = [int(k) for k in r_indices]
+                if not r_indices:
+                    continue
+                rcx = sum(pts[k][0] for k in r_indices) / len(r_indices)
+                rcy = sum(pts[k][1] for k in r_indices) / len(r_indices)
+                side_spec = va.get('side', 'left')
+                if isinstance(side_spec, str) and side_spec.lower() in _side_dirs:
+                    ux, uy = _side_dirs[side_spec.lower()]
+                elif isinstance(side_spec, (tuple, list)) and len(side_spec) == 2:
+                    mag = math.hypot(side_spec[0], side_spec[1]) or 1.0
+                    ux, uy = side_spec[0] / mag, side_spec[1] / mag
+                else:
+                    ux, uy = -1.0, 0.0
+                # Find outer ring edge most aligned with the requested outward direction.
+                ring_set = set(atom_rings[int(va.get('ring_index', 0))]) if atom_rings and va.get('ring_atoms') is None else set(r_indices)
+                cand_edges = []
+                for b_obj in m.GetBonds():
+                    bi, bj = b_obj.GetBeginAtomIdx(), b_obj.GetEndAtomIdx()
+                    if bi in ring_set and bj in ring_set:
+                        mx, my = (pts[bi][0] + pts[bj][0]) / 2.0, (pts[bi][1] + pts[bj][1]) / 2.0
+                        dot = (mx - rcx) * ux + (my - rcy) * uy
+                        cand_edges.append((dot, bi, bj, mx, my))
+                if cand_edges:
+                    _, bi, bj, ex_m, ey_m = max(cand_edges, key=lambda t: t[0])
+                    edx, edy = pts[bj][0] - pts[bi][0], pts[bj][1] - pts[bi][1]
+                    elen = math.hypot(edx, edy) or 1.0
+                    nx, ny = -edy / elen, edx / elen
+                    if nx * (ex_m - rcx) + ny * (ey_m - rcy) < 0:
+                        nx, ny = -nx, -ny
+                else:
+                    ex_m, ey_m = rcx + ux * scale * 0.866, rcy + uy * scale * 0.866
+                    nx, ny = ux, uy
+                va_x, va_y = ex_m - nx * scale * 0.36, ey_m - ny * scale * 0.36
+                rx, ry = ex_m + nx * scale * 0.56, ey_m + ny * scale * 0.56
+                va_id, r_id = self._id(), self._id()
+                att_str = ' '.join(str(ids[k]) for k in r_indices)
+                label_str = str(va.get('label', 'R\u00b9'))
+                nick = str(va.get('nickname') or label_str.translate(_sup_ascii))
+                c_idx = self.resolve_color(va.get('color'))
+                c_attr = f' color="{c_idx}"' if c_idx else ''
+                align = 'Left' if nx > 0.2 else 'Right' if nx < -0.2 else 'Center'
+                xml.append(
+                    f'<n id="{va_id}" Z="{self._id()}" p="{va_x:.2f} {va_y:.2f}" '
+                    f'NodeType="VariableAttachment" Attachments="{att_str}"/>'
+                )
+                from xml.sax.saxutils import escape as _xml_esc
+                xml.append(
+                    f'<n id="{r_id}" Z="{self._id()}" p="{rx:.2f} {ry:.2f}" '
+                    f'NodeType="GenericNickname" GenericNickname="{_xml_esc(nick)}"{c_attr}>'
+                    f'<t p="{rx:.2f} {ry + 3.5:.2f}" LabelJustification="{align}" InterpretChemically="no">'
+                    f'<s font="3" size="10"{c_attr}>{_xml_esc(label_str)}</s></t></n>'
+                )
+                ma_bonds_xml.append(f'<b id="{self._id()}" Z="{self._id()}" B="{va_id}" E="{r_id}"{c_attr}/>')
+                self._bb(rx, ry, pad=12)
+
         for b in m.GetBonds():
             i, j = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
             attrs = f'id="{self._id()}" Z="{self._id()}" B="{ids[i]}" E="{ids[j]}"'
             bt = b.GetBondType()
-            if bt == Chem.BondType.DOUBLE:
+            custom_order = bond_orders.get(b.GetIdx()) if bond_orders else None
+            if custom_order is not None:
+                if str(custom_order) in ('1.5', 'partial_double', 'resonance'):
+                    # ChemDraw native solid+dashed partial/resonance double bond (also RDKit-safe)
+                    attrs += ' Order="2" Display2="Dash"'
+                else:
+                    attrs += f' Order="{custom_order}"'
+                pos = double_pos.get(b.GetIdx()) if double_pos else None
+                if pos:
+                    attrs += f' DoublePosition="{pos}"'
+            elif bt == Chem.BondType.DOUBLE:
                 attrs += ' Order="2"'
                 pos = None
                 if double_pos and b.GetIdx() in double_pos:
@@ -488,14 +570,30 @@ class Fig:
             xml.append(f'<b {attrs}/>')
         xml.extend(ma_bonds_xml)
         xml.append('</fragment>')
+        # Native radical dots: <n Radical="Doublet"> sets chemistry semantics, and native SymbolType="Electron"
+        # renders the visible dot in ChemDraw (never text bullet \u2022 or invisible Oval).
+        # Placement follows textbook P1-1: prefer directly above the atom unless occupied by a bond, else free_dir.
         for i in radicals:
             x, y = pts[i]
-            ox, oy = self._free_dir(pts, nb, i)
-            self.text(x + ox * 6 - 1.8, y + oy * 6 + 3.5, '\u2022', size=10, align='Left')
+            up_blocked = any(
+                (pts[j][1] < y - 2.0 and abs(pts[j][0] - x) < 7.0)
+                for j in nb[i]
+            )
+            if not up_blocked:
+                rx, ry = x, y - 9.0
+            else:
+                ox, oy = self._free_dir(pts, nb, i)
+                rx, ry = x + ox * 9.0, y + oy * 9.0
+            self.add_symbol(rx, ry, 'Electron', size=4.5)
         for (i, side) in lone_pairs:
             x, y = pts[i]
-            dx = {'right': 11, 'left': -14, 'up': -1.5, 'down': -1.5}[side]
-            self.text(x + dx, y + 3.2, '{b::}', size=10, align='Left')
+            dx, dy = {
+                'right': (9.0, 0.0),
+                'left': (-9.0, 0.0),
+                'up': (0.0, -9.0),
+                'down': (0.0, 9.0),
+            }[side]
+            self.add_symbol(x + dx, y + dy, 'LonePair', size=5.0)
         self.items.append('\n'.join(xml))
         self.last_pts = pts
         self.last_fragment_id = frag_id
@@ -561,16 +659,188 @@ class Fig:
                      'failed': ' NoGo="Cross"'}.get(kind, '')
             emit(x1, y1, x2, y2, head='None' if kind == 'line' else 'Full', extra=extra)
 
-    def line(self, x1, y1, x2, y2, dashed=False, color=None):
-        """Plain line, optionally dashed."""
+    def line(self, x1, y1, x2, y2, dashed=False, bold=False, color=None):
+        """Plain line, optionally dashed and/or bold."""
         self._bb(x1, y1, 2); self._bb(x2, y2, 2)
         c_idx = self.resolve_color(color)
         c_attr = f' color="{c_idx}"' if c_idx is not None else ''
-        d_attr = ' LineType="Dashed"' if dashed else ''
+        lt = ' '.join(t for t in ('Dashed' if dashed else '', 'Bold' if bold else '') if t)
+        d_attr = f' LineType="{lt}"' if lt else ''
         gid = self._id()
         self.items.append(f'<graphic id="{gid}" GraphicType="Line"{d_attr}{c_attr} '
                           f'BoundingBox="{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}"/>')
         return gid
+
+    def generic_ring(self, p1, p2, away=None, members=6, clear_a=0.0, clear_b=0.0, color=None):
+        """Native ChemDraw dashed open ring arc fused across bond p1-p2 (generic unspecified ring)."""
+        a, b = (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))
+        chord = math.dist(a, b)
+        if chord < 1e-6:
+            raise ValueError('generic_ring needs two distinct atom coordinates')
+        r = chord / (2.0 * math.sin(math.pi / members))
+        h = math.sqrt(max(r * r - chord * chord / 4.0, 0.0))
+        mx, my = (a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0
+        nx, ny = -(b[1] - a[1]) / chord, (b[0] - a[0]) / chord
+        if away is not None and nx * (mx - away[0]) + ny * (my - away[1]) < 0:
+            nx, ny = -nx, -ny
+        cx, cy = mx + nx * h, my + ny * h
+        ta = math.atan2(a[1] - cy, a[0] - cx)
+        tb = math.atan2(b[1] - cy, b[0] - cx)
+        delta = (tb - ta) % (2.0 * math.pi)
+        if delta < math.pi:
+            delta -= 2.0 * math.pi
+        sign = 1.0 if delta > 0 else -1.0
+        start = ta + sign * clear_a / r
+        sweep = delta - sign * (clear_a + clear_b) / r
+        steps = max(1, math.ceil(abs(sweep) / (math.pi / 4.0) - 1e-9))
+        k = 4.0 / 3.0 * math.tan(sweep / steps / 4.0) * r
+        pts = []
+        for i in range(steps + 1):
+            t = start + sweep * i / steps
+            x, y = cx + r * math.cos(t), cy + r * math.sin(t)
+            tx, ty = -math.sin(t) * k, math.cos(t) * k
+            into = (x, y) if i == 0 else (x - tx, y - ty)
+            out = (x, y) if i == steps else (x + tx, y + ty)
+            pts += [into, (x, y), out]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        self._bb(min(xs), min(ys), 3); self._bb(max(xs), max(ys), 3)
+        c_idx = self.resolve_color(color)
+        c_attr = f' color="{c_idx}"' if c_idx is not None else ''
+        cp_str = ' '.join(f'{x:.2f} {y:.2f}' for x, y in pts)
+        gid = self._id()
+        self.items.append(
+            f'<curve id="{gid}" Z="{self._id()}" LineType="Dashed" CurveType="2"{c_attr} '
+            f'BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
+            f'CurvePoints="{cp_str}"/>'
+        )
+        return (cx, cy), r
+
+    def pi_coord(self, bond_mid, metal_pos, trim_bond=1.8, trim_metal=5.5, bold=True, color=None):
+        """Native ChemDraw dashed pi-coordination line from a multiple-bond midpoint to a metal label."""
+        bx, by = float(bond_mid[0]), float(bond_mid[1])
+        mx, my = float(metal_pos[0]), float(metal_pos[1])
+        dist = math.hypot(mx - bx, my - by) or 1.0
+        ux, uy = (mx - bx) / dist, (my - by) / dist
+        x1, y1 = bx + ux * trim_bond, by + uy * trim_bond
+        x2, y2 = mx - ux * trim_metal, my - uy * trim_metal
+        return self.line(x1, y1, x2, y2, dashed=True, bold=bold, color=color)
+
+    def branch_arrow(self, main_pt, tip_pt, bend=8.0, label=None, label_pos=None, align='Left',
+                     size=10, color=None):
+        """Native editable curved off-arrow branching from a reaction arrow (e.g. -[Au], -N2, -[Rh])."""
+        self.curved_arrow(start=main_pt, end=tip_pt, bend=bend, electrons=2, color=color)
+        if label:
+            lx, ly = label_pos if label_pos is not None else (tip_pt[0] + (4 if align == 'Left' else -4 if align == 'Right' else 0), tip_pt[1] + 3.0)
+            self.text(lx, ly, label, size=size, align=align, color=color)
+
+    def steric_clash(self, p1, p2, reach_a=3.5, reach_b=3.5, color='#FF0000', length=8.5, separation=2.2):
+        """Classic journal steric clash mark: two opposing curved red arcs ')(' between crowding groups."""
+        a, b = (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        dist = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / dist, dy / dist
+        nx, ny = -uy, ux
+        gap = max(dist - reach_a - reach_b, 2.0)
+        mid = reach_a + gap / 2.0
+        mx, my = a[0] + ux * mid, a[1] + uy * mid
+        c_idx = self.resolve_color(color)
+        c_attr = f' color="{c_idx}"' if c_idx is not None else ''
+        bulge = 1.6
+        for side in (-1.0, 1.0):
+            # Each arc curves slightly away from the midpoint (forming two back-to-back arcs ')(').
+            cx = mx + ux * side * (separation / 2.0)
+            cy = my + uy * side * (separation / 2.0)
+            e1 = (cx - nx * (length / 2.0) + ux * side * bulge, cy - ny * (length / 2.0) + uy * side * bulge)
+            m0 = (cx, cy)
+            e2 = (cx + nx * (length / 2.0) + ux * side * bulge, cy + ny * (length / 2.0) + uy * side * bulge)
+            # 3-anchor smooth quadratic-like cubic curve
+            t_len = length * 0.28
+            c1 = (m0[0] - nx * t_len, m0[1] - ny * t_len)
+            c2 = (m0[0] + nx * t_len, m0[1] + ny * t_len)
+            pts = [e1, e1, e1, c1, m0, c2, e2, e2, e2]
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            self._bb(min(xs), min(ys), 2); self._bb(max(xs), max(ys), 2)
+            cp = ' '.join(f'{x:.2f} {y:.2f}' for x, y in pts)
+            self.items.append(
+                f'<curve id="{self._id()}" Z="{self._id()}"{c_attr} '
+                f'BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
+                f'CurvePoints="{cp}"/>'
+            )
+
+    def newman(self, cx, cy, radius=10.0, front_angles=(90, 210, 330), rear_angles=(30, 150, 270),
+               spoke_len=14.4, front_labels=None, rear_labels=None, size=10, color=None):
+        """Native ChemDraw Newman projection (circle + front/rear spokes + labels).
+
+        Angles in degrees: 0=right, 90=down, 180=left, 270=up (y-down canvas).
+        Returns dict with 'center', 'radius', 'front': [(x,y)...], 'rear': [(x,y)...].
+        """
+        self.circle(cx, cy, radius, color=color)
+        front_pts, rear_pts = [], []
+        front_labels = front_labels or {}
+        rear_labels = rear_labels or {}
+        for idx, deg in enumerate(front_angles):
+            rad = math.radians(deg)
+            ux, uy = math.cos(rad), math.sin(rad)
+            ex, ey = cx + ux * spoke_len, cy + uy * spoke_len
+            self.line(cx, cy, ex, ey, color=color)
+            front_pts.append((ex, ey))
+            if idx in front_labels and front_labels[idx]:
+                lbl = front_labels[idx]
+                align = 'Left' if ux > 0.35 else 'Right' if ux < -0.35 else 'Center'
+                off_x = ux * 3.5
+                off_y = uy * 5.0 + (3.5 if uy >= 0 else 1.5)
+                self.text(ex + off_x, ey + off_y, lbl, size=size, align=align, color=color)
+        for idx, deg in enumerate(rear_angles):
+            rad = math.radians(deg)
+            ux, uy = math.cos(rad), math.sin(rad)
+            sx, sy = cx + ux * radius, cy + uy * radius
+            ex, ey = cx + ux * (radius + spoke_len * 0.65), cy + uy * (radius + spoke_len * 0.65)
+            self.line(sx, sy, ex, ey, color=color)
+            rear_pts.append((ex, ey))
+            if idx in rear_labels and rear_labels[idx]:
+                lbl = rear_labels[idx]
+                align = 'Left' if ux > 0.35 else 'Right' if ux < -0.35 else 'Center'
+                off_x = ux * 3.5
+                off_y = uy * 5.0 + (3.5 if uy >= 0 else 1.5)
+                self.text(ex + off_x, ey + off_y, lbl, size=size, align=align, color=color)
+        return {'center': (cx, cy), 'radius': radius, 'front': front_pts, 'rear': rear_pts}
+
+    def bifurcated_eq_arrow(self, top_pt, split_pt, left_tip, right_tip, gap=2.8, color=None):
+        """Y-shaped forked equilibrium arrow splitting from a vertical stem into two diagonal branches."""
+        tx, ty = float(top_pt[0]), float(top_pt[1])
+        sx, sy = float(split_pt[0]), float(split_pt[1])
+        lx, ly = float(left_tip[0]), float(left_tip[1])
+        rx, ry = float(right_tip[0]), float(right_tip[1])
+        hg = gap / 2.0
+        # Left half of vertical stem -> down-left forward half-arrow; right side of down-left -> return half-arrow up stem
+        # Outer edges carry the reverse arrowheads back up to top_pt; inner fork carries forward arrowheads down-left/down-right.
+        c_idx = self.resolve_color(color)
+        c_attr = f' color="{c_idx}"' if c_idx is not None else ''
+
+        def _half(ax, ay, bx, by, head='HalfLeft'):
+            self._bb(ax, ay); self._bb(bx, by)
+            self.items.append(
+                f'<arrow id="{self._id()}" FillType="None" ArrowheadHead="{head}" ArrowheadType="Solid" '
+                f'HeadSize="1000" ArrowheadCenterSize="875" ArrowheadWidth="250"{c_attr} '
+                f'Head3D="{bx:.2f} {by:.2f} 0" Tail3D="{ax:.2f} {ay:.2f} 0"/>'
+            )
+
+        # Left outer stem down -> bends into left outer diagonal with down-left half-barb
+        self.line(tx - hg, ty, sx - hg, sy, color=color)
+        ldx, ldy = lx - sx, ly - sy
+        llen = math.hypot(ldx, ldy) or 1.0
+        lnx, lny = -ldy / llen * hg, ldx / llen * hg
+        _half(sx - hg, sy, lx + lnx, ly + lny, head='HalfRight')
+        # Right outer stem with upward half-barb at top -> bends into right outer diagonal with down-right half-barb
+        _half(sx + hg, sy, tx + hg, ty, head='HalfLeft')
+        rdx, rdy = rx - sx, ry - sy
+        rlen = math.hypot(rdx, rdy) or 1.0
+        rnx, rny = -rdy / rlen * hg, rdx / rlen * hg
+        _half(sx + hg, sy, rx - rnx, ry - rny, head='HalfLeft')
+        # Inner inverted-V return lines meeting cleanly at the fork apex
+        apex_y = sy + gap * 1.15
+        self.line(lx - lnx, ly - lny, sx, apex_y, color=color)
+        self.line(rx + rnx, ry + rny, sx, apex_y, color=color)
 
     def circle(self, x, y, radius, fill=None, color=None, dashed=False):
         """Circle outline; with ``fill`` a solid disc is drawn first, behind the outline."""
@@ -608,41 +878,79 @@ class Fig:
     def curved_arrow(self, points=None, start=None, end=None, bend=None, electrons=2, color=None):
         """Curved electron-pushing arrow: a full head for an electron pair, a fishhook for one electron.
 
-        Give the four cubic Bezier ``points`` (start, control, control, end), or ``start`` and ``end``
-        with an optional ``bend`` (how far the curve bows to the left of its direction, in points;
-        negative bows to the right)."""
+        When given ``start`` and ``end`` (with optional ``bend`` in points, positive bowing left of the
+        travel direction, negative right), emits ChemDraw's native editable arc ``<arrow>`` with
+        ``AngularSize`` and ``Center3D`` (identical to ChemDraw's Curved Arrow tool, matching
+        ``figure_mechanism._arc_xml``). When given four explicit cubic Bezier ``points`` (e.g. an S-curve),
+        emits a single-segment 12-number native ``<curve>`` with ``CurveType="8"`` (2e-) or ``"32"`` (1e-)."""
         if electrons not in (1, 2):
             raise ValueError('"electrons" is 1 (fishhook) or 2 (full arrowhead)')
+        c_idx = self.resolve_color(color)
+        c_attr = f' color="{c_idx}"' if c_idx is not None else ''
+        head = 'HalfLeft' if electrons == 1 else 'Full'
         if points is None:
             if start is None or end is None:
                 raise ValueError('A curved arrow needs four "points", or "from" and "to"')
-            (x1, y1), (x2, y2) = start, end
-            length = math.hypot(x2 - x1, y2 - y1)
-            if length < 1e-6:
+            (x1, y1), (x2, y2) = (float(start[0]), float(start[1])), (float(end[0]), float(end[1]))
+            dx, dy = x2 - x1, y2 - y1
+            chord = math.hypot(dx, dy)
+            if chord < 1e-6:
                 raise ValueError('A curved arrow needs two different end points')
-            sag = 0.35 * length if bend is None else float(bend)
-            nx, ny = (y2 - y1) / length, -(x2 - x1) / length      # left of the direction (y is down)
-            off = sag * 4.0 / 3.0
-            points = [(x1, y1), (x1 + (x2 - x1) / 3 + nx * off, y1 + (y2 - y1) / 3 + ny * off),
-                      (x1 + 2 * (x2 - x1) / 3 + nx * off, y1 + 2 * (y2 - y1) / 3 + ny * off), (x2, y2)]
+            sag = 0.35 * chord if bend is None else float(bend)
+            if abs(sag) < 0.5:
+                sag = 0.5 if sag >= 0 else -0.5
+            # Left normal in y-down CDXML coordinates; sign selects which side the arc bulges toward.
+            nx, ny = dy / chord, -dx / chord
+            sign = 1.0 if sag >= 0 else -1.0
+            bx, by = nx * sign, ny * sign
+            h = min(abs(sag), chord * 0.495)  # keep subtended angle <= ~179 deg (never self-loop)
+            r = chord * chord / (8.0 * h) + h / 2.0
+            mx, my = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+            cx, cy = mx - bx * (r - h), my - by * (r - h)
+            total = 4.0 * math.atan(2.0 * h / chord)
+            begin = math.atan2(cy - y1, x1 - cx)
+            apex = (mx + bx * h, my + by * h)
+
+            def _at(ang):
+                return (cx + r * math.cos(ang), cy - r * math.sin(ang))
+
+            turn = 1.0 if math.hypot(_at(begin + total / 2.0)[0] - apex[0], _at(begin + total / 2.0)[1] - apex[1]) <= math.hypot(_at(begin - total / 2.0)[0] - apex[0], _at(begin - total / 2.0)[1] - apex[1]) else -1.0
+            samples = [_at(begin + turn * total * k / 24.0) for k in range(25)]
+            xs, ys = [q[0] for q in samples], [q[1] for q in samples]
+            for px, py in samples[::4]:
+                self._bb(px, py, 3)
+            shape = ('HeadSize="600" ArrowheadCenterSize="525" ArrowheadWidth="150"' if electrons == 1
+                     else 'HeadSize="1000" ArrowheadCenterSize="875" ArrowheadWidth="250"')
+            if turn >= 0:
+                tail_pt, tip_pt, ends = (x1, y1), (x2, y2), f'ArrowheadHead="{head}"'
+            else:
+                tail_pt, tip_pt, ends = (x2, y2), (x1, y1), f'ArrowheadTail="{head}" ArrowheadHead="None"'
+            gid = self._id()
+            self.items.append(
+                f'<arrow id="{gid}" BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
+                f'Z="{self._id()}" FillType="None" LineWidth="0.6" {ends} ArrowheadType="Solid" {shape}{c_attr} '
+                f'AngularSize="{math.degrees(total):.2f}" '
+                f'Head3D="{tip_pt[0]:.2f} {tip_pt[1]:.2f} 0" Tail3D="{tail_pt[0]:.2f} {tail_pt[1]:.2f} 0" '
+                f'Center3D="{cx:.2f} {cy:.2f} 0" MajorAxisEnd3D="{cx + r:.2f} {cy:.2f} 0" '
+                f'MinorAxisEnd3D="{cx:.2f} {cy - r:.2f} 0"/>'
+            )
+            return gid
+
         pts = [(float(px), float(py)) for px, py in points]
         if len(pts) != 4:
             raise ValueError('A curved arrow takes exactly four Bezier points')
         for px, py in pts:
             self._bb(px, py, 3)
         native = [pts[0], *pts, pts[-1]]          # (handle, point, handle) for each end
-        # Written exactly like the mechanism tool's curved arrows (figure_mechanism._curve_xml).
         samples = [tuple(((1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t ** 2 * c + t ** 3 * d)
                          for a, b, c, d in zip(*pts)) for t in (k / 24 for k in range(25))]
         xs, ys = [q[0] for q in samples], [q[1] for q in samples]
         ct_attr = '32' if electrons == 1 else '8'
-        c_idx = self.resolve_color(color)
-        c_attr = f' color="{c_idx}"' if c_idx is not None else ''
         gid = self._id()
         self.items.append(
             f'<curve id="{gid}" BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
             f'CurvePoints="{" ".join(f"{px:.2f} {py:.2f}" for px, py in native)}" FillType="None" LineWidth="0.6" '
-            f'ArrowheadHead="{"HalfLeft" if electrons == 1 else "Full"}" ArrowheadType="Solid" HeadSize="1000" '
+            f'ArrowheadHead="{head}" ArrowheadType="Solid" HeadSize="1000" '
             f'ArrowheadCenterSize="875" ArrowheadWidth="250"{c_attr} CurveType="{ct_attr}"/>')
         return gid
 
@@ -689,12 +997,13 @@ class Fig:
         att1_id = self._id()
         att2_id = self._id()
 
+        # ChemDraw vertical brackets require equal x in BoundingBox (y2->y1 opens right '[', y1->y2 opens left ']').
         self.items.append(
-            f'<graphic id="{left_id}" BoundingBox="{bx1:.2f} {by1:.2f} {bx1 + lip:.2f} {by2:.2f}" '
+            f'<graphic id="{left_id}" BoundingBox="{bx1:.2f} {by2:.2f} {bx1:.2f} {by1:.2f}" '
             f'GraphicType="Bracket" BracketType="{bracket_type}" LipSize="{lip:g}"/>'
         )
         self.items.append(
-            f'<graphic id="{right_id}" BoundingBox="{bx2:.2f} {by1:.2f} {bx2 - lip:.2f} {by2:.2f}" '
+            f'<graphic id="{right_id}" BoundingBox="{bx2:.2f} {by1:.2f} {bx2:.2f} {by2:.2f}" '
             f'GraphicType="Bracket" BracketType="{bracket_type}" LipSize="{lip:g}"/>'
         )
         obj_attr = f' BracketedObjectIDs="{" ".join(str(i) for i in object_ids)}"' if object_ids else ''

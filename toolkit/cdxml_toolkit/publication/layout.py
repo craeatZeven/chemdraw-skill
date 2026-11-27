@@ -409,7 +409,7 @@ def _upright_ring(xy, marks):
     """
     if not marks:
         return xy
-    _nickname, _start, _end, _position, _align, _label, edge = next(iter(marks.values()))
+    _nickname, _start, _end, _position, _align, _label, edge, *_rest = next(iter(marks.values()))
     ax, ay, bx, by = edge[:4]
     angle = math.degrees(math.atan2(by - ay, bx - ax))
     turn = (90.0 - angle) % 60.0
@@ -474,13 +474,27 @@ def _ring_edge_marks(xy, mol, bond_length, style):
         # Point it out of the ring, towards where the R atom was drawn.
         if ux * (mx - x) + uy * (my - y) < 0:
             ux, uy = -ux, -uy
-        outside, inside = bond_length * 0.22, bond_length * 0.32
-        start = (x + ux * outside, y + uy * outside)
-        end = (x - ux * inside, y - uy * inside)
-        position = (start[0] + ux * 1.5, start[1] + uy * size * 0.65 + size * 0.35)
+        outside, inside = bond_length * 0.48, bond_length * 0.36
+        # Native ChemDraw VariableAttachment sits inside the ring, with the editable
+        # GenericNickname R node outside so the bond cleanly crosses the ring edge.
+        va_pos = (x - ux * inside, y - uy * inside)
+        r_pos = (x + ux * outside, y + uy * outside)
         align = 'Left' if ux > 0.2 else 'Right' if ux < -0.2 else 'Center'
         label = 'R' + _SUPERSCRIPT.get(number, str(number))
-        marks[atom.GetIdx()] = (f'R{number}', start, end, position, align, label, (ax, ay, bx, by))
+        ring_atom_indices = list(rings[0])
+        # Collect unsubstituted ring carbons + the source anchor (placed FIRST for semantic readback).
+        attach_indices = [index]
+        for ridx in ring_atom_indices:
+            if ridx == index:
+                continue
+            ratom = mol.GetAtomWithIdx(ridx)
+            if ratom.GetAtomicNum() == 6 and ratom.GetDegree() == 2:
+                attach_indices.append(ridx)
+        if len(attach_indices) < 2:
+            attach_indices = [index] + [ridx for ridx in ring_atom_indices if ridx != index]
+        marks[atom.GetIdx()] = (
+            f'R{number}', r_pos, va_pos, r_pos, align, label, (ax, ay, bx, by), attach_indices
+        )
     return marks
 
 
@@ -528,7 +542,7 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
             xy = _upright_ring(xy, marks)
             marks = _ring_edge_marks(xy, mol, header_bond, style)
         xs, ys = [p[0] for p in xy], [p[1] for p in xy]
-        for _, start, end, (tx, ty), align, label, _edge in marks.values():
+        for _, start, end, (tx, ty), align, label, _edge, _att in marks.values():
             label_width = text_width(label, style)
             lx = tx - {'Right': label_width, 'Center': label_width / 2, 'Left': 0}[align]
             xs.extend([start[0], end[0], lx, lx + label_width]); ys.extend([start[1], end[1], ty - size, ty])
@@ -567,21 +581,18 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
         if s['item'].get('color'):
             mol_obj['color'] = s['item']['color']
         objects.append(mol_obj)
-        for index, (nickname, start, end, position, align, label, _edge) in s['marks'].items():
-            hidden_marks.setdefault(key, {})[index] = nickname
-            objects.append({'type': 'line', 'start': [start[0] + dx, start[1] + dy],
-                            'end': [end[0] + dx, end[1] + dy]})
-            # The label leaves the ring line interrupted where it sits, the way a scheme drawn by hand
-            # does: a white patch under the text, not a stroke running through the R.
-            half_w = len(label) * size * 0.34 + size * 0.10
-            half_h = size * 0.62
-            box_left = position[0] + dx - (half_w if align == 'Center' else 0.0 if align == 'Left' else 2 * half_w)
-            objects.append({'type': 'rectangle', 'start': [box_left, position[1] + dy - half_h],
-                            'end': [box_left + 2 * half_w, position[1] + dy + half_h * 1.15],
-                            'color': '#FFFFFF', 'fill_type': 'solid', 'background': '#FFFFFF'})
-            objects.append({'type': 'text', 'text': label, 'align': align, 'size': size,
-                            'position': [position[0] + dx, position[1] + dy],
-                            'color': spec.get('header_mark_color') or s['item'].get('color')})
+        for index, (nickname, r_pos, va_pos, _pos, align, label, _edge, attach_indices) in s['marks'].items():
+            anchor_x, anchor_y = s['xy'][attach_indices[0]]
+            hidden_marks.setdefault(key, {})[index] = {
+                'nickname': nickname,
+                'label': label,
+                'align': align,
+                'r_off': (r_pos[0] - anchor_x, r_pos[1] - anchor_y),
+                'va_off': (va_pos[0] - anchor_x, va_pos[1] - anchor_y),
+                'attach_indices': attach_indices,
+                'size': size,
+                'color': spec.get('header_mark_color') or s['item'].get('color'),
+            }
         bottom = max(bottom, mid + s['h'] / 2 + gap)
         if s['item'].get('label'):
             plain, runs = caption_runs(s['item']['label'], bold=True)
@@ -611,23 +622,102 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
     return objects, bottom, x, hidden_marks
 
 
-def _hide_header_attachments(page, object_ids, hidden_marks):
-    """Hide the real R atom and bond while retaining both in the editable fragment."""
+def _ensure_cdxml_color(root, hex_color):
+    """Return the 1-based+2 CDXML color index for a #RRGGBB hex string, adding it to <colortable> if needed."""
+    if not hex_color or not isinstance(hex_color, str):
+        return None
+    h = hex_color.strip().lstrip('#')
+    if len(h) != 6:
+        return None
+    rgb = (int(h[0:2], 16) / 255.0, int(h[2:4], 16) / 255.0, int(h[4:6], 16) / 255.0)
+    ct = root.find('colortable')
+    if ct is None:
+        ct = ET.SubElement(root, 'colortable')
+        ET.SubElement(ct, 'color', {'r': '1', 'g': '1', 'b': '1'})
+        ET.SubElement(ct, 'color', {'r': '0', 'g': '0', 'b': '0'})
+    entries = list(ct.findall('color'))
+    for idx, c in enumerate(entries):
+        cr, cg, cb = float(c.get('r', 0)), float(c.get('g', 0)), float(c.get('b', 0))
+        if abs(cr - rgb[0]) < 0.01 and abs(cg - rgb[1]) < 0.01 and abs(cb - rgb[2]) < 0.01:
+            return str(idx + 2)
+    ET.SubElement(ct, 'color', {'r': f'{rgb[0]:.4f}', 'g': f'{rgb[1]:.4f}', 'b': f'{rgb[2]:.4f}'})
+    return str(len(entries) + 2)
+
+
+def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=None):
+    """Convert aromatic ring header R marks into native ChemDraw VariableAttachment nodes.
+
+    Each R atom stays visible and editable as a GenericNickname bonded to a native
+    <n NodeType="VariableAttachment" Attachments="..."/> node inside the ring, so the
+    bond cleanly crosses the ring edge (with ChemDraw's native bond-crossing break) and
+    moves with the ring when dragged. No fake overlay lines or white-patch masks are used.
+    """
+    if not hidden_marks:
+        return next_id
+    if next_id is None:
+        next_id = max((int(n.get('id', '0')) for n in (root if root is not None else page).iter()
+                       if str(n.get('id', '')).isdigit()), default=1000) + 1
     for key, marks in hidden_marks.items():
         fragment = page.find(f"fragment[@id='{object_ids[key]}']")
         # The renderer writes these explicit-coordinate fragments in input atom order.
         atoms = fragment.findall('n')
-        for index, nickname in marks.items():
+        for index, info in marks.items():
             atom = atoms[index]
+            nickname = info['nickname'] if isinstance(info, dict) else info
             if atom.get('NodeType') != 'GenericNickname' or atom.get('GenericNickname') != nickname:
                 raise ValueError('Could not bind a ring-edge mark to its R atom')
             atom_id = atom.get('id')
             bond, = (b for b in fragment.findall('b') if atom_id in (b.get('B'), b.get('E')))
-            label = atom.find('t')
-            # A native save interprets the hidden label as chemistry, so give it plain R1.
-            label.find('s').text = nickname
-            for element in (atom, bond, label):
-                element.set('Visible', 'no')
+            va_id = str(next_id); next_id += 1
+            anchor_atom = atoms[info['attach_indices'][0]]
+            ax, ay = map(float, anchor_atom.get('p').split()[:2])
+            if 'va_off' in info:
+                va_x, va_y = ax + info['va_off'][0], ay + info['va_off'][1]
+                r_x, r_y = ax + info['r_off'][0], ay + info['r_off'][1]
+            else:
+                va_x, va_y = info['va_pos']
+                r_x, r_y = info['r_pos']
+            att_ids = ' '.join(atoms[i].get('id') for i in info['attach_indices'])
+            # Insert VariableAttachment node inside the same fragment before the bonds.
+            va_node = ET.Element('n', {
+                'id': va_id,
+                'p': f'{va_x:.2f} {va_y:.2f}',
+                'NodeType': 'VariableAttachment',
+                'Attachments': att_ids,
+            })
+            first_bond_pos = next((i for i, ch in enumerate(list(fragment)) if ch.tag == 'b'), len(fragment))
+            fragment.insert(first_bond_pos, va_node)
+            # Reposition visible GenericNickname R node outside the crossed ring edge.
+            atom.set('p', f'{r_x:.2f} {r_y:.2f}')
+            atom.attrib.pop('Visible', None)
+            color_idx = _ensure_cdxml_color(root, info.get('color')) if root is not None else None
+            if color_idx:
+                atom.set('color', color_idx)
+                bond.set('color', color_idx)
+            # Rewire the bond from the single ring carbon to the VariableAttachment node.
+            if bond.get('B') == atom_id:
+                bond.set('E', va_id)
+            else:
+                bond.set('B', va_id)
+            bond.attrib.pop('Visible', None)
+            label_el = atom.find('t')
+            if label_el is None:
+                label_el = ET.SubElement(atom, 't')
+            old_runs = list(label_el.findall('s'))
+            existing_size = next((s.get('size') for s in old_runs if s.get('size')), None)
+            size = float(existing_size) if existing_size else float(info.get('size', 10.0))
+            label_el.set('p', f'{r_x:.2f} {r_y + size * 0.35:.2f}')
+            label_el.set('LabelJustification', info.get('align', 'Auto'))
+            label_el.set('InterpretChemically', 'no')
+            label_el.attrib.pop('Visible', None)
+            for s in old_runs:
+                label_el.remove(s)
+            s_attrs = {'font': '3', 'size': f'{size:g}'}
+            if color_idx:
+                s_attrs['color'] = color_idx
+            s_el = ET.SubElement(label_el, 's', s_attrs)
+            s_el.text = info.get('label', nickname)
+    return next_id
 
 
 def _caption_advance(value, size):
@@ -1048,8 +1138,8 @@ def create_pages(records,spec,stage,start_index=0):
         native_page.set('BoundingBox',f"0 0 {page['width']:g} {page['height']:g}")
         native_page.set('WidthPages','1');native_page.set('HeightPages','1')
         ids=result['metadata']['object_ids']
-        _hide_header_attachments(native_page, ids, page['hidden_marks'])
-        next_id=max(int(n.get('id','0')) for n in root.iter())+1
+        next_id=max(int(n.get('id','0')) for n in root.iter() if str(n.get('id','')).isdigit())+1
+        next_id=_hide_header_attachments(native_page, ids, page['hidden_marks'], root=root, next_id=next_id)
         for entry in page['entries']:
             record=compounds[entry['cid']]; key=entry['key']
             group=ET.SubElement(native_page,'group',{'id':str(next_id)});next_id+=1

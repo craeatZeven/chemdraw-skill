@@ -22,9 +22,10 @@ Round-trip validation proves the node exists in the XML; it does not prove ChemD
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| Element present in the CDXML, absent from the native PNG | Decorative `<graphic GraphicType="Oval">` is not drawn; a text glyph used as a mark (`·` in Arial renders as a tofu square, SimSun's `·` grows without a stable size) | Put the mark on a real object: radical as `<n Radical="doublet">`, charge as `<graphic GraphicType="Symbol" SymbolType="CirclePlus|CircleMinus">` |
+| Element present in the CDXML, absent from the native PNG | Decorative `<graphic GraphicType="Oval">` is not drawn; a text glyph used as a mark (`·` in Arial renders as a tofu square, SimSun's `·` grows without a stable size); `<n Radical="Doublet">` alone sets chemistry semantics without drawing a dot | Pair `<n Radical="Doublet">` (`Singlet`/`Triplet`) with native `<graphic GraphicType="Symbol" SymbolType="Electron">`, and charges with `SymbolType="CirclePlus|CircleMinus"` |
+| Slanted vertical brackets | `GraphicType="Bracket"` `BoundingBox` has `x1 != x2` | Keep `x1 == x2` for vertical brackets (`y2→y1` for left `[`, `y1→y2` for right `]`); `cdx.py check` flags `bracket_slanted` |
 | A `<curve>` disappears on save | `CurvePoints` is not whole (handle, point, handle) triples | Let a tool write it (`curved_arrow`, the diagram generators); `cdx.py check` reports malformed curves |
-| Print-size PNG cannot be re-exported | The export path and the resolution setting are different controls | Render through ChemDraw with `Preferences.PNGResolution` + `Document.SaveAs("x.png")` (300 / 600 honoured); an MCP `export_image(dpi=…)` may stay at a fixed size. `SaveAs` returns nothing, without error, for unsupported formats such as `pdf` |
+| Print-size PNG cannot be re-exported | The export path and the resolution setting are different controls | Render through ChemDraw with `Preferences.PNGResolution` + `Document.SaveAs("x.png")` (300 / 600 honoured); generic image export calls may stay at a fixed size. `SaveAs` returns nothing, without error, for unsupported formats such as `pdf` |
 
 Accept a figure only when the delivered PNG is the native render of the delivered CDXML. If a raster was patched by hand, record `render_source: patch` and mirror the repair in the CDXML, otherwise the next render silently reverts it. Never mix `chemdraw`, `patch` and `builtin` sources inside one figure set.
 

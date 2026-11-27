@@ -1,0 +1,58 @@
+# Arrow, Mark and Layout Rules
+
+Consolidated native-object and publication-layout standards distilled from textbook mechanisms and journal figure parity checks.
+
+## 1. Four arrow classes (never mix)
+
+| Class | Native CDXML object | Meaning |
+| --- | --- | --- |
+| Electron-pushing (2e-) | `<arrow>` with `AngularSize`, `Center3D`, `ArrowheadHead="Full"` (or single-segment 12-number `<curve CurveType="8">` only for S-curves) | Pair of electrons moving from electron source to electron sink |
+| Single-electron fishhook (1e-) | `<arrow>` with `AngularSize`, `Center3D`, `ArrowheadHead="HalfLeft"` (`HeadSize="600"`) (or `<curve CurveType="32">` for S-curves) | Single electron moving (radical mechanisms) |
+| Reaction step arrow | Straight `<arrow>` (`Head3D`/`Tail3D`, no `Center3D`), `LineWidth="0.6"`, length ≥ 60 pt | Reactants -> products (reagents/catalysts above; solvent/temp/time below; yield under product) |
+| Resonance / equilibrium | Double-headed `<arrow>` (`↔`) or paired half-headed `<arrow>` (`⇌`, equal shaft lengths) | Resonance forms or reversible equilibrium |
+
+Never use a curved electron-pushing arrow as a reaction step arrow, and never draw multi-anchor polylines as curved arrows.
+
+## 2. Electron-pushing chemistry rules
+
+1. **Source to sink only**: tail on an electron source (lone pair, pi bond, polarized/strained sigma bond, radical); head on an electron sink (empty orbital, acidic H, electrophilic carbon, weak single bond). Never start a tail at a positive charge.
+2. **Account for every move**: each arrow must create one new bond or one new lone pair; preserve net formal charge and obey the octet rule (no pentavalent carbon).
+3. **Do not collapse multi-step mechanisms**: if one structure carries more than four curved arrows, split into discrete steps.
+
+## 3. Native curved-arrow geometry (checkable)
+
+- **Native editable object first**: prefer ChemDraw's native arc `<arrow>` (`AngularSize`, `Center3D`, `MajorAxisEnd3D`, `MinorAxisEnd3D`) so endpoints and curvature remain directly draggable in ChemDraw. Reserve single-segment 12-number `<curve>` (`CurveType="8"` or `"32"`) for non-circular S-curves.
+- **Arc sweep**: target **90°–150°**; arcs below 45° read as straight lines, and arcs above 180° loop back on themselves (`cdx.py check` flags `AngularSize > 180°` as an error).
+- **Outward bulge rule**: the convex side of every arc must bulge **outward away from the structure** into open space, never inward across bonds or atom labels. Quick test: draw the chord between tail and head — the arc must lie on the side facing away from the molecular center.
+- **Clearances**:
+  - Arc body to any bond, atom label, or charge symbol: **>= 2 pt** (~8 px at 300 dpi).
+  - Tail to donor atom/bond midpoint and head to acceptor atom/bond midpoint: **<= 6 pt** (no dangling arrows), with the arrowhead tip resting **1.5–4 pt** outside the target atom symbol (never inside text).
+  - Curved arrows must not cross each other or span unrelated structures.
+
+## 4. Native marks, brackets and spin arrows
+
+- **Radicals**: pair `<n Radical="Doublet">` (`Singlet`/`Triplet`) with native `<graphic GraphicType="Symbol" SymbolType="Electron">` — `<n Radical="Doublet">` alone sets chemistry semantics without drawing a visible dot in native ChemDraw. Prefer placement directly above the atom when unobstructed (avoiding C-H bonds); never use Unicode text bullets or tiny `<graphic GraphicType="Oval">`.
+- **Lone pairs & charges**: use native `<graphic GraphicType="Symbol">` (`LonePair`, `CirclePlus`, `CircleMinus`), never bold colon text (`:`) or decorative ovals. Keep `>= radius + 0.6` pt to bonds, `>= radius + 1.5` pt to captions, and zero mark-to-mark overlap.
+- **Vertical brackets**: `<graphic GraphicType="Bracket">` must have equal `x` coordinates in `BoundingBox` (`y2 -> y1` opens right `[`, `y1 -> y2` opens left `]`), otherwise ChemDraw renders slanted vertical bars.
+- **Energy-level spin arrows (up/down)**: stand **2 pt above** the level line (never crossing the bar), 11 pt tall, 9.6 pt center-to-center spacing, using `ArrowheadHead="Full"` and `ArrowheadType="Solid"` (never `HalfLeft`, which denotes 1e- transfer).
+
+## 5. Journal layout and aesthetic pairing
+
+- **Consistent core orientation**: align every product in a reaction scheme or substrate-scope table to the same core orientation as the general reaction header (never mirror-flip products randomly).
+- **Clean functional-group abbreviations**: use `GenericNickname` abbreviations (`Me`, `OMe`, `CF3`, `Boc`, `NO2`, `CO2Me`, `C10H21`) with right-side label reversal (`H21C10`, `MeO2C`) rather than sprawling expanded skeletons.
+- **Condition & yield typography**: reagents/catalysts above the arrow, solvent/temperature/time below the arrow, yields under the product number; keep at least ~25 pt clearance between molecule boxes and condition text.
+- **Native 300 dpi verification**: accept a figure only on the native ChemDraw 300 dpi PNG rendered from the delivered CDXML, and inspect the PNG visually for clipped labels, misplaced arrow tips, and mark collisions.
+
+## 5. Aromatic Variable R-Groups & Journal Scope Conventions
+
+- **Use native `VariableAttachment` for floating aromatic R-groups**: when an aromatic ring carries a variable-position substituent (`R¹`, `R²`, etc. across ortho/meta/para positions in a general reaction or scope header), emit `<n NodeType="VariableAttachment" Attachments="..."/>` inside the ring bonded to a visible `<n NodeType="GenericNickname" GenericNickname="R1">` outside the ring edge. ChemDraw renders the crossing bond with an automatic gap break across the ring double bond, keeps the R-group attached when dragged, and round-trips through CDX cleanly without fake overlay lines or white mask rectangles.
+- **Automatic default in scope headers**: substrate-scope headers containing numbered aromatic R-groups (`[*:1]`, `[*:2]`) automatically draw native `VariableAttachment` crossing bonds by default; pass `"rmark_in_ring": false` only when a substituent is strictly fixed at one ring carbon.
+- **Align core orientation across header and grid**: pass `"depiction_rotation": 180` (or per-reagent `"rotation"` in header items) so the common core faces the same left-to-right reading direction as the published journal scheme, and use `"abbreviate"` (`Me`, `OMe`, `CF3`, `NO2`, `Boc`, `Ts`) so standard substituents never expand into bulky explicit trees.
+- **Custom schemes via `acs_builder.py`**: pass `variable_attachments=[{"label": "R¹", "ring_index": 0, "side": "left", "color": "#DC3220"}]` to `Fig.mol(...)` to emit the same native `VariableAttachment` object directly inside custom ACS 1996 figures.
+
+## 6. Complex Mechanism Primitives (Resonance Bonds, Generic Rings, Off-Arrows & Newman TS)
+
+- **Delocalized / resonance partial double bonds**: emit `Order="2" Display2="Dash"` (via `bond_orders={idx: "1.5"}` in `acs_builder.py`) so ChemDraw renders a native solid-plus-dashed partial double bond cleanly and RDKit readback remains valid.
+- **Unspecified fused rings & π-coordination**: use a native dashed open Bezier ring arc (`LineType="Dashed" CurveType="2"`) via `Fig.generic_ring(...)` for generic fused rings (`X`/`Y` substrates), and a native dashed line from the multiple-bond midpoint to the metal label via `Fig.pi_coord(...)` for alkyne/alkene π-activation (never float `[Au]`/`[Pd]` disconnected from the multiple bond).
+- **Curved leaving/entering off-arrows & forked equilibria**: draw leaving groups such as `[Au]`, `N₂`, or `[Rh]` with a native editable arc arrow branching off the main reaction arrow (`Fig.branch_arrow(...)`) rather than plain minus-text, and use `Fig.bifurcated_eq_arrow(...)` for Y-forked stereochemical equilibria.
+- **Newman transition states & steric clashes**: draw Newman projections with `Fig.newman(...)` (remember canvas `y` points down: `270°` = up, `90°` = down, `150°` = down-left, `30°` = down-right) and mark crowding interactions with opposing red arcs (`Fig.steric_clash(...)`).

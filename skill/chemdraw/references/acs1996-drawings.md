@@ -41,7 +41,7 @@ A key an object does not read is an error that names the keys it does read; the 
 | `interaction` | `from`, `to`, optional `label` (e.g. `"2.8 Å"`), `color`, `style` (dashed non-covalent H-bond / $\pi$-stacking line) |
 | `text` | `at`, `text` (markup), optional `size`, `align` (`Left`/`Center`/`Right`), `bold`, `color` |
 | `arrow` | `from`, `to`, optional `kind`: `forward`, `resonance` (double-headed), `equilibrium` (two half arrows), `retro` (open double shaft), `dashed`, `failed` (crossed out), `line` (no head); `color` |
-| `curved_arrow` | `from`, `to` and `bend` (points the curve bows to the left of its direction; negative bows right), or four Bezier `points`; `electrons`: 2 (full head) or 1 (fishhook); `color`. The builder writes the native curve points |
+| `curved_arrow` | `from`, `to` and `bend` (points the arc bows to the left of its direction; negative bows right; emits native editable ChemDraw arc `<arrow>` with `AngularSize` and `Center3D`), or four explicit Bezier `points` for an S-curve (emits 12-number `<curve CurveType="8"\|"32">`); `electrons`: 2 (full head) or 1 (fishhook); `color` |
 | `line` | `from`, `to`, optional `dashed`, `color` |
 | `circle` | `at`, `radius`, optional `fill` (solid disc), `color`, `dashed` |
 | `symbol` | `at`, `symbol` (`LonePair`, `Electron`, `RadicalCation`, `RadicalAnion`, `CirclePlus`, `CircleMinus`, `Dagger`, `DoubleDagger`, `Plus`, `Minus`), `size`, `color` |
