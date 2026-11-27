@@ -116,6 +116,23 @@ class _Colors:
         ET.SubElement(self.table, "color", {c: f"{v:g}" for c, v in zip("rgb", rgb)})
         return str(len(self.table.findall("color")) + 1)
 
+    def hex_of(self, color_index: str | None) -> str:
+        """Resolve a CDXML color attribute to canonical uppercase #RRGGBB (default/black -> #000000)."""
+        if not color_index or color_index in ("0", "1"):
+            return "#000000"
+        try:
+            idx = int(color_index) - 2
+        except ValueError:
+            return "#000000"
+        entries = self.table.findall("color")
+        if not (0 <= idx < len(entries)):
+            return "#000000"
+        entry = entries[idx]
+        r = max(0, min(255, round(float(entry.get("r", "0")) * 255)))
+        g = max(0, min(255, round(float(entry.get("g", "0")) * 255)))
+        b = max(0, min(255, round(float(entry.get("b", "0")) * 255)))
+        return f"#{r:02X}{g:02X}{b:02X}"
+
 
 def _text_of(t: ET.Element) -> str:
     return "".join(s.text or "" for s in t.iter("s"))
@@ -673,10 +690,12 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
     """
     species = {str(sp.get("id")): sp for sp in brief.get("species") or [] if isinstance(sp, Mapping)}
     card_groups = list(house.convention("abbreviate_groups") or []) if house is not None else []
+    has_brief_abbrev = "abbreviate" in brief and brief.get("abbreviate") is not None
+    brief_groups = list(brief.get("abbreviate") or []) if has_brief_abbrev else None
     styled_runs = _styled_runs(brief)
     wants_paint = any(any(k in sp for k in ("color", "atom_colors", "bond_colors", "disconnections"))
                       for sp in species.values())
-    wants_abbrev = bool(card_groups) or any("abbreviate" in sp for sp in species.values())
+    wants_abbrev = bool(card_groups) or has_brief_abbrev or any("abbreviate" in sp for sp in species.values())
     if not (wants_paint or wants_abbrev or styled_runs):
         return cdxml, [], []
     applied: list[str] = []
@@ -775,8 +794,13 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
         from_card = False
         for sp_id, frag_el, frag_mol in drawn:
             sp = species.get(sp_id) or {}
-            groups = sp["abbreviate"] if "abbreviate" in sp else card_groups
-            from_card = from_card or ("abbreviate" not in sp and bool(card_groups))
+            if "abbreviate" in sp and sp["abbreviate"] is not None:
+                groups = sp["abbreviate"]
+            elif has_brief_abbrev:
+                groups = brief_groups
+            else:
+                groups = card_groups
+                from_card = from_card or bool(card_groups)
             if not groups:
                 continue
             src = Chem.MolFromSmiles(smiles[sp_id] or "")
@@ -784,7 +808,7 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
             if nodes is None:
                 warnings.append(f"Species {sp_id}: the drawn structure could not be matched, so no group was abbreviated.")
                 continue
-            count += _abbreviate(frag_el, src, nodes, [str(g) for g in groups], ids)
+            count += _abbreviate(frag_el, src, nodes, [str(g) for g in groups], ids, colors=colors)
         if from_card:
             applied.append(f"abbreviate_groups ({count} contracted)")
         else:
@@ -1529,7 +1553,49 @@ def _color_new_bonds(brief: Mapping, smiles: dict, first: dict, index: str, warn
     return coloured
 
 
-def _abbreviate(frag_el: ET.Element, src: Any, nodes: list[ET.Element], groups: list[str], ids) -> int:
+def _pick_abbreviated_group_color(
+    group_nodes: list[ET.Element],
+    head_node: ET.Element,
+    colors: _Colors | None,
+) -> str | None:
+    """Choose the inherited CDXML color index for a contracted substituent deterministically.
+
+    Rule:
+    1. Tally each atom's effective uppercase #RRGGBB color before contraction.
+    2. If all atoms are #000000, return None (keep black).
+    3. Otherwise tally non-black colors only; a unique maximum wins.
+    4. On a tie among top non-black colors: pick ``head_node``'s color if it is in the tied
+       candidate set, else pick the lexicographically smallest #RRGGBB among the tied set.
+    """
+    if colors is None:
+        return head_node.get("color")
+    from collections import Counter
+
+    non_black = [
+        c for c in (colors.hex_of(n.get("color")) for n in group_nodes)
+        if c != "#000000"
+    ]
+    if not non_black:
+        return None
+    tally = Counter(non_black)
+    max_votes = max(tally.values())
+    tied = sorted(col for col, cnt in tally.items() if cnt == max_votes)
+    if len(tied) == 1:
+        chosen = tied[0]
+    else:
+        head_hex = colors.hex_of(head_node.get("color"))
+        chosen = head_hex if head_hex in tied else tied[0]
+    return colors.index(chosen)
+
+
+def _abbreviate(
+    frag_el: ET.Element,
+    src: Any,
+    nodes: list[ET.Element],
+    groups: list[str],
+    ids,
+    colors: _Colors | None = None,
+) -> int:
     used: set[int] = set()
     count = 0
     groups = list(dict.fromkeys(group_name(g) for g in groups))
@@ -1546,24 +1612,34 @@ def _abbreviate(frag_el: ET.Element, src: Any, nodes: list[ET.Element], groups: 
                 continue
             used |= group
             _contract(frag_el, nodes, match, external[0][1], expansion,
-                      left_label, right_label, ids)
+                      left_label, right_label, ids, colors=colors)
             count += 1
     return count
 
 
 def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outside: int,
-              expansion: str, left_label: str, right_label: str, ids) -> None:
+              expansion: str, left_label: str, right_label: str, ids,
+              colors: _Colors | None = None) -> None:
     head = nodes[match[0]]
     ax, ay = _point(head)
     nx, ny = _point(nodes[outside])
+    group_nodes = [nodes[i] for i in match]
+    color = _pick_abbreviated_group_color(group_nodes, head, colors)
     group_ids = {nodes[i].get("id") for i in match}
+    head_id = head.get("id")
+    outside_id = nodes[outside].get("id")
     for b in list(frag_el.findall("b")):
         if b.get("B") in group_ids and b.get("E") in group_ids:
             frag_el.remove(b)
+        elif color and {b.get("B"), b.get("E")} == {head_id, outside_id}:
+            b.set("color", color)
     for i in match[1:]:
         if nodes[i] in list(frag_el):
             frag_el.remove(nodes[i])
-    color = head.get("color")
+    if color:
+        head.set("color", color)
+    else:
+        head.attrib.pop("color", None)
     for attr in ("Element", "NumHydrogens", "NeedsClean", "Charge", "Isotope", "Radical"):
         head.attrib.pop(attr, None)
     for child in list(head):

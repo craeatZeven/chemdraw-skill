@@ -591,3 +591,84 @@ def test_a_field_format_puts_the_number_before_its_name():
     assert field_text(record, {"column": "v1", "label": "yield"}) == "yield: 67"
     # An empty optional value stays empty rather than being formatted.
     assert field_text({"values": {"v1": ""}}, {"column": "v1", "label": "yield", "optional": True}) == ""
+
+
+def test_bjoc_header_variable_attachment_geometry_and_readback(tmp_path):
+    """Quantify BJOC 22-127 Scheme 2 header VariableAttachment R1 clearance, crossing angle, and readback."""
+    from cdxml_toolkit.label_geometry import label_box
+
+    def _seg_dist(a, b, c, d):
+        def _pt_seg(p, u, v):
+            dx, dy = v[0] - u[0], v[1] - u[1]
+            t = max(0.0, min(1.0, ((p[0] - u[0]) * dx + (p[1] - u[1]) * dy) / ((dx * dx + dy * dy) or 1.0)))
+            return math.hypot(p[0] - u[0] - t * dx, p[1] - u[1] - t * dy)
+        return min(_pt_seg(a, c, d), _pt_seg(b, c, d), _pt_seg(c, a, b), _pt_seg(d, a, b))
+
+    def _seg_crosses(a, b, c, d):
+        def _ccw(p, q, r):
+            return (r[1] - p[1]) * (q[0] - p[0]) > (q[1] - p[1]) * (r[0] - p[0])
+        return (_ccw(a, c, d) != _ccw(b, c, d)) and (_ccw(a, b, c) != _ccw(a, b, d))
+
+    brief_path = Path(__file__).resolve().parents[3] / "assets" / "scope-benchmark" / "briefs" / "bjoc-articles-22-127-scheme2.json"
+    brief = json.loads(brief_path.read_text(encoding="utf-8"))
+    report = draw_figure(brief, output_path=str(tmp_path / "bjoc-s1"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched", report["readback"]
+
+    (root,) = _pages(report)
+    bond_len = float(root.get("BondLength") or 14.4)
+    checked = 0
+    for frag in root.iter("fragment"):
+        vas = [n for n in frag.findall("n") if n.get("NodeType") == "VariableAttachment"]
+        if not vas:
+            continue
+        nodes = {n.get("id"): n for n in frag.findall("n") if n.get("p")}
+        pts = {nid: tuple(map(float, n.get("p").split()[:2])) for nid, n in nodes.items()}
+        for va in vas:
+            va_id = va.get("id")
+            r_bond = next(b for b in frag.findall("b") if va_id in (b.get("B"), b.get("E")))
+            r_id = r_bond.get("E") if r_bond.get("B") == va_id else r_bond.get("B")
+            r_node = nodes[r_id]
+            assert r_node.get("NodeType") == "GenericNickname"
+            assert r_node.get("GenericNickname") == "R1"
+            t_el = r_node.find("t")
+            assert t_el is not None and t_el.get("InterpretChemically") == "no"
+            assert "R" in "".join(t_el.itertext())
+
+            p_va, p_r = pts[va_id], pts[r_id]
+            r_ang = math.degrees(math.atan2(p_r[1] - p_va[1], p_r[0] - p_va[0]))
+            crossed = []
+            non_crossed_dists = []
+            for b in frag.findall("b"):
+                if b is r_bond or b.get("B") not in pts or b.get("E") not in pts:
+                    continue
+                pb, pe = pts[b.get("B")], pts[b.get("E")]
+                if _seg_crosses(p_va, p_r, pb, pe):
+                    e_ang = math.degrees(math.atan2(pe[1] - pb[1], pe[0] - pb[0]))
+                    diff = abs(((r_ang - e_ang + 90.0) % 180.0) - 90.0)
+                    crossed.append(diff)
+                else:
+                    non_crossed_dists.append(_seg_dist(p_va, p_r, pb, pe))
+
+            assert crossed, "Red VariableAttachment bond should cleanly cross an outer aromatic ring edge"
+            assert min(crossed) >= 60.0, f"Ring-edge crossing angle too shallow: {min(crossed):.1f} deg"
+            assert min(non_crossed_dists) >= 0.15 * bond_len, (
+                f"Red bond too close to non-crossed bond: {min(non_crossed_dists):.2f} pt"
+            )
+
+            # Label box clearance from sibling atom labels (I, NH2, S, N, O) >= 1.5 pt
+            r_size = float((t_el.find("s").get("size") if t_el.find("s") is not None else None) or 10.0)
+            r_box = label_box("".join(t_el.itertext()), *p_r, t_el.get("LabelJustification") or "Left", r_size)
+            for nid, other in nodes.items():
+                if nid in (r_id, va_id):
+                    continue
+                ot = other.find("t")
+                if ot is None:
+                    continue
+                osize = float((ot.find("s").get("size") if ot.find("s") is not None else None) or 10.0)
+                obox = label_box("".join(ot.itertext()), *pts[nid], ot.get("LabelJustification") or "Left", osize)
+                dx = max(obox[0] - r_box[2], r_box[0] - obox[2], 0.0)
+                dy = max(obox[1] - r_box[3], r_box[1] - obox[3], 0.0)
+                assert math.hypot(dx, dy) >= 1.5, f"R1 label too close to {''.join(ot.itertext())}: {math.hypot(dx, dy):.2f} pt"
+            checked += 1
+    assert checked == 2, f"Expected 2 BJOC header VariableAttachment marks, got {checked}"

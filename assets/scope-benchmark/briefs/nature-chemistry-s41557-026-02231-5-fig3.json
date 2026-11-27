@@ -5,10 +5,42 @@
   "width_mm": 180,
   "columns": 5,
   "row_align": "left",
+  "abbreviate": [
+    "Boc",
+    "CF3",
+    "OMe",
+    "Me"
+  ],
   "fragment_colors": [
     {
-      "smarts": "Cc1ccc([!#1])cc1",
-      "color": "#6E6E6E"
+      "smarts": "Cc1cc[c;$(c[C;!$(C=O)])]cc1",
+      "color": "#6E6E6E",
+      "include_attaching_bond": true
+    },
+    {
+      "smarts": "COc1cc[c;$(c[C;R](C)C(=O))]cc1",
+      "color": "#6E6E6E",
+      "include_attaching_bond": true
+    },
+    {
+      "smarts": "FC(F)(F)c1ccc[c;$(c[C;R](C)C(=O))]c1",
+      "color": "#6E6E6E",
+      "include_attaching_bond": true
+    },
+    {
+      "smarts": "CC(C)(C)OC(=O)n1cc[c;$(c[C;R](C)C(=O))]c1",
+      "color": "#6E6E6E",
+      "include_attaching_bond": true
+    },
+    {
+      "smarts": "[c;$(c[C;R](C)C(=O))]1ccoc1",
+      "color": "#6E6E6E",
+      "include_attaching_bond": true
+    },
+    {
+      "smarts": "[c;$(c[C;R](C)C(=O))]1ccccc1",
+      "color": "#6E6E6E",
+      "include_attaching_bond": true
     }
   ],
   "group_colors": {

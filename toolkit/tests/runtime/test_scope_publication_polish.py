@@ -274,3 +274,137 @@ def test_check_cdxml_accepts_scope_caption_size_when_in_allow_sizes(tmp_path):
     assert report["ok"] is True
     chk = check_cdxml(report["pages"][0]["path"], profile="nature_portfolio", palette=None, allow_sizes=(7.0, 8.0, 10.0))
     assert chk["ok"] is True, chk["errors"]
+
+
+def test_top_level_abbreviate_precedence_and_empty_list_disable(tmp_path):
+    """Precedence: species.abbreviate > brief.abbreviate > house style; [] disables at that layer."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "abbreviate": ["CF3", "OMe"],
+        "species": [
+            {"id": "s1", "smiles": "COc1ccc(C(F)(F)F)cc1", "label": "1", "values": {"yield": "90%"}},
+            {"id": "s2", "smiles": "COc1ccc(C(F)(F)F)cc1", "label": "2", "abbreviate": [], "values": {"yield": "85%"}},
+            {"id": "s3", "smiles": "COc1ccc(C(F)(F)F)cc1", "label": "3", "abbreviate": ["CF3"], "values": {"yield": "80%"}},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "abbrev-prec"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+    root = _root(report)
+    groups = list(root.find("page").findall("group"))
+    by_label = {}
+    for g in groups:
+        for t in g.findall("t"):
+            txt = "".join(t.itertext()).strip()
+            for lbl in ("1", "2", "3"):
+                if txt.startswith(lbl + ",") or txt == lbl:
+                    by_label[lbl] = g.find("fragment")
+    abbr_nodes = lambda frag: ["".join(n.itertext()).strip() for n in frag.findall("n") if n.get("NodeType") == "Fragment"]
+    assert len(abbr_nodes(by_label["1"])) == 2  # both OMe and CF3 contracted via top-level
+    assert len(abbr_nodes(by_label["2"])) == 0  # explicit [] disabled abbreviation on s2
+    assert len(abbr_nodes(by_label["3"])) == 1  # species override kept only CF3
+
+
+def test_abbreviated_group_color_inheritance_and_deterministic_tie_breaking():
+    """Verify majority non-black vote + head tie-break + lexicographic fallback + traversal invariance."""
+    from cdxml_toolkit.mcp_runtime.figure_house import _Colors, _pick_abbreviated_group_color
+
+    root = ET.Element("CDXML")
+    colors = _Colors(root)
+    idx_blue = colors.index("#0055AA")
+    idx_red = colors.index("#CC2200")
+    idx_green = colors.index("#118833")
+
+    def _node(col_idx):
+        return ET.Element("n", {"color": col_idx} if col_idx else {})
+
+    # 1. All black -> None (stays black)
+    n_blk = [_node(None), _node("0")]
+    assert _pick_abbreviated_group_color(n_blk, n_blk[0], colors) is None
+
+    # 2. Unique non-black majority (2 red, 1 blue, 1 black) -> red
+    n_maj = [_node(None), _node(idx_red), _node(idx_red), _node(idx_blue)]
+    assert colors.hex_of(_pick_abbreviated_group_color(n_maj, n_maj[0], colors)) == "#CC2200"
+
+    # 3a. Tie (1 red, 1 blue), head is in tied set (#CC2200) -> head wins (#CC2200)
+    h_red, o_blue = _node(idx_red), _node(idx_blue)
+    assert colors.hex_of(_pick_abbreviated_group_color([h_red, o_blue], h_red, colors)) == "#CC2200"
+    assert colors.hex_of(_pick_abbreviated_group_color([o_blue, h_red], h_red, colors)) == "#CC2200"
+
+    # 3b. Tie (1 red, 1 blue), head is black -> lexicographically smallest (#0055AA < #CC2200)
+    h_blk = _node(None)
+    assert colors.hex_of(_pick_abbreviated_group_color([h_blk, h_red, o_blue], h_blk, colors)) == "#0055AA"
+    assert colors.hex_of(_pick_abbreviated_group_color([o_blue, h_red, h_blk], h_blk, colors)) == "#0055AA"
+
+    # 3c. Tie (2 red, 2 blue), head is lower-vote 3rd color (1 green) -> lexicographically smallest (#0055AA)
+    h_grn = _node(idx_green)
+    grp = [h_grn, _node(idx_red), _node(idx_red), _node(idx_blue), _node(idx_blue)]
+    assert colors.hex_of(_pick_abbreviated_group_color(grp, h_grn, colors)) == "#0055AA"
+    assert colors.hex_of(_pick_abbreviated_group_color(list(reversed(grp)), h_grn, colors)) == "#0055AA"
+
+
+def test_abbreviate_with_fragment_colors_and_expanded_inchikey_fidelity(tmp_path):
+    """Contracted Fragment node, label, and attaching bond inherit fragment color while core stays black,
+    and canonical SMILES / InChIKey match the expanded version identically."""
+    from rdkit import Chem
+    from cdxml_toolkit.chemistry_semantics import read_fragments
+    from cdxml_toolkit.mcp_runtime.figure_house import _Colors
+
+    brief_abbr = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "abbreviate": ["Boc", "CF3", "OMe", "Me"],
+        "fragment_colors": [
+            {"smarts": "COc1cc[c;$(c[C;R](C)C(=O))]cc1", "color": "#6E6E6E", "include_attaching_bond": True},
+            {"smarts": "FC(F)(F)c1ccc[c;$(c[C;R](C)C(=O))]c1", "color": "#6E6E6E", "include_attaching_bond": True},
+            {"smarts": "CC(C)(C)OC(=O)n1cc[c;$(c[C;R](C)C(=O))]c1", "color": "#6E6E6E", "include_attaching_bond": True},
+        ],
+        "species": [
+            {"id": "5bf", "smiles": "COc1ccc(C2(C)CCCCC2=O)cc1", "label": "5bf", "values": {"yield": "81%"}},
+            {"id": "5bh", "smiles": "CC1(c2cccc(C(F)(F)F)c2)CCCCC1=O", "label": "5bh", "values": {"yield": "90%"}},
+            {"id": "5bq", "smiles": "CC(C)(C)OC(=O)n1ccc(C2(C)CCCCC2=O)c1", "label": "5bq", "values": {"yield": "94%"}},
+        ],
+    }
+    brief_exp = {**brief_abbr, "abbreviate": []}
+
+    rep_a = draw_figure(brief_abbr, output_path=str(tmp_path / "abbr"))
+    rep_e = draw_figure(brief_exp, output_path=str(tmp_path / "exp"))
+    assert rep_a["ok"] is True and rep_a["readback"]["status"] == "matched"
+    assert rep_e["ok"] is True and rep_e["readback"]["status"] == "matched"
+
+    root_a = _root(rep_a)
+    root_e = _root(rep_e)
+    assert not [n for n in root_e.iter("n") if n.get("NodeType") == "Fragment"]
+
+    colors = _Colors(root_a)
+    grey_abbr_found = set()
+    black_me_found = 0
+    for frag in root_a.iter("fragment"):
+        bonds = list(frag.findall("b"))
+        for n in frag.findall("n"):
+            if n.get("NodeType") != "Fragment":
+                continue
+            assert any(inner.get("NodeType") == "ExternalConnectionPoint" for inner in n.iter("n"))
+            txt = "".join(n.itertext()).strip()
+            col = colors.hex_of(n.get("color"))
+            run_cols = {colors.hex_of(s.get("color")) for s in n.iter("s")}
+            ext_bonds = [b for b in bonds if n.get("id") in (b.get("B"), b.get("E"))]
+            assert ext_bonds
+            if any(tok in txt for tok in ("OMe", "MeO", "CF3", "F3C", "Boc")):
+                assert col == "#6E6E6E", f"{txt} should inherit #6E6E6E, got {col}"
+                assert run_cols == {"#6E6E6E"}, f"{txt} label runs should be #6E6E6E, got {run_cols}"
+                assert all(colors.hex_of(b.get("color")) == "#6E6E6E" for b in ext_bonds)
+                grey_abbr_found.add(txt)
+            elif txt == "Me":
+                assert col == "#000000"
+                black_me_found += 1
+    assert len(grey_abbr_found) == 3, f"Expected OMe, CF3, Boc in grey, got {grey_abbr_found}"
+    assert black_me_found == 3, f"Expected 3 black alpha-Me groups on core scaffold, got {black_me_found}"
+
+    # Verify canonical SMILES & InChIKey match 1:1 between abbreviated and expanded CDXML
+    from pathlib import Path
+    keys_a = sorted((Chem.MolToSmiles(m, canonical=True), Chem.MolToInchiKey(m)) for _, m in read_fragments(Path(rep_a["pages"][0]["path"])))
+    keys_e = sorted((Chem.MolToSmiles(m, canonical=True), Chem.MolToInchiKey(m)) for _, m in read_fragments(Path(rep_e["pages"][0]["path"])))
+    assert keys_a == keys_e

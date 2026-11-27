@@ -885,6 +885,47 @@ def prepare(records,spec):
                 xy[k]=(rx+ux*0.6*n,ry+uy*0.6*n)
             reach=text_width(named['label'],style,ACS_LABEL_SIZE_FALLBACK)+2
             extent=[p for k,p in enumerate(xy)]+[(rx+(reach if ux>=0 else -reach),ry)]
+        # Also shrink layout extent for substituent groups that will be contracted by `abbreviate`
+        # (e.g. Boc, CF3, OMe) so bulky protecting groups do not force premature row wrapping.
+        abbr_groups = (spec.get('abbreviate_by_id') or {}).get(record['compound_id'])
+        if abbr_groups:
+            from .house_styles import ABBREVIATIONS, group_name
+            canon = [group_name(str(g)) for g in abbr_groups]
+            canon = [g for g in dict.fromkeys(canon) if g in ABBREVIATIONS]
+            if canon:
+                order = sorted(canon, key=lambda g: -Chem.MolFromSmarts(ABBREVIATIONS[g][0]).GetNumAtoms())
+                used_abbr = set()
+                dropped_tail = set()
+                extra_pts = []
+                for gname in order:
+                    smarts, _exp, left_lbl, right_lbl = ABBREVIATIONS[gname]
+                    pat = Chem.MolFromSmarts(smarts)
+                    if pat is None:
+                        continue
+                    for match in mol.GetSubstructMatches(pat):
+                        gset = set(match)
+                        if gset & used_abbr:
+                            continue
+                        ext = [(a, nb.GetIdx()) for a in match for nb in mol.GetAtomWithIdx(a).GetNeighbors()
+                               if nb.GetIdx() not in gset]
+                        if len(ext) != 1 or ext[0][0] != match[0]:
+                            continue
+                        used_abbr |= gset
+                        dropped_tail.update(match[1:])
+                        rx, ry = xy[match[0]]
+                        ox, oy = xy[ext[0][1]]
+                        d = math.hypot(rx - ox, ry - oy) or 1.0
+                        ux, uy = (rx - ox) / d, (ry - oy) / d
+                        xy = list(xy)
+                        for step_n, k in enumerate(match[1:], 1):
+                            xy[k] = (rx + ux * 0.6 * step_n, ry + uy * 0.6 * step_n)
+                        rest_on_left = ox <= rx
+                        lbl = left_lbl if rest_on_left else right_lbl
+                        reach = text_width(lbl, style, ACS_LABEL_SIZE_FALLBACK) + 2
+                        extra_pts.append((rx + (reach if rest_on_left else -reach), ry))
+                if dropped_tail:
+                    kept = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
+                    extent = kept + extra_pts
         xs,ys=zip(*extent); pad=size*CELL['pad']; molecule_width=max(xs)-min(xs)+2*pad
         if molecule_width>usable:
             raise ValueError(f"Structure {record['compound_id']} exceeds figure width at requested bond length")

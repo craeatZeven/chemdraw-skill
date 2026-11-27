@@ -30,7 +30,7 @@ from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manif
 
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "header", "group_colors", "columns", "row_align", "band_style", "border",
-              "fragment_colors", "depiction_rotation", "rmark_in_ring"}
+              "fragment_colors", "depiction_rotation", "rmark_in_ring", "abbreviate"}
 HEADER_KEYS = {"substrates", "products", "above", "below"}
 HEADER_ITEM_KEYS = {"smiles", "name", "label", "color", "rotation"}
 ROW_ALIGNS = ("left", "center", "justify")
@@ -126,6 +126,16 @@ def _validate(brief: dict) -> list[str]:
     style_error = style_preset_error(brief.get("style"))
     if style_error:
         errors.append(style_error)
+    if "abbreviate" in brief and brief["abbreviate"] is not None:
+        groups = brief["abbreviate"]
+        if not isinstance(groups, list):
+            errors.append("abbreviate must be a list of group names, or [] for none.")
+        else:
+            bad = [g for g in groups if figure_house.group_name(str(g)) not in figure_house.ABBREVIATIONS]
+            if bad:
+                errors.append(
+                    f"abbreviate names unknown groups {bad}; known: {', '.join(figure_house.ABBREVIATIONS)}"
+                )
     for entry in brief.get("species") or []:
         if isinstance(entry, dict):
             errors += figure_house.species_style_errors(entry)
@@ -527,7 +537,8 @@ def _header_has_aromatic_r_mark(header: dict | None) -> bool:
 
 def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[dict], render: bool,
                   header: dict | None = None, header_mark_color: str | None = None,
-                  group_colors: dict[str, str] | None = None) -> Path:
+                  group_colors: dict[str, str] | None = None,
+                  house: Any = None) -> Path:
     columns = {f["key"]: f"v{i}" for i, f in enumerate(fields, 1)}
     notes = any(isinstance(e, dict) and e.get("note") for e in brief["species"])
     definitions = any(isinstance(e, dict) and e.get("definition") for e in brief["species"])
@@ -556,6 +567,22 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         preset = style_preset_as_manifest_style(slug)
         preset.pop("font_size")
         style.update(preset)
+    card_groups = list(house.convention("abbreviate_groups") or []) if house is not None else []
+    has_brief_abbrev = "abbreviate" in brief and brief.get("abbreviate") is not None
+    brief_groups = list(brief.get("abbreviate") or []) if has_brief_abbrev else None
+    abbreviate_by_id: dict[str, list[str]] = {}
+    for entry in brief["species"]:
+        if not isinstance(entry, dict):
+            continue
+        ident = str(entry["id"])
+        if "abbreviate" in entry and entry["abbreviate"] is not None:
+            eff = list(entry["abbreviate"])
+        elif has_brief_abbrev:
+            eff = list(brief_groups)
+        else:
+            eff = list(card_groups)
+        if eff:
+            abbreviate_by_id[ident] = [str(g) for g in eff]
     title = brief["title"] if "title" in brief and brief["title"] is not None else "Substrate scope"
     spec = {
         "mode": "scope", "table": "table.csv", "label_column": "label", "group_column": "group",
@@ -563,6 +590,7 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         **({"drawn_with_column": DRAWN_WITH_COLUMN} if family else {}),
         # A definition such as "Alk = C7H15" also draws that group as its label.
         **({"label_groups_from": DEFINITION_COLUMN} if definitions else {}),
+        **({"abbreviate_by_id": abbreviate_by_id} if abbreviate_by_id else {}),
         "fields": _cell_fields(fields, notes, definitions),
         "title": title,
         "conditions": brief.get("conditions") or "",
@@ -643,8 +671,11 @@ def draw_scope(brief: dict, output_path: str | None, render: bool) -> dict:
         )
     except Exception as exc:  # a failed comparison leaves the panel uncoloured, and says so
         styled, highlighted, highlight_warnings = brief, {}, [f"highlight_varying could not compare the compounds: {exc}"]
-    restyle = house is not None or any(isinstance(e, dict) and any(k in e for k in SPECIES_STYLE)
-                                       for e in styled["species"])
+    restyle = (
+        house is not None
+        or ("abbreviate" in brief and brief.get("abbreviate") is not None)
+        or any(isinstance(e, dict) and any(k in e for k in SPECIES_STYLE) for e in styled["species"])
+    )
     wanted = brief.get("highlight_varying")
     house_var = house.figure_convention("substrate_scope", "variation_color") if house is not None else None
     mark_color = None
@@ -654,7 +685,8 @@ def draw_scope(brief: dict, output_path: str | None, render: bool) -> dict:
         with tempfile.TemporaryDirectory(prefix="scope-inputs-") as scratch:
             # A page that is edited afterwards is rendered after the edit, not by the builder.
             spec = _write_inputs(Path(scratch), brief, grounded, fields, render and not restyle,
-                                 header=header, header_mark_color=mark_color, group_colors=group_colors)
+                                 header=header, header_mark_color=mark_color, group_colors=group_colors,
+                                 house=house)
             result = publication.publication_figure("create", str(spec), str(target))
     except Exception as exc:
         return _failure([f"The scope panel could not be drawn: {exc}"], kind="scope")
