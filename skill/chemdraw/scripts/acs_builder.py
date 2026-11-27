@@ -625,9 +625,11 @@ class Fig:
         self.items.append(f'<t id="{self._id()}" p="{x:.2f} {y:.2f}"{j}{c_attr} InterpretChemically="no">'
                           f'{runs(markup, font, size, base, color=c_idx)}</t>')
 
-    def arrow(self, x1, y1, x2, y2, kind='forward', color=None):
+    def arrow(self, x1, y1, x2, y2, kind='forward', color=None, reverse=False):
         """Straight arrow: forward, resonance (double-headed), equilibrium (two half arrows),
-        retro (open double-shaft), dashed, failed (crossed out) or line (no head)."""
+        retro (open double-shaft), dashed, failed (crossed out) or line (no head).
+        For ``kind='equilibrium'``, ``reverse=True`` flips the half-arrow directions (top points
+        from (x2,y2)->(x1,y1) with upper barb, bottom points (x1,y1)->(x2,y2) with lower barb)."""
         if kind not in ARROW_KINDS:
             raise ValueError(f'Unknown arrow kind {kind!r}; use one of: {", ".join(ARROW_KINDS)}')
         length = math.hypot(x2 - x1, y2 - y1)
@@ -644,10 +646,14 @@ class Fig:
                 f'Head3D="{bx:.2f} {by:.2f} 0" Tail3D="{ax:.2f} {ay:.2f} 0"/>')
 
         if kind == 'equilibrium':
-            # Two half arrows, the reverse one shifted 4 pt to the right of the forward direction.
+            # Two half arrows, the second shifted 4 pt to the right of the (x1,y1)->(x2,y2) direction.
             sx, sy = -(y2 - y1) / length * 4.0, (x2 - x1) / length * 4.0
-            emit(x1, y1, x2, y2, head='HalfLeft')
-            emit(x2 + sx, y2 + sy, x1 + sx, y1 + sy, head='HalfLeft')
+            if reverse:
+                emit(x2, y2, x1, y1, head='HalfRight')
+                emit(x1 + sx, y1 + sy, x2 + sx, y2 + sy, head='HalfRight')
+            else:
+                emit(x1, y1, x2, y2, head='HalfLeft')
+                emit(x2 + sx, y2 + sy, x1 + sx, y1 + sy, head='HalfLeft')
         elif kind == 'retro':
             self._bb(x1, y1); self._bb(x2, y2)
             self.items.append(

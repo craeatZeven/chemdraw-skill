@@ -125,7 +125,108 @@ def molecule_coordinates(mol, bond_length, reference=None):
                         best=(err,moved)
                 xy=best[1]
             warning=f'Alignment folded two atoms {closest:.1f} pt apart; depicted independently and turned onto the core'
+    xy = _resolve_2d_rotatable_clashes(mol, xy, float(bond_length))
     return mol,xy,warning
+
+
+def _resolve_2d_rotatable_clashes(mol, xy, bond_length):
+    """Flip achiral terminal/pendant ring systems 180 deg around their attaching single bond
+    when an ortho substituent crowds a non-bonded atom (e.g. ortho-CF3 colliding with an amide C=O).
+
+    Reflecting a planar, achiral pendant ring across its attaching single bond preserves the ring's
+    aligned polygon footprint while moving the bulky ortho substituent to the open side.
+    """
+    n = mol.GetNumAtoms()
+    if n < 6:
+        return xy
+    points = list(xy)
+    ring_info = mol.GetRingInfo()
+    bonded = {(min(b.GetBeginAtomIdx(), b.GetEndAtomIdx()), max(b.GetBeginAtomIdx(), b.GetEndAtomIdx()))
+              for b in mol.GetBonds()}
+    # Build adjacency for fast split-component checks
+    adj = [[] for _ in range(n)]
+    for b in mol.GetBonds():
+        u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        adj[u].append(v)
+        adj[v].append(u)
+
+    def _component_excluding(start, blocked):
+        seen = {start}
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            for nb in adj[cur]:
+                if nb == blocked or nb in seen:
+                    continue
+                seen.add(nb)
+                stack.append(nb)
+        return seen
+
+    def _is_achiral_planar_sub(sub):
+        for idx in sub:
+            a = mol.GetAtomWithIdx(idx)
+            if a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+                return False
+        for b in mol.GetBonds():
+            bi, bj = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+            if bi in sub and bj in sub and b.GetStereo() not in (
+                Chem.BondStereo.STEREONONE, Chem.BondStereo.STEREOANY
+            ):
+                return False
+        return True
+
+    def _min_clearance(pts, sub, rest, u, v):
+        # Penalize heteroatom/heavy-group collisions slightly more because printed atom labels occupy width.
+        best = float('inf')
+        for i in sub:
+            if i == v:
+                continue
+            xi, yi = pts[i]
+            ai_heavy = 1 if mol.GetAtomWithIdx(i).GetAtomicNum() != 6 else 0
+            for j in rest:
+                if j == u or (min(i, j), max(i, j)) in bonded:
+                    continue
+                xj, yj = pts[j]
+                d = math.hypot(xi - xj, yi - yj)
+                aj_heavy = 1 if mol.GetAtomWithIdx(j).GetAtomicNum() != 6 else 0
+                eff = d - 0.12 * bond_length * (ai_heavy + aj_heavy)
+                if eff < best:
+                    best = eff
+        return best
+
+    for b in mol.GetBonds():
+        if b.IsInRing() or b.GetBondType() != Chem.BondType.SINGLE:
+            continue
+        a1, a2 = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        for u, v in ((a1, a2), (a2, a1)):
+            if not ring_info.NumAtomRings(v):
+                continue
+            sub = _component_excluding(v, u)
+            if len(sub) >= n - 2 or len(sub) < 6:
+                continue
+            # Only flip terminal pendant ring groups (smaller side of the molecule) with no stereocenters.
+            if len(sub) > n // 2 + 2 or not _is_achiral_planar_sub(sub):
+                continue
+            rest = set(range(n)) - sub
+            cur_clear = _min_clearance(points, sub, rest, u, v)
+            if cur_clear >= 1.25 * bond_length:
+                continue
+            ux, uy = points[u]
+            vx, vy = points[v]
+            dx, dy = vx - ux, vy - uy
+            d2 = dx * dx + dy * dy
+            if d2 < 1e-6:
+                continue
+            flipped = list(points)
+            for idx in sub:
+                px, py = points[idx]
+                t = ((px - ux) * dx + (py - uy) * dy) / d2
+                proj_x, proj_y = ux + t * dx, uy + t * dy
+                flipped[idx] = (2.0 * proj_x - px, 2.0 * proj_y - py)
+            new_clear = _min_clearance(flipped, sub, rest, u, v)
+            if new_clear > cur_clear + 0.25 * bond_length:
+                points = flipped
+    return points
 
 
 # Cell geometry, in multiples of the text size (10 pt by default). Journal scope tables hold
@@ -704,15 +805,30 @@ def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=
             if label_el is None:
                 label_el = ET.SubElement(atom, 't')
             old_runs = list(label_el.findall('s'))
-            existing_size = next((s.get('size') for s in old_runs if s.get('size')), None)
+            # Match sibling atom-label font size in the same fragment (e.g. I, NH2, O, N, S, R2)
+            # so R1 has identical visual cap height to the rest of the header structure.
+            sibling_sizes = [
+                s.get('size')
+                for n in fragment.findall('n')
+                if n is not atom
+                for t in n.findall('t')
+                for s in t.iter('s')
+                if s.get('size')
+            ]
+            existing_size = (
+                max(set(sibling_sizes), key=sibling_sizes.count)
+                if sibling_sizes
+                else next((s.get('size') for s in old_runs if s.get('size')), None)
+            )
             size = float(existing_size) if existing_size else float(info.get('size', 10.0))
+            size_str = existing_size if existing_size else f'{size:g}'
             label_el.set('p', f'{r_x:.2f} {r_y + size * 0.35:.2f}')
             label_el.set('LabelJustification', info.get('align', 'Auto'))
             label_el.set('InterpretChemically', 'no')
             label_el.attrib.pop('Visible', None)
             for s in old_runs:
                 label_el.remove(s)
-            s_attrs = {'font': '3', 'size': f'{size:g}'}
+            s_attrs = {'font': '3', 'size': size_str}
             if color_idx:
                 s_attrs['color'] = color_idx
             s_el = ET.SubElement(label_el, 's', s_attrs)

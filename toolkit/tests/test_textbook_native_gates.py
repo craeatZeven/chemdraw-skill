@@ -161,3 +161,70 @@ def test_acs_builder_mechanism_primitives_and_partial_double_readback():
     assert len(frags) == 1
     chk = cdxml_check.check_cdxml(cdxml, palette=None)
     assert chk["ok"], chk["errors"]
+
+
+def test_beilstein_scope_font_size_parity_and_ortho_cf3_clearance(tmp_path):
+    """Abbreviated groups (Me/OMe/CF3) and VariableAttachment R1 must match sibling atom label size,
+    and ortho-CF3 in 3k must flip away from the amide carbonyl O rather than colliding with it."""
+    import math
+    from cdxml_toolkit.mcp_runtime.figure_draw import draw_figure
+
+    abbr = ["Me", "OMe", "CF3"]
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "style": "beilstein_joc",
+        "width_mm": 240,
+        "height_mm": 180,
+        "columns": 2,
+        "highlight_varying": "#DC3220",
+        "depiction_rotation": 180,
+        "fields": [{"key": "yield", "label": "Yield", "inline": True, "hide_label": True}],
+        "header": {
+            "substrates": [{"smiles": "Nc1ccc([*:1])cc1I", "label": "1a-d"}],
+            "products": [{"smiles": "O=C(N[*:2])c1nc2cc([*:1])ccc2s1", "label": "3a-t"}],
+        },
+        "species": [
+            {"id": "3a", "label": "3a", "smiles": "Cc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "values": {"yield": "64%"}, "abbreviate": abbr},
+            {"id": "3k", "label": "3k", "smiles": "O=C(Nc1ccccc1C(F)(F)F)c1nc2ccccc2s1", "values": {"yield": "63%"}, "abbreviate": abbr},
+        ],
+    }
+    res = draw_figure(brief, output_path=str(tmp_path / "bjoc_parity"))
+    assert res["ok"] is True, res
+    page_xml = (tmp_path / "bjoc_parity" / res["pages"][0]["file"]).read_text(encoding="utf-8")
+    root = ET.fromstring(page_xml.split("\n", 2)[2] if page_xml.startswith("<?xml") and "<!DOCTYPE" in page_xml[:200] else page_xml)
+
+    # Every fragment's R1 / Me / CF3 nodes must have the same font size as sibling heteroatom labels
+    for frag in root.iter("fragment"):
+        sibling_sizes = set()
+        target_sizes = set()
+        for n in frag.findall("n"):
+            nt = n.get("NodeType")
+            runs = [s for s in n.iter("s") if s.get("size")]
+            if not runs:
+                continue
+            txt = "".join(s.text or "" for s in runs)
+            if nt in ("Fragment", "GenericNickname") and any(tok in txt for tok in ("R", "Me", "CF")):
+                target_sizes.update(float(s.get("size")) for s in runs)
+            elif nt is None:
+                sibling_sizes.update(float(s.get("size")) for s in runs)
+        if sibling_sizes and target_sizes:
+            assert target_sizes == sibling_sizes, f"Font size mismatch: targets={target_sizes} vs siblings={sibling_sizes}"
+
+    # Verify ortho-CF3 node in 3k sits well clear of the amide carbonyl O (> 1.4 * bond_length)
+    bond_len = float(root.get("BondLength") or 14.4)
+    checked_cf3 = False
+    for frag in root.iter("fragment"):
+        cf3_nodes = [
+            n for n in frag.findall("n")
+            if n.get("NodeType") == "Fragment"
+            and any(tok in "".join(s.text or "" for s in n.iter("s")) for tok in ("CF", "F3C"))
+        ]
+        o_nodes = [n for n in frag.findall("n") if n.get("Element") == "8"]
+        if cf3_nodes and o_nodes:
+            checked_cf3 = True
+            cx, cy = (float(v) for v in cf3_nodes[0].get("p").split())
+            ox, oy = (float(v) for v in o_nodes[0].get("p").split())
+            dist = math.hypot(cx - ox, cy - oy)
+            assert dist >= 1.8 * bond_len, f"ortho-CF3 too close to carbonyl O: {dist:.2f} pt (bond_len={bond_len})"
+    assert checked_cf3, "Expected to find CF3 + carbonyl O fragment for 3k"

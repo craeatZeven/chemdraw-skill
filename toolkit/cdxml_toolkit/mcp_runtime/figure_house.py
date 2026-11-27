@@ -1446,19 +1446,35 @@ def apply_scope_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], ho
     cdxml, more, warned = apply_species_styling(cdxml, brief, grounded, house)
     applied += more
     warnings += warned
-    # Abbreviation labels are made at ACS size; on a styled page they take the page's label size.
-    root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
-    size = root.get("LabelSize")
-    if size:
-        for n in root.iter("n"):
-            if n.get("NodeType") == "Fragment":
-                for t in n.findall("t"):
-                    for s in t.iter("s"):
-                        s.set("size", size)
-        cdxml = _wrap(root, cdxml)
     if house is not None:
         cdxml, more, _ = apply_measured_geometry(cdxml, house, slug)
         applied += [a for a in more if not a.startswith("measured.arrow_length")]
+    # Ensure abbreviated groups (Me/OMe/CF3) and R-group nicknames (R1/R2) match the fragment's
+    # actual sibling atom-label size so cap height is uniform across every structure in the figure.
+    root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
+    fallback_size = root.get("LabelSize")
+    changed_abbr_size = False
+    for frag in root.iter("fragment"):
+        sibling_sizes = [
+            s.get("size")
+            for n in frag.findall("n")
+            if n.get("NodeType") not in ("Fragment", "GenericNickname")
+            for t in n.findall("t")
+            for s in t.iter("s")
+            if s.get("size")
+        ]
+        target_size = max(set(sibling_sizes), key=sibling_sizes.count) if sibling_sizes else fallback_size
+        if not target_size:
+            continue
+        for n in frag.findall("n"):
+            if n.get("NodeType") in ("Fragment", "GenericNickname"):
+                for t in n.findall("t"):
+                    for s in t.iter("s"):
+                        if s.get("size") != target_size:
+                            s.set("size", target_size)
+                            changed_abbr_size = True
+    if changed_abbr_size:
+        cdxml = _wrap(root, cdxml)
     return cdxml, applied, skipped, warnings
 
 
