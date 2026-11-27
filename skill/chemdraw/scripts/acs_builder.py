@@ -721,15 +721,45 @@ class Fig:
         )
         return (cx, cy), r
 
-    def pi_coord(self, bond_mid, metal_pos, trim_bond=1.8, trim_metal=5.5, bold=True, color=None):
-        """Native ChemDraw dashed pi-coordination line from a multiple-bond midpoint to a metal label."""
+    def pi_coord(self, bond_mid, metal_pos, trim_bond=1.8, trim_metal=5.5, bold=True, color=None, style='hash'):
+        """Native ChemDraw pi-coordination bond from a multiple-bond midpoint to a metal label.
+
+        ``style='hash'`` (default) draws crisp perpendicular hash bars matching ChemDraw's Hashed Bond
+        convention (e.g. alkyne-[Au] pi-complexes); ``style='dashed'`` draws a single dashed line.
+        """
         bx, by = float(bond_mid[0]), float(bond_mid[1])
         mx, my = float(metal_pos[0]), float(metal_pos[1])
         dist = math.hypot(mx - bx, my - by) or 1.0
         ux, uy = (mx - bx) / dist, (my - by) / dist
         x1, y1 = bx + ux * trim_bond, by + uy * trim_bond
         x2, y2 = mx - ux * trim_metal, my - uy * trim_metal
-        return self.line(x1, y1, x2, y2, dashed=True, bold=bold, color=color)
+        if style != 'hash':
+            return self.line(x1, y1, x2, y2, dashed=True, bold=bold, color=color)
+        span = math.hypot(x2 - x1, y2 - y1)
+        if span < 1e-3:
+            return None
+        nx, ny = -uy, ux
+        half_bar = 1.45 if bold else 1.1
+        spacing = 2.0
+        n_bars = max(3, int(round(span / spacing)) + 1)
+        c_idx = self.resolve_color(color)
+        c_attr = f' color="{c_idx}"' if c_idx is not None else ''
+        lw = '0.95' if bold else '0.65'
+        gids = []
+        for k in range(n_bars):
+            t = k / max(n_bars - 1, 1)
+            px = x1 + (x2 - x1) * t
+            py = y1 + (y2 - y1) * t
+            ax, ay = px - nx * half_bar, py - ny * half_bar
+            ex, ey = px + nx * half_bar, py + ny * half_bar
+            self._bb(ax, ay, 2); self._bb(ex, ey, 2)
+            gid = self._id()
+            self.items.append(
+                f'<graphic id="{gid}" GraphicType="Line" LineWidth="{lw}"{c_attr} '
+                f'BoundingBox="{ax:.2f} {ay:.2f} {ex:.2f} {ey:.2f}"/>'
+            )
+            gids.append(gid)
+        return gids[-1]
 
     def branch_arrow(self, main_pt, tip_pt, bend=8.0, label=None, label_pos=None, align='Left',
                      size=10, color=None):
@@ -739,8 +769,8 @@ class Fig:
             lx, ly = label_pos if label_pos is not None else (tip_pt[0] + (4 if align == 'Left' else -4 if align == 'Right' else 0), tip_pt[1] + 3.0)
             self.text(lx, ly, label, size=size, align=align, color=color)
 
-    def steric_clash(self, p1, p2, reach_a=3.5, reach_b=3.5, color='#FF0000', length=8.5, separation=2.2):
-        """Classic journal steric clash mark: two opposing curved red arcs ')(' between crowding groups."""
+    def steric_clash(self, p1, p2, reach_a=3.5, reach_b=3.5, color='#FF0000', length=8.5, separation=2.2, double=True):
+        """Classic journal steric clash mark: opposing curved red arcs '))((' between crowding groups."""
         a, b = (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))
         dx, dy = b[0] - a[0], b[1] - a[1]
         dist = math.hypot(dx, dy) or 1.0
@@ -752,26 +782,28 @@ class Fig:
         c_idx = self.resolve_color(color)
         c_attr = f' color="{c_idx}"' if c_idx is not None else ''
         bulge = 1.6
+        layers = ((0.0, 1.0), (1.35, 0.86)) if double else ((0.0, 1.0),)
         for side in (-1.0, 1.0):
-            # Each arc curves slightly away from the midpoint (forming two back-to-back arcs ')(').
-            cx = mx + ux * side * (separation / 2.0)
-            cy = my + uy * side * (separation / 2.0)
-            e1 = (cx - nx * (length / 2.0) + ux * side * bulge, cy - ny * (length / 2.0) + uy * side * bulge)
-            m0 = (cx, cy)
-            e2 = (cx + nx * (length / 2.0) + ux * side * bulge, cy + ny * (length / 2.0) + uy * side * bulge)
-            # 3-anchor smooth quadratic-like cubic curve
-            t_len = length * 0.28
-            c1 = (m0[0] - nx * t_len, m0[1] - ny * t_len)
-            c2 = (m0[0] + nx * t_len, m0[1] + ny * t_len)
-            pts = [e1, e1, e1, c1, m0, c2, e2, e2, e2]
-            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-            self._bb(min(xs), min(ys), 2); self._bb(max(xs), max(ys), 2)
-            cp = ' '.join(f'{x:.2f} {y:.2f}' for x, y in pts)
-            self.items.append(
-                f'<curve id="{self._id()}" Z="{self._id()}"{c_attr} '
-                f'BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
-                f'CurvePoints="{cp}"/>'
-            )
+            for offset_extra, scale_len in layers:
+                # Each arc curves slightly away from the midpoint (forming back-to-back arcs '))((').
+                L = length * scale_len
+                cx = mx + ux * side * (separation / 2.0 + offset_extra)
+                cy = my + uy * side * (separation / 2.0 + offset_extra)
+                e1 = (cx - nx * (L / 2.0) + ux * side * bulge, cy - ny * (L / 2.0) + uy * side * bulge)
+                m0 = (cx, cy)
+                e2 = (cx + nx * (L / 2.0) + ux * side * bulge, cy + ny * (L / 2.0) + uy * side * bulge)
+                t_len = L * 0.28
+                c1 = (m0[0] - nx * t_len, m0[1] - ny * t_len)
+                c2 = (m0[0] + nx * t_len, m0[1] + ny * t_len)
+                pts = [e1, e1, e1, c1, m0, c2, e2, e2, e2]
+                xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                self._bb(min(xs), min(ys), 2); self._bb(max(xs), max(ys), 2)
+                cp = ' '.join(f'{x:.2f} {y:.2f}' for x, y in pts)
+                self.items.append(
+                    f'<curve id="{self._id()}" Z="{self._id()}"{c_attr} '
+                    f'BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
+                    f'CurvePoints="{cp}"/>'
+                )
 
     def newman(self, cx, cy, radius=10.0, front_angles=(90, 210, 330), rear_angles=(30, 150, 270),
                spoke_len=14.4, front_labels=None, rear_labels=None, size=10, color=None):
