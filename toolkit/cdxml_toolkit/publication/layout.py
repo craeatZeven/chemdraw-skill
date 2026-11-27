@@ -927,7 +927,11 @@ def prepare(records,spec):
                         extra_pts.append((rx + (reach if rest_on_left else -reach), ry))
                 if dropped_tail:
                     kept = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
-                    extent = kept + extra_pts
+                    cand_extent = kept + extra_pts
+                    orig_xs = [p[0] for p in extent]
+                    cand_xs = [p[0] for p in cand_extent]
+                    if (max(cand_xs) - min(cand_xs)) < (max(orig_xs) - min(orig_xs)):
+                        extent = cand_extent
         xs,ys=zip(*extent); pad=size*CELL['pad']; molecule_width=max(xs)-min(xs)+2*pad
         if molecule_width>usable:
             raise ValueError(f"Structure {record['compound_id']} exceeds figure width at requested bond length")
