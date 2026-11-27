@@ -769,8 +769,8 @@ class Fig:
             lx, ly = label_pos if label_pos is not None else (tip_pt[0] + (4 if align == 'Left' else -4 if align == 'Right' else 0), tip_pt[1] + 3.0)
             self.text(lx, ly, label, size=size, align=align, color=color)
 
-    def steric_clash(self, p1, p2, reach_a=3.5, reach_b=3.5, color='#FF0000', length=8.5, separation=2.2, double=True):
-        """Classic journal steric clash mark: opposing curved red arcs '))((' between crowding groups."""
+    def steric_clash(self, p1, p2, reach_a=3.5, reach_b=3.5, color='#FF0000', length=8.5, separation=1.65, double=True, line_width=0.78):
+        """Classic journal steric clash mark: tight, bold opposing curved red arcs '))((' between crowding groups."""
         a, b = (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))
         dx, dy = b[0] - a[0], b[1] - a[1]
         dist = math.hypot(dx, dy) or 1.0
@@ -781,18 +781,19 @@ class Fig:
         mx, my = a[0] + ux * mid, a[1] + uy * mid
         c_idx = self.resolve_color(color)
         c_attr = f' color="{c_idx}"' if c_idx is not None else ''
-        bulge = 1.6
-        layers = ((0.0, 1.0), (1.35, 0.86)) if double else ((0.0, 1.0),)
+        lw_attr = f' LineWidth="{float(line_width):.2f}"' if line_width else ''
+        bulge = 1.85
+        layers = ((0.0, 1.0), (1.25, 0.88)) if double else ((0.0, 1.0),)
         for side in (-1.0, 1.0):
             for offset_extra, scale_len in layers:
-                # Each arc curves slightly away from the midpoint (forming back-to-back arcs '))((').
+                # Tight back-to-back opposing arcs '))((' matching ChemDraw/BJOC steric repulsion waves.
                 L = length * scale_len
                 cx = mx + ux * side * (separation / 2.0 + offset_extra)
                 cy = my + uy * side * (separation / 2.0 + offset_extra)
                 e1 = (cx - nx * (L / 2.0) + ux * side * bulge, cy - ny * (L / 2.0) + uy * side * bulge)
                 m0 = (cx, cy)
                 e2 = (cx + nx * (L / 2.0) + ux * side * bulge, cy + ny * (L / 2.0) + uy * side * bulge)
-                t_len = L * 0.28
+                t_len = L * 0.30
                 c1 = (m0[0] - nx * t_len, m0[1] - ny * t_len)
                 c2 = (m0[0] + nx * t_len, m0[1] + ny * t_len)
                 pts = [e1, e1, e1, c1, m0, c2, e2, e2, e2]
@@ -800,7 +801,7 @@ class Fig:
                 self._bb(min(xs), min(ys), 2); self._bb(max(xs), max(ys), 2)
                 cp = ' '.join(f'{x:.2f} {y:.2f}' for x, y in pts)
                 self.items.append(
-                    f'<curve id="{self._id()}" Z="{self._id()}"{c_attr} '
+                    f'<curve id="{self._id()}" Z="{self._id()}"{lw_attr}{c_attr} '
                     f'BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
                     f'CurvePoints="{cp}"/>'
                 )
@@ -913,7 +914,7 @@ class Fig:
                           f'BoundingBox="{x - h:.2f} {y - h:.2f} {x + h:.2f} {y + h:.2f}"/>')
         return gid
 
-    def curved_arrow(self, points=None, start=None, end=None, bend=None, electrons=2, color=None):
+    def curved_arrow(self, points=None, start=None, end=None, bend=None, electrons=2, color=None, head_scale=1.0):
         """Curved electron-pushing arrow: a full head for an electron pair, a fishhook for one electron.
 
         When given ``start`` and ``end`` (with optional ``bend`` in points, positive bowing left of the
@@ -957,8 +958,11 @@ class Fig:
             xs, ys = [q[0] for q in samples], [q[1] for q in samples]
             for px, py in samples[::4]:
                 self._bb(px, py, 3)
-            shape = ('HeadSize="600" ArrowheadCenterSize="525" ArrowheadWidth="150"' if electrons == 1
-                     else 'HeadSize="1000" ArrowheadCenterSize="875" ArrowheadWidth="250"')
+            hs = float(head_scale or 1.0)
+            if electrons == 1:
+                shape = f'HeadSize="{int(round(600 * hs))}" ArrowheadCenterSize="{int(round(525 * hs))}" ArrowheadWidth="{int(round(150 * hs))}"'
+            else:
+                shape = f'HeadSize="{int(round(1000 * hs))}" ArrowheadCenterSize="{int(round(875 * hs))}" ArrowheadWidth="{int(round(250 * hs))}"'
             if turn >= 0:
                 tail_pt, tip_pt, ends = (x1, y1), (x2, y2), f'ArrowheadHead="{head}"'
             else:

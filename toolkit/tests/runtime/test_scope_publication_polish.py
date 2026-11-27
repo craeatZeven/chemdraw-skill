@@ -408,3 +408,36 @@ def test_abbreviate_with_fragment_colors_and_expanded_inchikey_fidelity(tmp_path
     keys_a = sorted((Chem.MolToSmiles(m, canonical=True), Chem.MolToInchiKey(m)) for _, m in read_fragments(Path(rep_a["pages"][0]["path"])))
     keys_e = sorted((Chem.MolToSmiles(m, canonical=True), Chem.MolToInchiKey(m)) for _, m in read_fragments(Path(rep_e["pages"][0]["path"])))
     assert keys_a == keys_e
+
+
+def test_quaternary_alpha_me_alignment_clearance_5d():
+    """Template alignment of cyclopentanone 5d onto cyclohexanone 5c must not compress
+    the quaternary alpha-Me bond onto the C2-Ar bond."""
+    import math
+    from rdkit import Chem
+    from rdkit.Chem import rdDepictor
+    from cdxml_toolkit.publication.layout import molecule_coordinates
+
+    bond_length = 14.4
+    ref = Chem.MolFromSmiles("Cc1ccc(C2(C)CCCCC2=O)cc1")
+    rdDepictor.Compute2DCoords(ref)
+    target = Chem.MolFromSmiles("Cc1ccc(C2(C)CCCC2=O)cc1")
+    mol, xy, _warn = molecule_coordinates(target, bond_length, reference=ref)
+    # Locate quaternary alpha-C (ring C with degree 4) and its degree-1 methyl carbon
+    quat_idx = next(
+        a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 6 and a.IsInRing() and a.GetDegree() == 4
+    )
+    me_idx = next(
+        nb.GetIdx() for nb in mol.GetAtomWithIdx(quat_idx).GetNeighbors()
+        if nb.GetAtomicNum() == 6 and nb.GetDegree() == 1
+    )
+    qx, qy = xy[quat_idx]
+    mx, my = xy[me_idx]
+    me_bond_len = math.hypot(mx - qx, my - qy)
+    min_nonbonded = min(
+        math.hypot(mx - xy[k][0], my - xy[k][1])
+        for k in range(mol.GetNumAtoms())
+        if k not in (me_idx, quat_idx)
+    )
+    assert me_bond_len >= 0.85 * bond_length, f"5d alpha-Me bond compressed: {me_bond_len:.2f} pt"
+    assert min_nonbonded >= 0.75 * bond_length, f"5d alpha-Me crowds non-bonded atom: {min_nonbonded:.2f} pt"

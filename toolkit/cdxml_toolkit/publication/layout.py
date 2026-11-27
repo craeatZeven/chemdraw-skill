@@ -126,7 +126,81 @@ def molecule_coordinates(mol, bond_length, reference=None):
                 xy=best[1]
             warning=f'Alignment folded two atoms {closest:.1f} pt apart; depicted independently and turned onto the core'
     xy = _resolve_2d_rotatable_clashes(mol, xy, float(bond_length))
+    xy = _resolve_2d_crowded_terminal_leaves(mol, xy, float(bond_length))
     return mol,xy,warning
+
+
+def _resolve_2d_crowded_terminal_leaves(mol, xy, bond_length):
+    """Reposition any degree-1 terminal substituent (e.g. quaternary alpha-Me in 5d) whose
+    2D template alignment compressed its bond (< 0.78 * bond_length) or folded it on top of
+    a non-bonded atom or bond (< 0.72 * bond_length) into the widest open angular gap."""
+    n = mol.GetNumAtoms()
+    if n < 5:
+        return xy
+    points = list(xy)
+    bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
+
+    def _pt_seg_dist(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / ((dx * dx + dy * dy) or 1.0)))
+        return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+    for atom in mol.GetAtoms():
+        if atom.GetDegree() != 1:
+            continue
+        leaf = atom.GetIdx()
+        hub = atom.GetNeighbors()[0].GetIdx()
+        if mol.GetAtomWithIdx(hub).GetDegree() < 3:
+            continue
+        # Skip stereogenic wedged/hashed leaves so we never alter wedge orientation semantics
+        b_obj = mol.GetBondBetweenAtoms(leaf, hub)
+        if b_obj is not None and b_obj.GetBondDir() != Chem.BondDir.NONE:
+            continue
+        hx, hy = points[hub]
+        lx, ly = points[leaf]
+        blen = math.hypot(lx - hx, ly - hy)
+        min_atom_d = min(
+            (math.hypot(lx - points[k][0], ly - points[k][1]) for k in range(n) if k not in (leaf, hub)),
+            default=bond_length * 2.0,
+        )
+        min_bond_d = min(
+            (_pt_seg_dist((lx, ly), points[u], points[v]) for u, v in bonds if leaf not in (u, v) and hub not in (u, v)),
+            default=bond_length * 2.0,
+        )
+        if blen >= 0.78 * bond_length and min_atom_d >= 0.72 * bond_length and min_bond_d >= 0.45 * bond_length:
+            continue
+        # Sweep 36 candidate directions at exact bond_length around hub and pick maximum clearance
+        best_score = -1.0
+        best_pt = (lx, ly)
+        for deg in range(0, 360, 10):
+            rad = math.radians(deg)
+            cx, cy = hx + bond_length * math.cos(rad), hy + bond_length * math.sin(rad)
+            # Check both leaf tip and bond midpoint clearance against all other atoms & non-incident bonds
+            mx, my = (hx + cx) / 2.0, (hy + cy) / 2.0
+            d_atoms = min(
+                (math.hypot(cx - points[k][0], cy - points[k][1]) for k in range(n) if k not in (leaf, hub)),
+                default=bond_length * 2.0,
+            )
+            d_mid_atoms = min(
+                (math.hypot(mx - points[k][0], my - points[k][1]) for k in range(n) if k not in (leaf, hub)),
+                default=bond_length * 2.0,
+            )
+            d_bonds = min(
+                (_pt_seg_dist((cx, cy), points[u], points[v]) for u, v in bonds if leaf not in (u, v) and hub not in (u, v)),
+                default=bond_length * 2.0,
+            )
+            # Also require angular separation from hub's other bonds
+            d_hub_bonds = min(
+                (_pt_seg_dist((cx, cy), points[u], points[v]) for u, v in bonds if hub in (u, v) and leaf not in (u, v)),
+                default=bond_length * 2.0,
+            )
+            score = min(d_atoms, d_bonds, d_hub_bonds, d_mid_atoms * 1.15)
+            if score > best_score:
+                best_score = score
+                best_pt = (cx, cy)
+        if best_score > min(min_atom_d, min_bond_d) + 0.15 * bond_length or blen < 0.78 * bond_length:
+            points[leaf] = best_pt
+    return points
 
 
 def _resolve_2d_rotatable_clashes(mol, xy, bond_length):
@@ -929,9 +1003,14 @@ def prepare(records,spec):
                     kept = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
                     cand_extent = kept + extra_pts
                     orig_xs = [p[0] for p in extent]
+                    orig_ys = [p[1] for p in extent]
                     cand_xs = [p[0] for p in cand_extent]
-                    if (max(cand_xs) - min(cand_xs)) < (max(orig_xs) - min(orig_xs)):
-                        extent = cand_extent
+                    cand_ys = [p[1] for p in cand_extent]
+                    orig_w, cand_w = max(orig_xs) - min(orig_xs), max(cand_xs) - min(cand_xs)
+                    orig_h, cand_h = max(orig_ys) - min(orig_ys), max(cand_ys) - min(cand_ys)
+                    final_xs = cand_xs if cand_w < orig_w else orig_xs
+                    final_ys = cand_ys if cand_h < orig_h else orig_ys
+                    extent = [(min(final_xs), min(final_ys)), (max(final_xs), max(final_ys))]
         xs,ys=zip(*extent); pad=size*CELL['pad']; molecule_width=max(xs)-min(xs)+2*pad
         if molecule_width>usable:
             raise ValueError(f"Structure {record['compound_id']} exceeds figure width at requested bond length")
