@@ -911,6 +911,8 @@ def prepare(records,spec):
                         if len(ext) != 1 or ext[0][0] != match[0]:
                             continue
                         used_abbr |= gset
+                        if len(match) <= 1:
+                            continue
                         dropped_tail.update(match[1:])
                         rx, ry = xy[match[0]]
                         ox, oy = xy[ext[0][1]]
