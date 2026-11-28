@@ -871,3 +871,579 @@ def test_scope_header_scales_to_width_and_sets_width_pages(tmp_path):
     assert rep_wide["ok"] is True, rep_wide.get("errors")
     wide_page = _root(rep_wide).find("page")
     assert int(wide_page.get("WidthPages")) >= 2, wide_page.attrib
+
+
+def test_core_template_locks_scaffold_orientation_and_header_coords(tmp_path):
+    core_smiles = "O=C(Nc1ccccc1)c1nc2ccccc2s1"
+    core_coords = [
+        [4.7709, -0.8660], [4.2709, 0.0], [4.7709, 0.8660],
+        [5.7709, 0.8660], [6.2709, 0.0], [7.2709, 0.0], [7.7709, 0.8660], [7.2709, 1.7320], [6.2709, 1.7320],
+        [3.2709, 0.0], [2.6831, 0.8090], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5],
+        [0.0, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.6831, -0.8090],
+    ]
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "core_template": {"smiles": core_smiles, "coords": core_coords},
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {
+                    "smiles": "Nc1ccc([*:1])cc1I",
+                    "label": "1a–d",
+                    "coords": [[2.5981, 1.0], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5], [0.0, -0.5],
+                               [-0.8660, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.5981, -1.0]],
+                },
+                {
+                    "smiles": "ClCC(=O)N[*:2]",
+                    "label": "2a,c–r",
+                    "coords": [[0.0, 0.0], [0.8660, 0.5], [1.7321, 0.0], [1.7321, -1.0], [2.5981, 0.5], [3.4641, 0.0]],
+                },
+                {"text": "S8"},
+            ],
+            "products": [
+                {
+                    "smiles": "O=C(N[*:2])c1nc2cc([*:1])ccc2s1",
+                    "label": "3a–t",
+                    "coords": [[4.7709, -0.8660], [4.2709, 0.0], [4.7709, 0.8660], [5.7709, 0.8660],
+                               [3.2709, 0.0], [2.6831, 0.8090], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5],
+                               [-0.8660, 0.5], [0.0, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.6831, -0.8090]],
+                },
+            ],
+            "above": ["Cu(OAc)2 (20 mol %)"],
+            "below": ["H2O, 100 °C, 24 h"],
+        },
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3a", "values": {"yield": "64%"}},
+            {"id": "3e", "smiles": "COc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3e", "values": {"yield": "63%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "core_tpl"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = _root(rep)
+    page = root.find("page")
+    frags = [f for f in page.iter("fragment") if any(n.get("Element") == "16" for n in f.findall("n"))]
+    assert len(frags) == 3
+    bond_lengths = []
+    for f in frags:
+        s_node = next(n for n in f.findall("n") if n.get("Element") == "16")
+        thiazole_ns = [n for n in f.findall("n") if n.get("Element") == "7" and n.get("NumHydrogens") == "0"]
+        assert len(thiazole_ns) == 1
+        y_s = float(s_node.get("p").split()[1])
+        y_n = float(thiazole_ns[0].get("p").split()[1])
+        assert y_s < y_n, f"Expected S above N, got y_S={y_s}, y_N={y_n}"
+        s_pos = tuple(map(float, s_node.get("p").split()[:2]))
+        c2 = next(
+            next(m for m in f.findall("n") if m.get("id") == (b.get("E") if b.get("B") == s_node.get("id") else b.get("B")))
+            for b in f.findall("b") if s_node.get("id") in (b.get("B"), b.get("E"))
+        )
+        p_c2 = tuple(map(float, c2.get("p").split()[:2]))
+        bond_lengths.append(((s_pos[0] - p_c2[0]) ** 2 + (s_pos[1] - p_c2[1]) ** 2) ** 0.5)
+    assert abs(bond_lengths[0] - bond_lengths[1]) < 1.0, f"Header vs grid bond length mismatch: {bond_lengths}"
+
+
+def test_highlight_attaching_bond_false_keeps_scaffold_bonds_black(tmp_path):
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "highlight_varying": "#FF0000",
+        "highlight_attaching_bond": False,
+        "abbreviate": ["Me"],
+        "header": {
+            "substrates": [{"smiles": "Nc1ccc([*:1])cc1I", "label": "1a–d"}],
+            "products": [{"smiles": "O=C(N[*:2])c1nc2cc([*:1])ccc2s1", "label": "3a–t"}],
+            "above": ["Cu(OAc)2"],
+        },
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3a", "values": {"yield": "64%"}},
+            {"id": "3e", "smiles": "COc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3e", "values": {"yield": "63%"}},
+            {"id": "3f", "smiles": "O=C(Nc1ccccc1)c1nc2ccccc2s1", "label": "3f", "values": {"yield": "66%"}},
+            {"id": "3g", "smiles": "Fc1cccc(NC(=O)c2nc3ccccc3s2)c1", "label": "3g", "values": {"yield": "50%"}},
+            {"id": "3n", "smiles": "O=C(NCc1ccccc1)c1nc2ccccc2s1", "label": "3n", "abbreviate": ["Ph"], "values": {"yield": "74%"}},
+            {"id": "3p", "smiles": "CCCCCCCNC(=O)c1nc2ccccc2s1", "label": "3p", "definition": "Alk = C7H15", "values": {"yield": "63%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "no_attach_bond"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    root = _root(rep)
+    colors = root.find("colortable").findall("color")
+    red_idx = next(str(i + 2) for i, c in enumerate(colors) if float(c.get("r", 0)) > 0.9 and float(c.get("g", 0)) < 0.1)
+    frags = {
+        "".join(t.itertext()): g.find("fragment")
+        for g in root.find("page").findall("group")
+        for t in g.findall("t")
+        if "".join(t.itertext()) in ("3a", "3n", "3p")
+    }
+    for sp_id, frag in frags.items():
+        red_nodes = [n for n in frag.findall("n") if n.get("color") == red_idx]
+        assert red_nodes, f"{sp_id} should have red atoms/groups"
+        if sp_id in ("3a", "3p"):
+            abbr = next(n for n in frag.findall("n") if n.get("NodeType") == "Fragment")
+            assert abbr.get("color") == red_idx
+            attach_bond = next(b for b in frag.findall("b") if abbr.get("id") in (b.get("B"), b.get("E")))
+            assert attach_bond.get("color") != red_idx, f"{sp_id} attaching bond should stay black"
+        else:
+            nh = next(n for n in frag.findall("n") if n.get("Element") == "7" and n.get("NumHydrogens") == "1")
+            ph = next(n for n in frag.findall("n") if n.get("NodeType") == "Fragment")
+            assert ph.get("color") == red_idx
+            nh_ch2 = next(b for b in frag.findall("b") if nh.get("id") in (b.get("B"), b.get("E")) and red_idx in (
+                next((n.get("color") for n in frag.findall("n") if n.get("id") == (b.get("E") if b.get("B") == nh.get("id") else b.get("B"))), None),
+            ))
+            assert nh_ch2.get("color") != red_idx
+            ch2_ph = next(b for b in frag.findall("b") if ph.get("id") in (b.get("B"), b.get("E")))
+            assert ch2_ph.get("color") == red_idx
+    for f in root.find("page").findall("fragment"):
+        va = f.find('n[@NodeType="VariableAttachment"]')
+        if va is not None:
+            r_bond = next(b for b in f.findall("b") if va.get("id") in (b.get("B"), b.get("E")))
+            assert r_bond.get("color") != red_idx
+
+
+def test_inline_color_markup_in_captions_and_definitions(tmp_path):
+    from cdxml_toolkit.publication.layout import caption_runs, parse_definition
+
+    plain, runs = caption_runs("Alk = {#FF0000:C7H15}")
+    assert plain == "Alk = C7H15"
+    assert runs is not None
+    red_runs = [r for r in runs if r.get("color") == "#FF0000"]
+    assert "".join(r["text"] for r in red_runs) == "C7H15"
+    assert [r["text"] for r in red_runs if r.get("subscript")] == ["7", "15"]
+    assert parse_definition("Alk = {#FF0000:C7H15}") == ("Alk", {"C": 7, "H": 15})
+
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "species": [
+            {"id": "3p", "smiles": "CCCCCCCNC(=O)c1ccccc1", "label": "3p",
+             "definition": "Alk = {#FF0000:C7H15}", "values": {"yield": "63%"}},
+            {"id": "3q", "smiles": "CCCCCCCCCCCCCCCCCCNC(=O)c1ccccc1", "label": "3q",
+             "definition": "Alk = {#FF0000:C18H37}", "drawn_with": "3p", "values": {"yield": "60%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "inline_color"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = _root(rep)
+    colors = root.find("colortable").findall("color")
+    red_idx = next(str(i + 2) for i, c in enumerate(colors) if float(c.get("r", 0)) > 0.9 and float(c.get("g", 0)) < 0.1)
+    alk_t = next(t for t in root.iter("t") if "Alk = C7H15" in "".join(t.itertext()))
+    red_text = "".join((s.text or "") for s in alk_t.findall("s") if s.get("color") == red_idx)
+    assert red_text == "C7H15"
+
+
+def test_scope_font_size_override(tmp_path):
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 7.5,
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccccc1", "label": "3a", "values": {"yield": "90%"}},
+            {"id": "3b", "smiles": "COc1ccccc1", "label": "3b", "values": {"yield": "85%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "font75"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    root = _root(rep)
+    lbl = next(t for t in root.iter("t") if "".join(t.itertext()) == "3a")
+    assert all(s.get("size") == "7.5" for s in lbl.findall("s"))
+
+
+def test_core_template_locks_acyclic_exit_vector_and_symmetry_top_preference(tmp_path):
+    core_smiles = "O=C(Nc1ccccc1)c1nc2ccccc2s1"
+    core_coords = [
+        [4.7709, -0.8660], [4.2709, 0.0], [4.7709, 0.8660],
+        [6.0109, 0.8660], [6.5109, 0.0], [7.5109, 0.0], [8.0109, 0.8660], [7.5109, 1.7320], [6.5109, 1.7320],
+        [3.2709, 0.0], [2.6831, 0.8090], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5],
+        [0.0, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.6831, -0.8090],
+    ]
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "core_template": {"smiles": core_smiles, "coords": core_coords},
+        "species": [
+            {"id": "3b", "smiles": "Cc1cccc(NC(=O)c2nc3ccccc3s2)c1", "label": "3b", "abbreviate": ["Me"], "values": {"yield": "64%"}},
+            {"id": "3c", "smiles": "Cc1ccccc1NC(=O)c1nc2ccccc2s1", "label": "3c", "abbreviate": ["Me"], "values": {"yield": "51%"}},
+            {"id": "3k", "smiles": "O=C(Nc1ccccc1C(F)(F)F)c1nc2ccccc2s1", "label": "3k", "abbreviate": ["CF3"], "values": {"yield": "63%"}},
+            {"id": "3n", "smiles": "O=C(NCc1ccccc1)c1nc2ccccc2s1", "label": "3n", "abbreviate": ["Ph"], "values": {"yield": "74%"}},
+            {"id": "3p", "smiles": "CCCCCCCNC(=O)c1nc2ccccc2s1", "label": "3p", "definition": "Alk = {#FF0000:C7H15}", "values": {"yield": "63%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "exit_sym"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    page = _root(rep).find("page")
+
+    def cell_fragment(sid: str) -> ET.Element:
+        for g in page.findall("group"):
+            frag = g.find("./fragment")
+            if frag is None:
+                continue
+            if any("".join(t.itertext()).strip().startswith(sid) for t in g.findall("./t")):
+                return frag
+        raise AssertionError(f"Missing cell fragment for {sid}")
+
+    def xy(node: ET.Element) -> tuple[float, float]:
+        x, y = map(float, node.get("p").split()[:2])
+        return x, y
+
+    for sid in ("3b", "3c"):
+        frag = cell_fragment(sid)
+        nh = next(n for n in frag.findall("n") if n.get("Element") == "7" and n.get("NumHydrogens") == "1")
+        me = next(n for n in frag.findall("n") if n.get("NodeType") == "Fragment" and "Me" in "".join(n.itertext()))
+        assert xy(me)[1] < xy(nh)[1], f"{sid}: expected Me above NH, got me={xy(me)} nh={xy(nh)}"
+
+    frag_c = cell_fragment("3c")
+    o_c = next(n for n in frag_c.findall("n") if n.get("Element") == "8")
+    me_c = next(n for n in frag_c.findall("n") if n.get("NodeType") == "Fragment" and "Me" in "".join(n.itertext()))
+    o_bbox = [float(v) for v in o_c.find("t").get("BoundingBox").split()]
+    me_bbox = [float(v) for v in me_c.find("t").get("BoundingBox").split()]
+    assert me_bbox[0] > o_bbox[2] + 1.5, f"3c: O and Me bboxes overlap: o={o_bbox}, me={me_bbox}"
+
+    frag_k = cell_fragment("3k")
+    nh_k = next(n for n in frag_k.findall("n") if n.get("Element") == "7" and n.get("NumHydrogens") == "1")
+    cf3 = next(
+        n for n in frag_k.findall("n")
+        if n.get("NodeType") == "Fragment"
+        and any(tok in "".join(t.itertext()) for t in n.findall("t") for tok in ("CF3", "F3C"))
+    )
+    assert xy(cf3)[1] > xy(nh_k)[1], f"3k: expected CF3 flipped below NH, got cf3={xy(cf3)} nh={xy(nh_k)}"
+
+    frag_n = cell_fragment("3n")
+    nodes_n = {n.get("id"): n for n in frag_n.findall("n")}
+    nh_n = next(n for n in frag_n.findall("n") if n.get("Element") == "7" and n.get("NumHydrogens") == "1")
+    nh_id = nh_n.get("id")
+    adj_n = {nid: [] for nid in nodes_n}
+    for b in frag_n.findall("b"):
+        adj_n[b.get("B")].append(b.get("E"))
+        adj_n[b.get("E")].append(b.get("B"))
+    ch2_candidates = [
+        nodes_n[nb_id]
+        for nb_id in adj_n[nh_id]
+        if nodes_n[nb_id].get("Element", "6") == "6"
+        and not any(nodes_n[k].get("Element") == "8" for k in adj_n[nb_id])
+    ]
+    assert len(ch2_candidates) == 1
+    x_nh_n, y_nh_n = xy(nh_n)
+    x_ch2, y_ch2 = xy(ch2_candidates[0])
+    assert x_ch2 > x_nh_n + 10.0 and abs(y_ch2 - y_nh_n) < 1.5, f"3n: bad NH->CH2 vector ({x_nh_n},{y_nh_n}) -> ({x_ch2},{y_ch2})"
+
+    frag_p = cell_fragment("3p")
+    nh_p = next(n for n in frag_p.findall("n") if n.get("Element") == "7" and n.get("NumHydrogens") == "1")
+    alk = next(n for n in frag_p.findall("n") if n.get("NodeType") == "Fragment" and "Alk" in "".join(n.itertext()))
+    x_nh_p, y_nh_p = xy(nh_p)
+    x_alk, y_alk = xy(alk)
+    assert x_alk > x_nh_p + 10.0 and abs(y_alk - y_nh_p) < 1.5, f"3p: bad NH->Alk vector ({x_nh_p},{y_nh_p}) -> ({x_alk},{y_alk})"
+
+
+def test_header_compound_labels_share_horizontal_baseline(tmp_path):
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {
+                    "smiles": "Nc1ccc([*:1])cc1I",
+                    "label": "1a–d",
+                    "coords": [
+                        [2.5981, 1.0], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5], [0.0, -0.5],
+                        [-0.8660, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.5981, -1.0],
+                    ],
+                },
+                {
+                    "smiles": "ClCC(=O)N[*:2]",
+                    "label": "2a,c–r",
+                    "coords": [[0.0, 0.0], [0.8660, 0.5], [1.7321, 0.0], [1.7321, -1.0], [2.5981, 0.5], [3.4641, 0.0]],
+                },
+                {"text": "S8"},
+            ],
+            "products": [
+                {
+                    "smiles": "O=C(N[*:2])c1nc2cc([*:1])ccc2s1",
+                    "label": "3a–t",
+                    "coords": [
+                        [4.7709, -0.8660], [4.2709, 0.0], [4.7709, 0.8660], [5.7709, 0.8660],
+                        [3.2709, 0.0], [2.6831, 0.8090], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5],
+                        [-0.8660, 0.5], [0.0, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.6831, -0.8090],
+                    ],
+                },
+            ],
+            "above": ["Cu(OAc)2 (20 mol %)"],
+            "below": ["H2O, 100 °C, 24 h"],
+        },
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3a", "values": {"yield": "64%"}},
+            {"id": "3e", "smiles": "COc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3e", "values": {"yield": "63%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "header_align"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    root = _root(rep)
+    ys = [
+        float(t.get("p").split()[1])
+        for t in root.iter("t")
+        if "".join(t.itertext()).strip() in ("1a–d", "2a,c–r", "3a–t")
+    ]
+    assert len(ys) == 3, ys
+    assert max(ys) - min(ys) < 0.05, f"Expected shared header label baseline, got {ys}"
+
+
+def test_scope_validation_rejects_malformed_new_fields(tmp_path):
+    base_species = [
+        {"id": "3a", "smiles": "Cc1ccccc1", "label": "3a", "values": {"yield": "80%"}},
+    ]
+    # 1. Non-dict header item must return validation error instead of raising AttributeError
+    rep = draw_figure(
+        {"kind": "scope", "header": {"substrates": ["S8"], "products": [{"smiles": "Cc1ccccc1"}]}, "species": base_species},
+        output_path=str(tmp_path / "v1"),
+    )
+    assert rep["ok"] is False and rep.get("errors")
+
+    # 2. Header coords count mismatch
+    rep = draw_figure(
+        {
+            "kind": "scope",
+            "header": {
+                "substrates": [{"smiles": "ClCC(=O)N[*:2]", "coords": [[0.0, 0.0], [1.0, 0.0]]}],
+                "products": [{"smiles": "Cc1ccccc1"}],
+            },
+            "species": base_species,
+        },
+        output_path=str(tmp_path / "v2"),
+    )
+    assert rep["ok"] is False and any("coords" in e for e in rep.get("errors", []))
+
+    # 3. Header coords with name instead of smiles
+    rep = draw_figure(
+        {
+            "kind": "scope",
+            "header": {
+                "substrates": [{"name": "benzene", "coords": [[0.0, 0.0]]}],
+                "products": [{"smiles": "Cc1ccccc1"}],
+            },
+            "species": base_species,
+        },
+        output_path=str(tmp_path / "v3"),
+    )
+    assert rep["ok"] is False and any("smiles" in e for e in rep.get("errors", []))
+
+    # 4. Non-finite coords (NaN / Inf) on header and core_template
+    rep = draw_figure(
+        {
+            "kind": "scope",
+            "core_template": {"smiles": "CC", "coords": [[0.0, 0.0], [float("nan"), 0.0]]},
+            "species": base_species,
+        },
+        output_path=str(tmp_path / "v4"),
+    )
+    assert rep["ok"] is False and any("core_template" in e for e in rep.get("errors", []))
+
+    # 5. Bad font_size (bool / out-of-range) and bad header.bond_scale (bool / out-of-range)
+    for bad_brief in (
+        {"kind": "scope", "font_size": True, "species": base_species},
+        {"kind": "scope", "font_size": 4.0, "species": base_species},
+        {"kind": "scope", "font_size": 25.0, "species": base_species},
+        {"kind": "scope", "header": {"bond_scale": True, "substrates": [{"smiles": "CC"}], "products": [{"smiles": "CC"}]}, "species": base_species},
+        {"kind": "scope", "header": {"bond_scale": 0.2, "substrates": [{"smiles": "CC"}], "products": [{"smiles": "CC"}]}, "species": base_species},
+    ):
+        r = draw_figure(bad_brief, output_path=str(tmp_path / "v5"))
+        assert r["ok"] is False and r.get("errors"), bad_brief
+
+    # 6. depiction_rotation error mentions degrees, not millimetres
+    rep = draw_figure({"kind": "scope", "depiction_rotation": 999, "species": base_species}, output_path=str(tmp_path / "v6"))
+    assert rep["ok"] is False
+    assert any("degrees" in e and "millimetres" not in e for e in rep.get("errors", [])), rep.get("errors")
+
+
+def test_extend_core_by_shared_rings_canonical_heteroaryl():
+    from rdkit import Chem
+    from cdxml_toolkit.mcp_runtime.figure_scope import _extend_core_by_shared_rings
+
+    mols = {
+        "a": Chem.MolFromSmiles("Cc1ccc(-c2nc3ccccc3s2)cc1"),
+        "b": Chem.MolFromSmiles("s1c2ccccc2nc1-c1ccc(OC)cc1"),
+        "c": Chem.MolFromSmiles("Fc1ccc(-c2nc3ccccc3s2)cc1"),
+    }
+    # Anchor only on the phenyl C1 attached to the benzothiazole ring
+    matched = {}
+    for k, m in mols.items():
+        # Pick the phenyl ring attached to benzothiazole as initial matched core
+        ph = m.GetSubstructMatch(Chem.MolFromSmarts("c1ccccc1"))
+        matched[k] = set(ph)
+    extended = _extend_core_by_shared_rings(mols, matched)
+    for k, m in mols.items():
+        btz = set(m.GetSubstructMatch(Chem.MolFromSmarts("c1nc2ccccc2s1")))
+        assert btz.issubset(extended[k]), f"{k}: heteroaryl benzothiazole ring missed due to atom order: {extended[k]}"
+
+
+def test_header_label_width_clears_plus_sign(tmp_path):
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {
+                    "smiles": "Nc1ccc([*:1])cc1I",
+                    "label": "1a–d",
+                    "coords": [
+                        [2.5981, 1.0], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5], [0.0, -0.5],
+                        [-0.8660, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.5981, -1.0],
+                    ],
+                },
+                {
+                    "smiles": "ClCC(=O)N[*:2]",
+                    "label": "2a,c–r",
+                    "coords": [[0.0, 0.0], [0.8660, 0.5], [1.7321, 0.0], [1.7321, -1.0], [2.5981, 0.5], [3.4641, 0.0]],
+                },
+                {"text": "S8"},
+            ],
+            "products": [
+                {
+                    "smiles": "O=C(N[*:2])c1nc2cc([*:1])ccc2s1",
+                    "label": "3a–t",
+                    "coords": [
+                        [4.7709, -0.8660], [4.2709, 0.0], [4.7709, 0.8660], [5.7709, 0.8660],
+                        [3.2709, 0.0], [2.6831, 0.8090], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5],
+                        [-0.8660, 0.5], [0.0, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.6831, -0.8090],
+                    ],
+                },
+            ],
+            "above": ["Cu(OAc)2 (20 mol %)"],
+            "below": ["H2O, 100 °C, 24 h"],
+        },
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3a", "values": {"yield": "64%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "hdr_clear"))
+    assert rep["ok"] is True, rep.get("errors")
+    page = _root(rep).find("page")
+    pluses = sorted(
+        float(t.get("p").split()[0])
+        for t in page.findall("t")
+        if "".join(t.itertext()).strip() == "+"
+    )
+    assert len(pluses) == 2
+    frags = page.findall("fragment")
+    # Substrate 1 (1a-d): NH2 label right edge must clear first '+'
+    nh2_t = next(t for n in frags[0].findall("n") for t in n.findall("t") if "NH2" in "".join(t.itertext()))
+    nh2_right = float(nh2_t.get("BoundingBox").split()[2])
+    assert pluses[0] - 3.0 > nh2_right + 3.0, f"NH2 ({nh2_right}) crowds '+' ({pluses[0]})"
+    # Substrate 2 (2a,c-r): R2 label right edge must clear second '+'
+    r2_t = next(t for n in frags[1].findall("n") for t in n.findall("t") if "R" in "".join(t.itertext()))
+    r2_right = float(r2_t.get("BoundingBox").split()[2])
+    assert pluses[1] - 3.0 > r2_right + 3.0, f"R2 ({r2_right}) crowds '+' ({pluses[1]})"
+
+
+def test_header_flip_x_and_flip_y_mirror_coordinates(tmp_path):
+    base_coords = [[0.0, 0.0], [0.8660, 0.5], [1.7321, 0.0], [1.7321, -1.0], [2.5981, 0.5], [3.4641, 0.0]]
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {"smiles": "ClCC(=O)N[*:2]", "coords": base_coords, "flip_x": True, "flip_y": True},
+            ],
+            "products": [{"smiles": "Cc1ccccc1"}],
+        },
+        "species": [{"id": "3a", "smiles": "Cc1ccccc1", "label": "3a", "values": {"yield": "80%"}}],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "flip_hdr"))
+    assert rep["ok"] is True, rep.get("errors")
+    frag = _root(rep).find("page").findall("fragment")[0]
+    cl = next(n for n in frag.findall("n") if n.get("Element") == "17")
+    ox = next(n for n in frag.findall("n") if n.get("Element") == "8")
+    nh = next(n for n in frag.findall("n") if n.get("Element") == "7")
+    x_cl, _ = map(float, cl.get("p").split()[:2])
+    x_nh, y_nh = map(float, nh.get("p").split()[:2])
+    _, y_ox = map(float, ox.get("p").split()[:2])
+    # flip_x puts Cl right of NH; flip_y puts =O below NH (larger y in y-down)
+    assert x_cl > x_nh, f"flip_x failed: x_cl={x_cl}, x_nh={x_nh}"
+    assert y_ox > y_nh, f"flip_y failed: y_ox={y_ox}, y_nh={y_nh}"
+
+
+def test_inline_color_span_wraps_and_supports_footnote_markers():
+    from cdxml_toolkit.publication.layout import _wrap_caption, caption_runs, style_settings
+
+    style = style_settings({})
+    wrapped = _wrap_caption("{#FF0000:very long red note text}", 45.0, style)
+    lines = wrapped.splitlines()
+    assert len(lines) >= 2
+    for ln in lines:
+        plain, runs = caption_runs(ln)
+        assert "{" not in plain and "}" not in plain, (ln, plain)
+        assert runs and all(r.get("color") == "#FF0000" for r in runs), (ln, runs)
+
+    plain_fn, runs_fn = caption_runs("{#FF0000:63%^a}")
+    assert plain_fn == "63%a"
+    assert "{" not in plain_fn and "}" not in plain_fn
+    assert runs_fn is not None
+    assert any(r["text"] == "63%" and r.get("color") == "#FF0000" for r in runs_fn), runs_fn
+    assert any(r["text"] == "a" and r.get("superscript") and r.get("color") == "#FF0000" for r in runs_fn), runs_fn
+
+
+def test_resolve_2d_rotatable_clashes_standalone_and_conformer_sync():
+    from rdkit import Chem
+    from cdxml_toolkit.publication.layout import _resolve_2d_rotatable_clashes, _template_mol, molecule_coordinates
+
+    core_tpl = {
+        "smiles": "O=C(Nc1ccccc1)c1nc2ccccc2s1",
+        "coords": [
+            [4.7709, -0.8660], [4.2709, 0.0], [4.7709, 0.8660],
+            [6.0109, 0.8660], [6.5109, 0.0], [7.5109, 0.0], [8.0109, 0.8660], [7.5109, 1.7320], [6.5109, 1.7320],
+            [3.2709, 0.0], [2.6831, 0.8090], [1.7321, 0.5], [0.8660, 1.0], [0.0, 0.5],
+            [0.0, -0.5], [0.8660, -1.0], [1.7321, -0.5], [2.6831, -0.8090],
+        ],
+    }
+    ref = _template_mol(core_tpl)
+    mol_k, xy_k, _ = molecule_coordinates(Chem.MolFromSmiles("O=C(Nc1ccccc1C(F)(F)F)c1nc2ccccc2s1"), 14.4, ref)
+    # Conformer must match final resolved xy (no drift when reused as group reference)
+    conf = mol_k.GetConformer()
+    scale = 14.4 / 1.5
+    for idx, (px, py) in enumerate(xy_k):
+        pos = conf.GetAtomPosition(idx)
+        assert abs(pos.x * scale - px) < 0.05 and abs(-pos.y * scale - py) < 0.05, (idx, pos.x * scale, -pos.y * scale, px, py)
+
+    # Standalone clash flip: forcing CF3 up-left near =O must flip it below NH
+    o_idx = next(a.GetIdx() for a in mol_k.GetAtoms() if a.GetAtomicNum() == 8)
+    nh_idx = next(a.GetIdx() for a in mol_k.GetAtoms() if a.GetAtomicNum() == 7 and a.GetTotalNumHs() == 1)
+    cf3_c = next(a.GetIdx() for a in mol_k.GetAtoms() if a.GetAtomicNum() == 6 and any(nb.GetAtomicNum() == 9 for nb in a.GetNeighbors()))
+    nh_y = xy_k[nh_idx][1]
+    # Mirror phenyl+CF3 upward across y = nh_y so CF3 collides with =O
+    bad_xy = list(xy_k)
+    ph_side = {i for i in range(mol_k.GetNumAtoms()) if xy_k[i][0] > xy_k[nh_idx][0] + 1.0}
+    for i in ph_side:
+        bad_xy[i] = (bad_xy[i][0], 2.0 * nh_y - bad_xy[i][1])
+    assert bad_xy[cf3_c][1] < nh_y
+    fixed_xy = _resolve_2d_rotatable_clashes(mol_k, bad_xy, 14.4)
+    assert fixed_xy[cf3_c][1] > nh_y and abs(fixed_xy[o_idx][1] - bad_xy[o_idx][1]) < 0.01
+
+
+def test_header_wide_substrate_label_clears_arrow_conditions(tmp_path):
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {"smiles": "C1CCCCC1"},
+                {"smiles": "Brc1ccccc1", "label": "(Hetero)aryl or alkenyl bromide"},
+            ],
+            "products": [{"smiles": "c1ccc(C2CCCCC2)cc1"}],
+            "above": ["TBADT (2 mol%)"],
+            "below": ["K3PO4 (2 equiv.)", "acetone/PhCF3 (1:1)", "5 °C, N2, 18 h"],
+        },
+        "species": [{"id": "1", "smiles": "c1ccc(C2CCCCC2)cc1", "label": "1", "values": {"yield": "80%"}}],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "wide_hdr_lbl"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")

@@ -804,6 +804,7 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
     if wants_abbrev:
         count = 0
         from_card = False
+        paint_attach = brief.get("highlight_attaching_bond", True) is not False
         for sp_id, frag_el, frag_mol in drawn:
             sp = species.get(sp_id) or {}
             if "abbreviate" in sp and sp["abbreviate"] is not None:
@@ -820,7 +821,8 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
             if nodes is None:
                 warnings.append(f"Species {sp_id}: the drawn structure could not be matched, so no group was abbreviated.")
                 continue
-            count += _abbreviate(frag_el, src, nodes, [str(g) for g in groups], ids, colors=colors)
+            count += _abbreviate(frag_el, src, nodes, [str(g) for g in groups], ids, colors=colors,
+                                 paint_attaching_bond=paint_attach)
         if from_card:
             applied.append(f"abbreviate_groups ({count} contracted)")
         else:
@@ -1607,6 +1609,7 @@ def _abbreviate(
     groups: list[str],
     ids,
     colors: _Colors | None = None,
+    paint_attaching_bond: bool = True,
 ) -> int:
     used: set[int] = set()
     count = 0
@@ -1624,14 +1627,16 @@ def _abbreviate(
                 continue
             used |= group
             _contract(frag_el, nodes, match, external[0][1], expansion,
-                      left_label, right_label, ids, colors=colors)
+                      left_label, right_label, ids, colors=colors,
+                      paint_attaching_bond=paint_attaching_bond)
             count += 1
     return count
 
 
 def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outside: int,
               expansion: str, left_label: str, right_label: str, ids,
-              colors: _Colors | None = None) -> None:
+              colors: _Colors | None = None,
+              paint_attaching_bond: bool = True) -> None:
     head = nodes[match[0]]
     ax, ay = _point(head)
     nx, ny = _point(nodes[outside])
@@ -1643,7 +1648,7 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
     for b in list(frag_el.findall("b")):
         if b.get("B") in group_ids and b.get("E") in group_ids:
             frag_el.remove(b)
-        elif color and {b.get("B"), b.get("E")} == {head_id, outside_id}:
+        elif color and paint_attaching_bond and {b.get("B"), b.get("E")} == {head_id, outside_id}:
             b.set("color", color)
     for i in match[1:]:
         if nodes[i] in list(frag_el):

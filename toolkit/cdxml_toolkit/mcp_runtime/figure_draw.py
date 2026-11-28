@@ -993,22 +993,25 @@ def draw_figure(brief: dict | str, output_path: str | None = None, render: bool 
     kind "scope" draws a substrate-scope panel instead: species [{id, smiles or name,
     label?, group?, values {field: text}, definition?, note?, secondary_of?, drawn_with?, color?, atom_colors?,
     bond_colors?, abbreviate?}], optional fields [{key, label?, unit?, show_label?, optional?}] (default: the keys
-    used in values), conditions, footnotes, title, width_mm, height_mm, columns? (that many
-    equal columns a row, or an error giving the width they need), header {substrates,
-    products, above?, below?} (the general reaction over the grid, R groups as [*:1]) and
-    highlight_varying (true or a hex colour: what differs from the core every compound
-    shares is drawn in that colour, #FF6600 by default, and so are the header's R marks). Captions are centred, the number in
-    bold; one field joins the number's line ("3a, 92%"); show_label true, or several fields,
-    gives each field its own line, named (show_label false keeps one unnamed; optional leaves
-    it out where empty instead of drawing a dash). definition joins the number's line
-    ("3p, Alk = C7H15, 63%") and note is an extra line under one compound ("not formed");
-    formula digits in every line but the label are subscripts, and "^b" marks a footnote
-    letter. secondary_of names the main product a minor one is drawn beside, after a "+",
+    used in values), conditions, footnotes, title, width_mm, height_mm, font_size? (6–18 pt, overrides preset
+    text size), columns? (that many equal columns a row, or an error giving the width they need), core_template?
+    ({smiles, coords}: unit-bond y-down 2D template locking scaffold orientation and acyclic exit vectors across
+    the grid and header products), header {substrates, products, above?, below?, bond_scale?} (the general reaction
+    over the grid; each item accepts {smiles or name or text, label?, color?, coords?, flip_x?, flip_y?}, R groups
+    as [*:1], bond_scale 0.5–2.5), highlight_varying (true or a hex colour: what differs from the core every
+    compound shares is drawn in that colour, #FF6600 by default, and so are the header's R marks) and
+    highlight_attaching_bond? (false keeps attaching bonds to the core and header R marks black). Captions are
+    centred, the number in bold; one field joins the number's line ("3a, 92%"); show_label true, or several fields,
+    gives each field its own line, named (show_label false keeps one unnamed; optional leaves it out where empty
+    instead of drawing a dash). definition joins the number's line ("3p, Alk = C7H15, 63%") and note is an extra
+    line under one compound ("not formed"); formula digits in every line but the label are subscripts, "^b" marks
+    a footnote letter, "*text*" marks italic spans, and "{#RRGGBB:text}" colours an inline span in captions or
+    definitions. secondary_of names the main product a minor one is drawn beside, after a "+",
     the structure grey and its own number and values black. drawn_with names a species whose
     structure also stands for this one: none is drawn for it, and its caption line ("3q, Alk =
     C18H37, 60%") follows that species' under the same structure. A group is a band, its name on
-    the rule with only its locants in italic. Text stays at 10 pt and each page is cropped to its
-    content. The
+    the rule with only its locants in italic. Text defaults to 10 pt (unless font_size is set) and each page is
+    cropped to its content. The
     structures are packed onto as many editable pages as needed, grouped in first-seen
     order, each label and value bound to its structure; a missing value is drawn as a
     dash and listed in the notes. output_path is then a new folder (page-001.cdxml, ...;

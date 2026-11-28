@@ -2,7 +2,7 @@
 <!DOCTYPE CDXML SYSTEM "http://www.cambridgesoft.com/xml/cdxml.dtd">
 <CDXML BoundingBox="6.00 4.00 208.00 111.00" BondLength="14.4" LabelFont="3" LabelSize="10" LabelFace="96" CaptionFont="3" CaptionSize="10" LineWidth="0.6" BoldWidth="2" HashSpacing="2.5" MarginWidth="1.6" BondSpacing="18" ChainAngle="120" LabelJustification="Auto" CaptionJustification="Left" color="0" bgcolor="1"><colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/></colortable><fonttable><font id="3" charset="iso-8859-1" name="Arial"/><font id="5" charset="Unicode" name="SimSun"/></fonttable><page id="1">
 <t id="1001" p="100.00 12.00" Justification="Center" CaptionJustification="Center" InterpretChemically="no"><s font="3" size="10" face="0">Optimization of the coupling conditions</s></t>
-<graphic id="1002" BoundingBox="206.00 24.00 10.00 24.00" GraphicType="Rectangle"/>
+<graphic id="1002" BoundingBox="206.00 19.00 10.00 19.00" GraphicType="Rectangle"/>
 <t id="1003" p="14.00 29.00" Justification="Center" CaptionJustification="Center" InterpretChemically="no"><s font="3" size="10" face="0">Entry</s></t>
 <t id="1004" p="58.00 29.00" Justification="Center" CaptionJustification="Center" InterpretChemically="no"><s font="3" size="10" face="0">Base</s></t>
 <t id="1005" p="102.00 29.00" Justification="Center" CaptionJustification="Center" InterpretChemically="no"><s font="3" size="10" face="0">Solvent</s></t>

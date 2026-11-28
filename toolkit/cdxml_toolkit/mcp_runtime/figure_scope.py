@@ -29,11 +29,12 @@ from .figure_draw import (
 from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manifest_style
 
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
-              "highlight_varying", "header", "group_colors", "columns", "row_align", "band_style", "border",
-              "fragment_colors", "depiction_rotation", "rmark_in_ring", "abbreviate",
+              "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
+              "band_style", "border", "fragment_colors", "depiction_rotation", "rmark_in_ring", "abbreviate",
+              "core_template", "font_size",
               "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
-HEADER_KEYS = {"substrates", "products", "above", "below"}
-HEADER_ITEM_KEYS = {"smiles", "name", "label", "color", "rotation"}
+HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale"}
+HEADER_ITEM_KEYS = {"smiles", "name", "label", "color", "rotation", "coords", "flip_x", "flip_y"}
 ROW_ALIGNS = ("left", "center", "justify")
 BAND_STYLES = ("rule", "pill", "boxed")
 NOTE_POSITIONS = ("below", "above")
@@ -107,12 +108,50 @@ def _header_errors(header) -> list[str]:
                         errors.append(f"header {side}[{number}] text item has unknown keys {unknown}.")
                     continue
                 errors.append(f"header {side}[{number}] needs a smiles, a name or a text; write R groups as [*:1], [*:2].")
-            elif set(item) - HEADER_ITEM_KEYS:
+                continue
+            if set(item) - HEADER_ITEM_KEYS:
                 errors.append(f"header {side}[{number}] has unknown keys {sorted(set(item) - HEADER_ITEM_KEYS)}.")
-            elif item.get("color") is not None and not (
+            if item.get("color") is not None and not (
                 isinstance(item["color"], str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", item["color"])
             ):
                 errors.append(f"header {side}[{number}]: color must be a hex colour like #0B4F8A.")
+            coords = item.get("coords")
+            if coords is not None:
+                if not (isinstance(item.get("smiles"), str) and item["smiles"].strip()):
+                    errors.append(f"header {side}[{number}]: coords requires smiles (atom order is undefined for name).")
+                else:
+                    ok_coords = (
+                        isinstance(coords, list)
+                        and bool(coords)
+                        and all(
+                            isinstance(pt, (list, tuple))
+                            and len(pt) == 2
+                            and all(
+                                isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+                                for v in pt
+                            )
+                            for pt in coords
+                        )
+                    )
+                    if not ok_coords:
+                        errors.append(f"header {side}[{number}]: coords must be a list of finite [x, y] numeric pairs.")
+                    else:
+                        hmol = Chem.MolFromSmiles(item["smiles"])
+                        if hmol is not None and len(coords) != hmol.GetNumAtoms():
+                            errors.append(
+                                f"header {side}[{number}]: coords must hold {hmol.GetNumAtoms()} [x, y] pairs matching smiles."
+                            )
+            for fk in ("flip_x", "flip_y"):
+                if item.get(fk) is not None and not isinstance(item[fk], bool):
+                    errors.append(f"header {side}[{number}]: {fk} must be true or false.")
+    bs = header.get("bond_scale")
+    if bs is not None and (
+        isinstance(bs, bool)
+        or not isinstance(bs, (int, float))
+        or not math.isfinite(float(bs))
+        or not (0.5 <= float(bs) <= 2.5)
+    ):
+        errors.append("header.bond_scale must be a number from 0.5 to 2.5.")
     for side in ("above", "below"):
         if side in header and not (isinstance(header[side], list) and all(isinstance(t, str) for t in header[side])):
             errors.append(f"header {side} must be a list of condition lines.")
@@ -143,10 +182,19 @@ def _validate(brief: dict) -> list[str]:
     for entry in brief.get("species") or []:
         if isinstance(entry, dict):
             errors += figure_house.species_style_errors(entry)
-    for key, low, high in (("width_mm", 60, 400), ("height_mm", 60, 500), ("depiction_rotation", -360, 360)):
+    for key, low, high, unit in (
+        ("width_mm", 60, 400, "millimetres"),
+        ("height_mm", 60, 500, "millimetres"),
+        ("depiction_rotation", -360, 360, "degrees"),
+    ):
         value = brief.get(key)
-        if value is not None and not (isinstance(value, (int, float)) and low <= value <= high):
-            errors.append(f"{key} must be a number from {low} to {high} millimetres.")
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or not (low <= float(value) <= high)
+        ):
+            errors.append(f"{key} must be a number from {low} to {high} {unit}.")
     columns = brief.get("columns")
     maximum_columns = 10 if brief.get("row_align") is not None else 8
     if columns is not None and not (isinstance(columns, int) and not isinstance(columns, bool)
@@ -208,6 +256,39 @@ def _validate(brief: dict) -> list[str]:
     if highlight is not None and not (highlight is True or highlight is False or (
             isinstance(highlight, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", highlight))):
         errors.append("highlight_varying must be true, false or a hex colour like #FF6600.")
+    if brief.get("highlight_attaching_bond") is not None and not isinstance(brief["highlight_attaching_bond"], bool):
+        errors.append("highlight_attaching_bond must be true or false.")
+    fs = brief.get("font_size")
+    if fs is not None and (
+        isinstance(fs, bool)
+        or not isinstance(fs, (int, float))
+        or not math.isfinite(float(fs))
+        or not (6.0 <= float(fs) <= 18.0)
+    ):
+        errors.append("font_size must be a number from 6 to 18 points.")
+    tpl = brief.get("core_template")
+    if tpl is not None:
+        if not isinstance(tpl, dict) or not isinstance(tpl.get("smiles"), str) or not tpl["smiles"].strip():
+            errors.append("core_template must be an object {smiles, coords}.")
+        else:
+            tmol = Chem.MolFromSmiles(tpl["smiles"])
+            coords = tpl.get("coords")
+            if tmol is None:
+                errors.append("core_template.smiles is not a valid SMILES.")
+            elif not (
+                isinstance(coords, list)
+                and len(coords) == tmol.GetNumAtoms()
+                and all(
+                    isinstance(pt, (list, tuple))
+                    and len(pt) == 2
+                    and all(
+                        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+                        for v in pt
+                    )
+                    for pt in coords
+                )
+            ):
+                errors.append(f"core_template.coords must hold {tmol.GetNumAtoms()} finite [x, y] pairs matching core_template.smiles.")
     group_colors = brief.get("group_colors")
     if group_colors is not None and group_colors != "auto":
         if not isinstance(group_colors, dict) or not all(
@@ -329,23 +410,33 @@ def _ring_systems(mol) -> list[set[int]]:
 
 
 def _ring_query(mol, atoms: set[int]):
-    """(SMARTS, query) for one ring system, so the same ring can be counted in the others."""
+    """(canonical ring SMILES, query) for one ring system, independent of atom numbering."""
     bonds = [b.GetIdx() for b in mol.GetBonds()
              if b.GetBeginAtomIdx() in atoms and b.GetEndAtomIdx() in atoms]
     if not bonds:
         return None, None
-    smart = Chem.MolToSmarts(Chem.PathToSubmol(mol, bonds))
-    query = Chem.MolFromSmarts(smart)
-    return (smart, query) if query is not None else (None, None)
+    canon = Chem.MolFragmentToSmiles(
+        mol,
+        atomsToUse=sorted(atoms),
+        bondsToUse=bonds,
+        canonical=True,
+        isomericSmiles=False,
+    )
+    if not canon:
+        return None, None
+    query = Chem.MolFromSmarts(canon)
+    return canon, (query if query is not None else True)
 
 
 def _extend_core_by_shared_rings(mols: dict, matched: dict, share: float = 2 / 3) -> dict:
-    """Add every ring system most compounds share to each compound's core atoms."""
+    """Add core-attached ring systems shared by most compounds to each compound's core atoms."""
     per_mol = {}
     for ident, mol in mols.items():
+        anchors = set(matched[ident])
+        adjacent = {b.GetOtherAtomIdx(k) for k in anchors for b in mol.GetAtomWithIdx(k).GetBonds()}
         systems = []
         for atoms in _ring_systems(mol):
-            if len(atoms) < 6:
+            if len(atoms) < 6 or not (atoms & (anchors | adjacent)):
                 continue
             smart, query = _ring_query(mol, atoms)
             if query is not None:
@@ -357,7 +448,7 @@ def _extend_core_by_shared_rings(mols: dict, matched: dict, share: float = 2 / 3
             candidates[smart] = query
     wanted = max(2, math.ceil(len(mols) * share))
     shared = {smart for smart, query in candidates.items()
-              if sum(1 for mol in mols.values() if mol.HasSubstructMatch(query)) >= wanted}
+              if sum(1 for systems in per_mol.values() if any(s == smart for _, s, _ in systems)) >= wanted}
     if not shared:
         return matched
     out = {}
@@ -419,6 +510,7 @@ def _highlight_brief(
             warnings.append(problem)
     compiled_frags = [(Chem.MolFromSmarts(r["smarts"]), r["color"].upper(), bool(r.get("include_attaching_bond")))
                       for r in frag_rules if Chem.MolFromSmarts(r["smarts"]) is not None]
+    inc_attach_var = brief.get("highlight_attaching_bond", True) is not False
     smiles = {g["id"]: g["smiles"] for g in grounded}
     styled = copy.deepcopy(brief)
     counts: dict[str, int] = {}
@@ -464,7 +556,8 @@ def _highlight_brief(
                 vset = set(var_atoms)
                 atom_specs.append({"atoms": var_atoms, "color": colour})
                 vbonds = [[b.GetBeginAtomIdx(), b.GetEndAtomIdx()] for b in mol.GetBonds()
-                          if ({b.GetBeginAtomIdx(), b.GetEndAtomIdx()} & vset
+                          if (({b.GetBeginAtomIdx(), b.GetEndAtomIdx()} & vset if inc_attach_var
+                               else {b.GetBeginAtomIdx(), b.GetEndAtomIdx()} <= vset)
                               and not ({b.GetBeginAtomIdx(), b.GetEndAtomIdx()} <= claimed)
                               and not ({b.GetBeginAtomIdx(), b.GetEndAtomIdx()} & contracted_inner))]
                 if vbonds:
@@ -507,7 +600,9 @@ def _ground_header(header: dict | None) -> tuple[dict | None, list[str]]:
     """The header with every structure as a checked SMILES (names resolved like species)."""
     if not header:
         return None, []
-    out = {k: list(header.get(k) or []) for k in ("above", "below")}
+    out: dict[str, Any] = {k: list(header.get(k) or []) for k in ("above", "below")}
+    if header.get("bond_scale") is not None:
+        out["bond_scale"] = float(header["bond_scale"])
     errors: list[str] = []
     for side in ("substrates", "products"):
         items = [{"id": f"header {side} {n}", **item} for n, item in enumerate(header[side], 1)]
@@ -519,8 +614,9 @@ def _ground_header(header: dict | None) -> tuple[dict | None, list[str]]:
         for item in items:
             if item["id"] in by_id:
                 entry = {"smiles": by_id[item["id"]]}
-                if item.get("rotation") is not None:
-                    entry["rotation"] = item["rotation"]
+                for opt in ("rotation", "coords", "flip_x", "flip_y"):
+                    if item.get(opt) is not None:
+                        entry[opt] = item[opt]
                 if item.get("color"):
                     entry["color"] = item["color"].upper()
             elif item not in structural:
@@ -592,6 +688,8 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         preset = style_preset_as_manifest_style(slug)
         preset.pop("font_size")
         style.update(preset)
+    if brief.get("font_size") is not None:
+        style["font_size"] = float(brief["font_size"])
     card_groups = list(house.convention("abbreviate_groups") or []) if house is not None else []
     has_brief_abbrev = "abbreviate" in brief and brief.get("abbreviate") is not None
     brief_groups = list(brief.get("abbreviate") or []) if has_brief_abbrev else None
@@ -626,6 +724,8 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         # Turns the reference depiction of the whole table, so a benzothiazole can sit on the left
         # where the source figure has it rather than on the right where RDKit puts it.
         **({"depiction_rotation": brief["depiction_rotation"]} if brief.get("depiction_rotation") else {}),
+        **({"core_template": brief["core_template"]} if brief.get("core_template") else {}),
+        **({"highlight_attaching_bond": False} if brief.get("highlight_attaching_bond") is False else {}),
         **({"rmark_in_ring": True} if (
             brief["rmark_in_ring"] if "rmark_in_ring" in brief and brief["rmark_in_ring"] is not None
             else _header_has_aromatic_r_mark(header)
