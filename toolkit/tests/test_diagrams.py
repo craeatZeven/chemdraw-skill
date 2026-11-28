@@ -305,6 +305,251 @@ def test_huckel_frontier_orbitals_and_nodes():
         huckel_mo({'atoms': 2, 'electrons': 5})
 
 
+def _e_axis_arrow_head_tail_y(cdxml):
+    """The ``y`` of the energy-axis arrow's head and tail, from the finished CDXML text."""
+    root = ET.fromstring(cdxml.split('\n', 2)[2])
+    for node in root.iter('arrow'):
+        if node.get('ArrowheadHead') == 'Full':
+            return (float(node.get('Head3D').split()[1]), float(node.get('Tail3D').split()[1]))
+    raise AssertionError('no E-axis arrow with a full head found')
+
+
+def test_huckel_levels_ordered_by_energy():
+    """Drawn levels must obey the energy axis: the most bonding level sits at the page bottom.
+
+    The report exposes the drawn ``y`` (page coordinates, ``y`` down), so these assert physical
+    ordering — not snapshot values — and lock the fix for the inverted-level bug.
+    """
+    from cdxml_toolkit.scientific.huckel import huckel_mo
+
+    butadiene = huckel_mo({'system': 'butadiene'})['orbitals']
+    assert [o['x'] for o in butadiene] == pytest.approx([1.618, 0.618, -0.618, -1.618], abs=1e-3)
+    assert all(a['y'] > b['y'] for a, b in zip(butadiene, butadiene[1:]))
+
+    benzene = huckel_mo({'system': 'benzene'})['orbitals']
+    assert benzene[0]['y'] > benzene[1]['y'] == benzene[2]['y'] > benzene[3]['y'] == benzene[4]['y'] > benzene[5]['y']
+
+    cyclobutadiene = huckel_mo({'system': 'cyclobutadiene'})['orbitals']
+    assert cyclobutadiene[0]['y'] > cyclobutadiene[1]['y'] == cyclobutadiene[2]['y'] > cyclobutadiene[3]['y']
+
+    pyridine = huckel_mo({'system': 'pyridine'})['orbitals']
+    assert all(a['y'] >= b['y'] for a, b in zip(pyridine, pyridine[1:]))
+
+    head_y, tail_y = _e_axis_arrow_head_tail_y(huckel_mo({'system': 'butadiene'})['cdxml'])
+    assert head_y < tail_y                                    # E arrow points up the page
+
+
+def _hetero_label_gaps(cdxml):
+    """Size-8 captions and gaps to circle, curve, level-line and arrow bounding boxes."""
+    from cdxml_toolkit.scientific.canvas import caption_box
+    root = ET.fromstring(cdxml.split('\n', 2)[2])
+    labels, graphics = [], []
+    for t in root.iter('t'):
+        if not t.get('p'):
+            continue
+        size = max((float(s.get('size', 10) or 10) for s in t.iter('s')), default=10.0)
+        if size != 8:
+            continue
+        x, y = (float(v) for v in t.get('p').split()[:2])
+        markup = ''.join((s.text or '') for s in t.iter('s'))
+        labels.append((markup, caption_box(x, y, markup, size, t.get('Justification', 'Left'))))
+    for g in root.iter('graphic'):
+        if g.get('BoundingBox') and (g.get('GraphicType') == 'Line' or
+                                     g.get('OvalType') in ('Circle', 'Circle Filled')):
+            v = [float(q) for q in g.get('BoundingBox').split()[:4]]
+            graphics.append((min(v[0], v[2]), min(v[1], v[3]), max(v[0], v[2]), max(v[1], v[3])))
+    for arrow in root.iter('arrow'):
+        head = [float(q) for q in arrow.get('Head3D').split()[:2]]
+        tail = [float(q) for q in arrow.get('Tail3D').split()[:2]]
+        graphics.append((min(head[0], tail[0]) - 2, min(head[1], tail[1]) - 2,
+                         max(head[0], tail[0]) + 2, max(head[1], tail[1]) + 2))
+    for c in root.iter('curve'):
+        v = [float(q) for q in c.get('CurvePoints', '').split()]
+        if len(v) < 6:
+            continue
+        xs, ys = v[0::2], v[1::2]
+        graphics.append((min(xs), min(ys), max(xs), max(ys)))
+    gaps = []
+    for _markup, box in labels:
+        for gb in graphics:
+            dx = max(box[0] - gb[2], gb[0] - box[2], 0.0)
+            dy = max(box[1] - gb[3], gb[1] - box[3], 0.0)
+            gaps.append(math.hypot(dx, dy))
+    return labels, gaps
+
+
+def _ring_center(cdxml, atoms):
+    """Validate complete degenerate-handle triples, then locate the page-bottom ring."""
+    root = ET.fromstring(cdxml.split('\n', 2)[2])
+    centres = []
+    for c in root.iter('curve'):
+        if c.get('Closed') != 'yes' or c.get('FillType') != 'None':
+            continue
+        v = [float(q) for q in c.get('CurvePoints', '').split()]
+        assert len(v) == atoms * 6, f'incomplete ring control points: {len(v)} != {atoms * 6}'
+        for i in range(0, len(v), 6):
+            assert v[i:i + 2] == v[i + 2:i + 4] == v[i + 4:i + 6], 'invalid ring control points'
+        xs, ys = v[0::6], v[1::6]
+        centres.append((sum(xs) / len(xs), sum(ys) / len(ys)))
+    assert centres, 'missing ring control points'
+    return max(centres, key=lambda p: p[1])
+
+
+def test_huckel_hetero_labels_clear_orbital_graphics():
+    """Heteroatom labels sit outside the orbital ink of their own and neighbouring levels.
+
+    The report only exposes energy ordering, so this parses the drawn CDXML. It checks the size-8
+    captions are exactly the declared heteroatom symbols (count included) and, for rings, that
+    each label sits along its declared atom's radial direction (a bijection, not just a count);
+    then it checks each label stays at least 4 pt clear of circles, curves, level lines and arrows.
+    """
+    from cdxml_toolkit.scientific.huckel import huckel_mo, HETERO_SYSTEMS, HETEROATOMS
+
+    for name in HETERO_SYSTEMS:
+        result = huckel_mo({'system': name})
+        atoms, cyclic, kinds = HETERO_SYSTEMS[name]
+        labels, gaps = _hetero_label_gaps(result['cdxml'])
+        expected = sorted(HETEROATOMS[kind]['symbol'] for kind in kinds.values())
+        found = sorted(markup for markup, _ in labels)
+        assert found == expected, f'{name}: heteroatom labels {found} != declared {expected}'
+        if cyclic:
+            cx, cy = _ring_center(result['cdxml'], atoms)
+            expected_dir = sorted(
+                math.atan2(math.sin(-math.pi / 2 + 2 * math.pi * int(i) / atoms),
+                           math.cos(-math.pi / 2 + 2 * math.pi * int(i) / atoms)) for i in kinds)
+            actual_dir = sorted(
+                math.atan2((b[1] + b[3]) / 2 - cy, (b[0] + b[2]) / 2 - cx) for _m, b in labels)
+            for a, e in zip(actual_dir, expected_dir):
+                assert abs((a - e + math.pi) % (2 * math.pi) - math.pi) < 0.05, (
+                    f'{name}: label directions {actual_dir} do not match declared atoms {expected_dir}')
+        for gap in gaps:
+            assert gap >= 4.0, f'{name}: a heteroatom label is {gap:.2f} pt from orbital ink; need >= 4'
+
+
+def test_huckel_custom_heteroatom_index_clears_graphics():
+    """A public ``heteroatoms`` spec (not a preset name) must avoid the same overlap.
+
+    Regresses the index-4 pyridine case, where text_over_ink reports zero while the label truly
+    overlaps an orbital disc; the assertion therefore goes through the geometric boxes.
+    """
+    from cdxml_toolkit.scientific.huckel import huckel_mo
+
+    result = huckel_mo({'atoms': 6, 'cyclic': True, 'electrons': 6,
+                        'heteroatoms': [{'index': 4, 'type': 'N_pyridine'}]})
+    labels, gaps = _hetero_label_gaps(result['cdxml'])
+    assert [markup for markup, _ in labels] == ['N']
+    assert gaps and min(gaps) >= 4.0, f'index-4 label gaps {[round(g, 2) for g in gaps]} need >= 4'
+
+
+def test_huckel_single_degenerate_level_builds():
+    """A cyclic system whose only level is degenerate must not trip the psi1 shift (no xs[-2])."""
+    from cdxml_toolkit.scientific.huckel import huckel_mo
+
+    result = huckel_mo({'atoms': 3, 'cyclic': True, 'electrons': 2, 'heteroatoms': [
+        {'index': 0, 'h': 0.5, 'k': 0, 'symbol': 'N'},
+        {'index': 1, 'h': 0.5, 'k': 0, 'symbol': 'N'},
+        {'index': 2, 'h': 0.5, 'k': 0, 'symbol': 'N'}]})
+    assert len(result['orbitals']) == 3
+    labels, gaps = _hetero_label_gaps(result['cdxml'])
+    assert [text for text, _ in labels] == ['N', 'N', 'N']
+    assert gaps and min(gaps) >= 4.0
+    assert check_cdxml(result['cdxml'])['ok']
+
+
+@pytest.mark.parametrize('primitive', ['circle', 'curve', 'line', 'spin'])
+def test_huckel_label_gap_checks_every_primitive(primitive):
+    from cdxml_toolkit.scientific.canvas import Canvas
+    from cdxml_toolkit.scientific.orbitals import _spin_arrows
+
+    canvas = Canvas()
+    canvas.label((40, 40), 'O', size=8, align='Center', valign='middle')
+    if primitive == 'circle':
+        canvas.circle((40, 40), 2)
+    elif primitive == 'curve':
+        canvas.path([(38, 38), (42, 42)])
+    elif primitive == 'line':
+        canvas.segment((38, 40), (42, 40))
+    else:
+        _spin_arrows(canvas, 40, 40, 'u')
+    labels, gaps = _hetero_label_gaps(canvas.to_string())
+    assert len(labels) == 1 and gaps and min(gaps) == 0
+
+
+def test_huckel_opposite_nitrogens_clear_all_graphics():
+    result = build('huckel_mo', {'atoms': 6, 'cyclic': True, 'electrons': 6,
+                               'heteroatoms': [{'index': i, 'type': 'N_pyridine'} for i in (1, 4)]})
+    labels, gaps = _hetero_label_gaps(result['cdxml'])
+    assert [text for text, _ in labels] == ['N', 'N']
+    assert gaps and min(gaps) >= 4.0
+
+
+def test_huckel_nine_ring_same_level_label_gap():
+    """A nine-membered ring's heteroatom label must clear its own-level orbital disc by >= 4 pt."""
+    from cdxml_toolkit.scientific.huckel import huckel_mo
+
+    result = huckel_mo({'atoms': 9, 'cyclic': True, 'electrons': 10,
+                        'heteroatoms': [{'index': 1, 'type': 'O_furan'}]})
+    labels, gaps = _hetero_label_gaps(result['cdxml'])
+    assert [markup for markup, _ in labels] == ['O']
+    assert gaps and min(gaps) >= 4.0, f'nine-ring label gaps {[round(g, 2) for g in gaps]} need >= 4'
+
+
+@pytest.mark.parametrize('spec', [
+    {'atoms': 8, 'cyclic': True, 'electrons': 10, 'lobe': 14,
+     'heteroatoms': [{'index': 1, 'symbol': 'O', 'h': 3, 'k': 0}]},
+    {'atoms': 8, 'cyclic': True, 'electrons': 8,
+     'heteroatoms': [{'index': 1, 'symbol': 'Se', 'h': 3, 'k': 0}]},
+    {'atoms': 12, 'cyclic': True, 'electrons': 2,
+     'heteroatoms': [{'index': i, 'symbol': 'O', 'h': 4, 'k': 0} for i in (3, 5)]},
+], ids=['large-lobe-oxygen', 'wide-selenium', 'degenerate-spin-arrows'])
+def test_huckel_adaptive_labels_clear_all_graphics(spec):
+    result = build('huckel_mo', spec)
+    labels, gaps = _hetero_label_gaps(result['cdxml'])
+    assert sorted(text for text, _ in labels) == sorted(h['symbol'] for h in spec['heteroatoms'])
+    assert gaps and min(gaps) >= 4.0, f'minimum label gap: {min(gaps):.4f} pt'
+    check = check_cdxml(result['cdxml'], allow_sizes=[8])
+    assert check['ok'], check['errors']
+    assert check['warnings'] == []
+
+
+def test_huckel_ring_center_rejects_truncated_control_points():
+    result = build('huckel_mo', {'system': 'pyrimidine'})
+    assert len(_ring_center(result['cdxml'], 6)) == 2
+    root = ET.fromstring(result['cdxml'].split('\n', 2)[2])
+    ring = next(root.iter('curve'))
+    ring.set('CurvePoints', ' '.join(ring.get('CurvePoints').split()[:-1]))
+    text = '\n'.join(result['cdxml'].split('\n', 2)[:2]) + '\n' + ET.tostring(root, encoding='unicode')
+    assert any(e['code'] == 'curve_points' for e in check_cdxml(text)['errors'])
+    with pytest.raises(AssertionError, match='control points'):
+        _ring_center(text, 6)
+
+
+def test_huckel_all_presets_have_no_layout_warnings():
+    from cdxml_toolkit.scientific.huckel import SYSTEMS, HETERO_SYSTEMS
+
+    for name in (*SYSTEMS, *HETERO_SYSTEMS):
+        check = check_cdxml(build('huckel_mo', {'system': name})['cdxml'], allow_sizes=[8])
+        assert check['ok'], (name, check['errors'])
+        assert check['warnings'] == [], (name, check['warnings'])
+
+
+def test_huckel_cyclic_renumberings_clear_all_graphics():
+    from cdxml_toolkit.scientific.huckel import HETERO_SYSTEMS
+
+    for name in ('pyridine', 'pyrrole', 'furan', 'pyrimidine'):
+        atoms, _, kinds = HETERO_SYSTEMS[name]
+        for shift in range(atoms):
+            spec = {'atoms': atoms, 'cyclic': True, 'electrons': 6,
+                    'heteroatoms': [{'index': (i + shift) % atoms, 'type': kind}
+                                   for i, kind in kinds.items()]}
+            result = build('huckel_mo', spec)
+            labels, gaps = _hetero_label_gaps(result['cdxml'])
+            assert len(labels) == len(kinds)
+            assert gaps and min(gaps) >= 4.0, (name, shift, min(gaps))
+            check = check_cdxml(result['cdxml'], allow_sizes=[8])
+            assert check['ok'] and not check['warnings'], (name, shift, check)
+
+
 def test_phase_diagram_orders_its_points():
     from cdxml_toolkit.scientific.phase import phase_diagram
     result = phase_diagram({'triple': [216.6, 5.1], 'critical': [304, 73], 'marks': [{'P': 1, 'label': '1 atm'}]})
