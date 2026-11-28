@@ -914,14 +914,18 @@ class Fig:
                           f'BoundingBox="{x - h:.2f} {y - h:.2f} {x + h:.2f} {y + h:.2f}"/>')
         return gid
 
-    def curved_arrow(self, points=None, start=None, end=None, bend=None, electrons=2, color=None, head_scale=1.0):
+    def curved_arrow(self, points=None, start=None, end=None, bend=None, electrons=2, color=None,
+                     head_scale=1.0, uniform_head=None):
         """Curved electron-pushing arrow: a full head for an electron pair, a fishhook for one electron.
 
         When given ``start`` and ``end`` (with optional ``bend`` in points, positive bowing left of the
         travel direction, negative right), emits ChemDraw's native editable arc ``<arrow>`` with
-        ``AngularSize`` and ``Center3D`` (identical to ChemDraw's Curved Arrow tool, matching
-        ``figure_mechanism._arc_xml``). When given four explicit cubic Bezier ``points`` (e.g. an S-curve),
-        emits a single-segment 12-number native ``<curve>`` with ``CurveType="8"`` (2e-) or ``"32"`` (1e-)."""
+        ``AngularSize`` and ``Center3D`` for standard-length arcs. Because ChemDraw proportionally
+        shrinks arrowheads on short ``<arrow AngularSize>`` arcs (arc length < 21.5 pt), short arcs
+        (or any call with ``uniform_head=True``) are converted to their mathematically exact
+        single-segment cubic Bezier ``<curve CurveType="8">`` (2e-) / ``"32"`` (1e-), which ChemDraw
+        renders with a 100% uniform, full-size ACS 1996 arrowhead matching long arrows. When given
+        four explicit cubic Bezier ``points``, emits that single-segment 12-number native ``<curve>``."""
         if electrons not in (1, 2):
             raise ValueError('"electrons" is 1 (fishhook) or 2 (full arrowhead)')
         c_idx = self.resolve_color(color)
@@ -954,29 +958,45 @@ class Fig:
                 return (cx + r * math.cos(ang), cy - r * math.sin(ang))
 
             turn = 1.0 if math.hypot(_at(begin + total / 2.0)[0] - apex[0], _at(begin + total / 2.0)[1] - apex[1]) <= math.hypot(_at(begin - total / 2.0)[0] - apex[0], _at(begin - total / 2.0)[1] - apex[1]) else -1.0
-            samples = [_at(begin + turn * total * k / 24.0) for k in range(25)]
-            xs, ys = [q[0] for q in samples], [q[1] for q in samples]
-            for px, py in samples[::4]:
-                self._bb(px, py, 3)
-            hs = float(head_scale or 1.0)
-            if electrons == 1:
-                shape = f'HeadSize="{int(round(600 * hs))}" ArrowheadCenterSize="{int(round(525 * hs))}" ArrowheadWidth="{int(round(150 * hs))}"'
+            arc_len = r * total
+            use_bezier = (arc_len < 21.5) if uniform_head is None else bool(uniform_head)
+            if use_bezier:
+                # Exact single-segment cubic Bezier matching the circular arc (error < 0.02 pt)
+                # so ChemDraw renders a full, uniform ACS arrowhead without short-arc head clamping.
+                end_ang = begin + turn * total
+                k = (4.0 / 3.0) * math.tan(total / 4.0) * r
+                t0x, t0y = -turn * math.sin(begin), -turn * math.cos(begin)
+                t3x, t3y = -turn * math.sin(end_ang), -turn * math.cos(end_ang)
+                points = [
+                    (x1, y1),
+                    (x1 + k * t0x, y1 + k * t0y),
+                    (x2 - k * t3x, y2 - k * t3y),
+                    (x2, y2),
+                ]
             else:
-                shape = f'HeadSize="{int(round(1000 * hs))}" ArrowheadCenterSize="{int(round(875 * hs))}" ArrowheadWidth="{int(round(250 * hs))}"'
-            if turn >= 0:
-                tail_pt, tip_pt, ends = (x1, y1), (x2, y2), f'ArrowheadHead="{head}"'
-            else:
-                tail_pt, tip_pt, ends = (x2, y2), (x1, y1), f'ArrowheadTail="{head}" ArrowheadHead="None"'
-            gid = self._id()
-            self.items.append(
-                f'<arrow id="{gid}" BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
-                f'Z="{self._id()}" FillType="None" LineWidth="0.6" {ends} ArrowheadType="Solid" {shape}{c_attr} '
-                f'AngularSize="{math.degrees(total):.2f}" '
-                f'Head3D="{tip_pt[0]:.2f} {tip_pt[1]:.2f} 0" Tail3D="{tail_pt[0]:.2f} {tail_pt[1]:.2f} 0" '
-                f'Center3D="{cx:.2f} {cy:.2f} 0" MajorAxisEnd3D="{cx + r:.2f} {cy:.2f} 0" '
-                f'MinorAxisEnd3D="{cx:.2f} {cy - r:.2f} 0"/>'
-            )
-            return gid
+                samples = [_at(begin + turn * total * k / 24.0) for k in range(25)]
+                xs, ys = [q[0] for q in samples], [q[1] for q in samples]
+                for px, py in samples[::4]:
+                    self._bb(px, py, 3)
+                hs = float(head_scale or 1.0)
+                if electrons == 1:
+                    shape = f'HeadSize="{int(round(600 * hs))}" ArrowheadCenterSize="{int(round(525 * hs))}" ArrowheadWidth="{int(round(150 * hs))}"'
+                else:
+                    shape = f'HeadSize="{int(round(1000 * hs))}" ArrowheadCenterSize="{int(round(875 * hs))}" ArrowheadWidth="{int(round(250 * hs))}"'
+                if turn >= 0:
+                    tail_pt, tip_pt, ends = (x1, y1), (x2, y2), f'ArrowheadHead="{head}"'
+                else:
+                    tail_pt, tip_pt, ends = (x2, y2), (x1, y1), f'ArrowheadTail="{head}" ArrowheadHead="None"'
+                gid = self._id()
+                self.items.append(
+                    f'<arrow id="{gid}" BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
+                    f'Z="{self._id()}" FillType="None" LineWidth="0.6" {ends} ArrowheadType="Solid" {shape}{c_attr} '
+                    f'AngularSize="{math.degrees(total):.2f}" '
+                    f'Head3D="{tip_pt[0]:.2f} {tip_pt[1]:.2f} 0" Tail3D="{tail_pt[0]:.2f} {tail_pt[1]:.2f} 0" '
+                    f'Center3D="{cx:.2f} {cy:.2f} 0" MajorAxisEnd3D="{cx + r:.2f} {cy:.2f} 0" '
+                    f'MinorAxisEnd3D="{cx:.2f} {cy - r:.2f} 0"/>'
+                )
+                return gid
 
         pts = [(float(px), float(py)) for px, py in points]
         if len(pts) != 4:
@@ -988,12 +1008,16 @@ class Fig:
                          for a, b, c, d in zip(*pts)) for t in (k / 24 for k in range(25))]
         xs, ys = [q[0] for q in samples], [q[1] for q in samples]
         ct_attr = '32' if electrons == 1 else '8'
+        hs = float(head_scale or 1.0)
+        if electrons == 1:
+            shape = f'HeadSize="{int(round(600 * hs))}" ArrowheadCenterSize="{int(round(525 * hs))}" ArrowheadWidth="{int(round(150 * hs))}"'
+        else:
+            shape = f'HeadSize="{int(round(1000 * hs))}" ArrowheadCenterSize="{int(round(875 * hs))}" ArrowheadWidth="{int(round(250 * hs))}"'
         gid = self._id()
         self.items.append(
             f'<curve id="{gid}" BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
             f'CurvePoints="{" ".join(f"{px:.2f} {py:.2f}" for px, py in native)}" FillType="None" LineWidth="0.6" '
-            f'ArrowheadHead="{head}" ArrowheadType="Solid" HeadSize="1000" '
-            f'ArrowheadCenterSize="875" ArrowheadWidth="250"{c_attr} CurveType="{ct_attr}"/>')
+            f'ArrowheadHead="{head}" ArrowheadType="Solid" {shape}{c_attr} CurveType="{ct_attr}"/>')
         return gid
 
     def add_bracket(self, box, label='n', bracket_type='Square', lip_size=5.0):

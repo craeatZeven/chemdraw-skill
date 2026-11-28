@@ -33,6 +33,23 @@ def test_acs_builder_curved_arrow_emits_native_editable_arc_arrow():
     assert chk["ok"], chk["errors"]
 
 
+def test_acs_builder_short_curved_arrow_uses_uniform_head_bezier():
+    """Short intramolecular curved arrows (< 21.5 pt arc length) auto-emit an exact cubic Bezier
+    <curve CurveType="8"> so ChemDraw renders a full, uniform ACS 1996 arrowhead rather than
+    proportionally crushing the head on short <arrow AngularSize> arcs."""
+    fig = acs_builder.Fig()
+    fig.mol("CC=O", at=(100, 100))
+    fig.curved_arrow(start=(95, 80), end=(105, 80), bend=3.8, electrons=2)
+    cdxml = fig.to_cdxml()
+    root = ET.fromstring(cdxml.split("\n", 2)[2])
+
+    short_curves = [c for c in root.iter("curve") if c.get("CurveType") == "8" and c.get("ArrowheadHead") == "Full"]
+    assert len(short_curves) == 1
+    assert len(short_curves[0].get("CurvePoints", "").split()) == 12
+    chk = cdxml_check.check_cdxml(cdxml, palette=None)
+    assert chk["ok"], chk["errors"]
+
+
 def test_acs_builder_radicals_and_lone_pairs_use_native_symbols_not_text():
     fig = acs_builder.Fig()
     fig.mol("C", at=(100, 100), radicals={0}, lone_pairs=[(0, "right")], label_text={0: "CH{sub:3}"})
