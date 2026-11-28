@@ -536,6 +536,8 @@ def test_conformer_supports_ts_brackets_and_panels(tmp_path):
 
 
 def test_unified_conformer_newman_works_in_mechanism(tmp_path):
+    from cdxml_toolkit.cdxml_check import check_cdxml
+
     newman = {"template": "newman", "front": ["Me", "H", "H"], "rear": ["Br", "H", "Me"]}
     brief = {"kind": "mechanism",
              "species": [{"id": "anti", "conformer": newman}, {"id": "gauche", "conformer": newman}],
@@ -543,7 +545,16 @@ def test_unified_conformer_newman_works_in_mechanism(tmp_path):
     report = figure_draw.draw_figure(brief, output_path=str(tmp_path / "mechanism.cdxml"))
     assert report["ok"] and report["checks_passed"], report
     root = ET.parse(report["output_path"]).getroot()
-    assert len([g for g in root.iter("graphic") if g.get("OvalType") == "Circle Filled"]) == 2
+    filled = [g for g in root.iter("graphic") if g.get("OvalType") == "Circle Filled"]
+    assert len(filled) == 2
+    colors = root.findall("./colortable/color")
+    for circle in filled:
+        color_attr = circle.get("color")
+        assert color_attr == "2", f"Expected white fill color index '2', got {color_attr!r}"
+        rgb = colors[int(color_attr) - 2]
+        assert (float(rgb.get("r")), float(rgb.get("g")), float(rgb.get("b"))) == (1.0, 1.0, 1.0)
+    chk = check_cdxml(report["output_path"], ignore=("bond_length",))
+    assert chk["ok"], chk["errors"]
 
 
 def test_figure_2_10_brief_draws_axial_bromide_beta_hydrogens_and_products(tmp_path):

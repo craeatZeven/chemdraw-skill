@@ -353,7 +353,7 @@ class Fig:
                 ry2 = max(p[1] for p in r_pts)
                 bg_z = len(bg_elements) + 1
                 bg_elements.append(
-                    f'<curve id="{self._id()}" Closed="yes" FillType="Solid" LineType="None" '
+                    f'<curve id="{self._id()}" Closed="yes" FillType="Solid" LineType="None" CurveType="129" '
                     f'color="{c_idx}" Z="{bg_z}" BoundingBox="{rx1:.2f} {ry1:.2f} {rx2:.2f} {ry2:.2f}" '
                     f'CurvePoints="{curve_pts_str}"/>'
                 )

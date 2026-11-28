@@ -15,8 +15,8 @@ from .schema import StructureRef
 TEMPLATES = ("chair", "newman", "haworth", "fischer", "norbornane", "bicyclo_222", "adamantane")
 NEWMAN_MIN_APART = 10.0
 NEWMAN_SPOKE = 1.4 * ACS_BOND_LENGTH
-CONFORMER_FILL_COLOR = '<color r="0.8392" g="0.9176" b="0.9725"/>'
-CONFORMER_FILL_INDEX = "9"
+CONFORMER_FILL_COLOR = '<color r="1" g="1" b="1"/>'
+CONFORMER_FILL_INDEX = "2"
 
 _TEMPLATE_KEYS = {
     "chair": {"template", "flip", "substituents", "bond_length"},
@@ -325,4 +325,4 @@ def xml(frag: Any, next_id) -> list[str]:
 
 
 def palette_xml(inner_xml: str) -> str:
-    return CONFORMER_FILL_COLOR if f'OvalType="Circle Filled" color="{CONFORMER_FILL_INDEX}"' in inner_xml else ""
+    return ""

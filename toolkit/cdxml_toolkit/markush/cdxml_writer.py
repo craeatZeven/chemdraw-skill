@@ -215,7 +215,7 @@ class _Doc:
     def arc(self, c, r, a0, sweep):
         pts = _arc_points(c, r, a0, a0 + sweep)
         flat = ' '.join(f'{x:.2f} {y:.2f}' for x, y in pts)
-        self.extras.append(f'<curve id="{self.nid()}" CurvePoints="{flat}" FillType="None" '
+        self.extras.append(f'<curve id="{self.nid()}" CurvePoints="{flat}" FillType="None" CurveType="0" '
                            f'LineWidth="{self.style["line_width"]}"/>')
 
 

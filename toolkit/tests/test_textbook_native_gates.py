@@ -245,3 +245,62 @@ def test_beilstein_scope_font_size_parity_and_ortho_cf3_clearance(tmp_path):
             dist = math.hypot(cx - ox, cy - oy)
             assert dist >= 1.8 * bond_len, f"ortho-CF3 too close to carbonyl O: {dist:.2f} pt (bond_len={bond_len})"
     assert checked_cf3, "Expected to find CF3 + carbonyl O fragment for 3k"
+
+
+def test_ring_fills_emit_curvetype_129_in_draw_figure_and_acs_builder(tmp_path):
+    from cdxml_toolkit.mcp_runtime import figure_draw
+
+    brief = {
+        "species": [
+            {
+                "id": "ArBr",
+                "smiles": "c1ccccc1Br",
+                "label": "1",
+                "ring_fills": [{"ring_index": 0, "color": "pastel_blue", "style": "polygon", "inset": 1.0}],
+            },
+            {
+                "id": "ArOH",
+                "smiles": "c1ccccc1O",
+                "label": "2",
+            },
+        ],
+        "steps": [{"substrates": ["ArBr"], "products": ["ArOH"]}],
+    }
+    out_path = tmp_path / "ring_fill_scheme.cdxml"
+    report = figure_draw.draw_figure(brief, output_path=str(out_path))
+    assert report["ok"], report
+    root = ET.parse(report["output_path"]).getroot()
+    df_curves = [c for c in root.iter("curve") if c.get("Closed") == "yes" and c.get("FillType") == "Solid"]
+    assert df_curves and all(c.get("CurveType") == "129" for c in df_curves)
+    df_chk = cdxml_check.check_cdxml(report["output_path"], palette=None)
+    assert df_chk["ok"], df_chk["errors"]
+
+    fig = acs_builder.Fig()
+    fig.mol(
+        "c1ccccc1O",
+        at=(150, 120),
+        ring_fills=[{"ring_index": 0, "color": "pastel_blue", "style": "polygon", "inset": 1.0}],
+    )
+    cdxml = fig.to_cdxml()
+    fig_root = ET.fromstring(cdxml.split("\n", 2)[2])
+    fig_curves = [c for c in fig_root.iter("curve") if c.get("Closed") == "yes" and c.get("FillType") == "Solid"]
+    assert fig_curves and all(c.get("CurveType") == "129" for c in fig_curves)
+    fig_chk = cdxml_check.check_cdxml(cdxml, palette=None)
+    assert fig_chk["ok"], fig_chk["errors"]
+
+
+def test_markush_arc_emits_curvetype_0(tmp_path):
+    from cdxml_toolkit.mcp_runtime.markush_tools import markush_compile
+
+    spec_path = Path(__file__).resolve().parents[2] / "skill" / "chemdraw" / "assets" / "markush" / "indole-macrocycle.json"
+    out_dir = tmp_path / "markush_out"
+    res = markush_compile(str(spec_path), str(out_dir), render=False)
+    assert res["ok"], res
+    cdxml_path = out_dir / "markush.cdxml"
+    root = ET.parse(cdxml_path).getroot()
+    curves = list(root.iter("curve"))
+    assert curves, "Expected arc <curve> elements in indole macrocycle Markush output"
+    assert all(c.get("CurveType") == "0" for c in curves)
+    chk = cdxml_check.check_cdxml(str(cdxml_path), palette=None, ignore=("bond_length", "setting"))
+    assert chk["ok"], chk["errors"]
+    assert not [e for e in chk["errors"] if e.get("code") == "curve_type_missing"], chk["errors"]

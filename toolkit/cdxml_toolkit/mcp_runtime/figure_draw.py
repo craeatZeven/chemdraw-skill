@@ -564,7 +564,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                 rx2, ry2 = max(p[0] for p in r_pts), max(p[1] for p in r_pts)
                 next_id += 1
                 bg_xml.append(
-                    f'<curve id="{next_id}" Closed="yes" FillType="Solid" LineType="None" '
+                    f'<curve id="{next_id}" Closed="yes" FillType="Solid" LineType="None" CurveType="129" '
                     f'color="{c_idx}" Z="1" BoundingBox="{rx1:.2f} {ry1:.2f} {rx2:.2f} {ry2:.2f}" '
                     f'CurvePoints="{c_pts}"/>'
                 )
