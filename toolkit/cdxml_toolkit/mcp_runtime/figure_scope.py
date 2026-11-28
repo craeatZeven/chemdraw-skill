@@ -30,11 +30,15 @@ from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manif
 
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "header", "group_colors", "columns", "row_align", "band_style", "border",
-              "fragment_colors", "depiction_rotation", "rmark_in_ring", "abbreviate"}
+              "fragment_colors", "depiction_rotation", "rmark_in_ring", "abbreviate",
+              "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below"}
 HEADER_ITEM_KEYS = {"smiles", "name", "label", "color", "rotation"}
 ROW_ALIGNS = ("left", "center", "justify")
-BAND_STYLES = ("rule", "pill")
+BAND_STYLES = ("rule", "pill", "boxed")
+NOTE_POSITIONS = ("below", "above")
+FAMILY_LAYOUTS = ("below", "beside")
+BAND_DIVIDERS = ("none", "solid", "dashed")
 HIGHLIGHT = "#FF6600"  # the house orange, already in the default check palette
 SPECIES_STYLE = ("color", "atom_colors", "bond_colors", "abbreviate")
 SPECIES_KEYS = {"id", "smiles", "name", "label", "group", "values", "note", "definition", "secondary_of",
@@ -154,6 +158,27 @@ def _validate(brief: dict) -> list[str]:
     band_style = brief.get("band_style")
     if band_style is not None and band_style not in BAND_STYLES:
         errors.append(f"band_style must be one of {list(BAND_STYLES)}.")
+    note_pos = brief.get("note_position")
+    if note_pos is not None and note_pos not in NOTE_POSITIONS:
+        errors.append(f"note_position must be one of {list(NOTE_POSITIONS)}.")
+    note_color = brief.get("note_color")
+    if note_color is not None and not (isinstance(note_color, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", note_color)):
+        errors.append("note_color must be a hex colour like #666666.")
+    family_layout = brief.get("family_layout")
+    if family_layout is not None and family_layout not in FAMILY_LAYOUTS:
+        errors.append(f"family_layout must be one of {list(FAMILY_LAYOUTS)}.")
+    sidebar_group = brief.get("sidebar_group")
+    if sidebar_group is not None and (not isinstance(sidebar_group, str) or not sidebar_group.strip()):
+        errors.append("sidebar_group must be a non-empty group name string.")
+    band_divider = brief.get("band_divider")
+    if band_divider is not None and band_divider not in BAND_DIVIDERS:
+        errors.append(f"band_divider must be one of {list(BAND_DIVIDERS)}.")
+    band_subtitles = brief.get("band_subtitles")
+    if band_subtitles is not None:
+        if not isinstance(band_subtitles, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in band_subtitles.items()
+        ):
+            errors.append("band_subtitles must be an object mapping group names to subtitle text.")
     border = brief.get("border")
     if border is not None and not (
         isinstance(border, bool) or (isinstance(border, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", border))
@@ -611,6 +636,12 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         **({"row_align": brief["row_align"]} if brief.get("row_align") is not None else {}),
         **({"band_style": brief["band_style"]} if brief.get("band_style") is not None else {}),
         **({"border": brief["border"]} if brief.get("border") else {}),
+        **({"note_position": brief["note_position"]} if brief.get("note_position") else {}),
+        **({"note_color": brief["note_color"]} if brief.get("note_color") else {}),
+        **({"family_layout": brief["family_layout"]} if brief.get("family_layout") else {}),
+        **({"sidebar_group": brief["sidebar_group"]} if brief.get("sidebar_group") else {}),
+        **({"band_subtitles": brief["band_subtitles"]} if brief.get("band_subtitles") else {}),
+        **({"band_divider": brief["band_divider"]} if brief.get("band_divider") else {}),
     }
     path = work / "spec.json"
     path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")

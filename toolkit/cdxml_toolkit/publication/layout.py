@@ -329,8 +329,37 @@ BAND_GAP = 4.0
 LINE_JOIN = ', '   # "3a, 64%": the number and the values that share its line
 
 
-_FOOTNOTE = re.compile(r'\^([A-Za-z0-9*\u2020\u2021\u00a7]+)')
+_FOOTNOTE = re.compile(r'\^([+-]|[A-Za-z0-9*\u2020\u2021\u00a7]+(?:,[A-Za-z0-9*\u2020\u2021\u00a7]+)*)')
 _ITALIC_SPAN = re.compile(r'\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*')
+
+
+def _wrap_caption(value, max_width, style):
+    """Wrap caption text by rendered plain width while preserving *italic* and ^sup markup."""
+    s = str(value)
+    plain, _ = caption_runs(s)
+    if text_width(plain, style) <= max_width:
+        return s
+    if s.startswith('*') and s.endswith('*') and s.count('*') == 2 and len(s) >= 2:
+        wrapped = _wrap_caption(s[1:-1], max_width, style)
+        return '\n'.join(f'*{ln}*' if ln else '' for ln in wrapped.splitlines())
+    lines = []
+    for para in s.split('\n'):
+        words = para.split(' ')
+        cur = ''
+        for word in words:
+            cand = f'{cur} {word}'.strip() if cur else word
+            cand_plain, _ = caption_runs(cand)
+            if cur and text_width(cand_plain, style) > max_width:
+                lines.append(cur)
+                cur = word
+            else:
+                cur = cand
+        cur_plain, _ = caption_runs(cur)
+        if ' ' not in cur and text_width(cur_plain, style) > max_width and '^' not in cur and '*' not in cur:
+            lines.extend(wrap(cur, max_width, style).splitlines())
+        else:
+            lines.append(cur)
+    return '\n'.join(lines)
 _FOOTNOTE_LEAD = re.compile(r'^(?:\^([A-Za-z0-9*\u2020\u2021\u00a7]+)|([a-z])(?=\s+[A-Z0-9(\[]))(\s+.*)$')
 _LOCANT = re.compile(r'(?:(?<=^)|(?<=[\s(]))(?:(ortho|meta|para|ipso|cis|trans|syn|anti|endo|exo|tert|sec)(?=[-\s])'
                      r'|([NOSCPRZE])(?=-))')
@@ -379,8 +408,13 @@ def caption_runs(text, bold=False):
         if not piece:
             continue
         if mark:
-            plain_parts.append(piece)
-            runs.append({'text': piece, 'superscript': True, 'italic': True})
+            if piece in ('+', '-'):
+                sym = '+' if piece == '+' else '\u2212'
+                plain_parts.append(sym)
+                runs.append({'text': sym, 'superscript': True})
+            else:
+                plain_parts.append(piece)
+                runs.append({'text': piece, 'superscript': True, 'italic': True})
         elif bold and is_formula_label(piece):
             plain_parts.append(piece)
             runs += [{**r, 'bold': True} for r in chemical_runs(piece)]
@@ -442,7 +476,7 @@ def heading_runs(text):
     return runs
 
 
-SCRIPT_SCALE = 0.7   # a sub- or superscript is drawn this much smaller than its line
+SCRIPT_SCALE = 0.75  # a sub- or superscript is drawn this much smaller than its line
 
 
 def _runs_width(runs, style):
@@ -482,6 +516,19 @@ def chemical_runs(text):
 
 
 _DEFINITION = re.compile(r"^\s*([A-Za-z][A-Za-z']*)\s*=\s*((?:[A-Z][a-z]?\d*)+)\s*$")
+_SHORTHAND_DEF = re.compile(r"^\s*([A-Za-z][A-Za-z']*)\s*=\s*([A-Za-z0-9-]+)\s*$")
+_SIMPLE_SHORTHAND_COUNTS = {
+    'F': {'F': 1}, 'Cl': {'Cl': 1}, 'Br': {'Br': 1}, 'I': {'I': 1},
+    'OH': {'O': 1, 'H': 1}, 'HO': {'O': 1, 'H': 1},
+    'NH2': {'N': 1, 'H': 2}, 'H2N': {'N': 1, 'H': 2},
+    'SH': {'S': 1, 'H': 1}, 'HS': {'S': 1, 'H': 1},
+}
+_DEF_SYNONYMS = {
+    'COMe': 'Ac', 'COOMe': 'CO2Me', 'COOEt': 'CO2Et',
+    'MeO': 'OMe', 'EtO': 'OEt', 'tBuO': 'OtBu',
+    'AcHN': 'NHAc', 'TsHN': 'NHTs', 'MeS': 'SMe',
+    'F3C': 'CF3', 'F3CO': 'OCF3', 'O2N': 'NO2', 'NC': 'CN',
+}
 
 
 def parse_definition(text):
@@ -497,15 +544,46 @@ def parse_definition(text):
     return m.group(1), counts
 
 
-def label_group(mol, definition):
+def _parse_group_definition(text):
+    """(label, {element: count}) from a molecular formula or standard substituent shorthand."""
+    parsed = parse_definition(text)
+    if parsed is not None:
+        return parsed
+    m = _SHORTHAND_DEF.match(text or '')
+    if not m:
+        return None
+    label, rhs = m.group(1), m.group(2)
+    if rhs in _SIMPLE_SHORTHAND_COUNTS:
+        return label, dict(_SIMPLE_SHORTHAND_COUNTS[rhs])
+    from .house_styles import ABBREVIATIONS, group_name
+    g = group_name(_DEF_SYNONYMS.get(rhs, rhs))
+    if g not in ABBREVIATIONS:
+        return None
+    mol = Chem.MolFromSmiles('*' + ABBREVIATIONS[g][1])
+    if mol is None:
+        return None
+    counts = {}
+    for atom in mol.GetAtoms():
+        if atom.GetAtomicNum() == 0:
+            continue
+        sym = atom.GetSymbol()
+        counts[sym] = counts.get(sym, 0) + 1
+        nh = atom.GetTotalNumHs()
+        if nh:
+            counts['H'] = counts.get('H', 0) + nh
+    return label, counts
+
+
+def label_group(mol, definition, siblings=None):
     """The substituent a definition names, to be drawn as its label: {label, atoms, outside}.
 
     The group is the far side of a single, non-ring bond whose atoms (with their hydrogens)
     make exactly the defined formula: "Alk = C7H15" finds the heptyl group. ``atoms`` starts
-    with the atom bonded to the rest (``outside``). None when nothing matches, or the match is
-    not unique.
+    with the atom bonded to the rest (``outside``). When multiple sites share the same
+    formula (e.g. R = Me alongside an OMe), optional ``siblings`` disambiguate the site
+    whose remaining core is present in every sibling.
     """
-    parsed = parse_definition(definition)
+    parsed = _parse_group_definition(definition)
     if parsed is None or mol is None:
         return None
     label, want = parsed
@@ -531,7 +609,22 @@ def label_group(mol, definition):
                     counts['H'] = counts.get('H', 0) + atom.GetTotalNumHs()
             if counts == want:
                 found.append({'label': label, 'atoms': tuple(side), 'outside': outside})
-    return found[0] if len(found) == 1 else None
+    if len(found) == 1:
+        return found[0]
+    if len(found) > 1 and siblings:
+        valid_sibs = [s for s in siblings if s is not None]
+        if valid_sibs:
+            compatible = []
+            for cand in found:
+                rw = Chem.RWMol(mol)
+                for idx in sorted(cand['atoms'], reverse=True):
+                    rw.RemoveAtom(idx)
+                core = rw.GetMol()
+                if all(sib.HasSubstructMatch(core) for sib in valid_sibs):
+                    compatible.append(cand)
+            if len(compatible) == 1:
+                return compatible[0]
+    return None
 
 
 def header_identities(spec):
@@ -919,6 +1012,13 @@ def prepare(records,spec):
     usable=style['width_mm']*72/25.4-32
     refs={}; prepared=[]; warnings=[]
     by_id={r['compound_id']:r for r in records}
+    siblings_by_lead={}
+    for r in records:
+        lead=r.get('drawn_with')
+        if lead and r.get('smiles'):
+            smol=Chem.MolFromSmiles(r['smiles'])
+            if smol is not None:
+                siblings_by_lead.setdefault(lead,[]).append(smol)
     for record in records:
         group=record['group']; ref_id=spec.get('core_by_group',{}).get(group)
         if group not in refs and ref_id:
@@ -948,7 +1048,7 @@ def prepare(records,spec):
         source=spec.get('label_groups_from')
         if source and record['values'].get(source):
             try:
-                named=label_group(mol,record['values'][source])
+                named=label_group(mol,record['values'][source],siblings=siblings_by_lead.get(record['compound_id']))
             except Exception:
                 named=None
         if named:
@@ -968,7 +1068,7 @@ def prepare(records,spec):
             canon = [g for g in dict.fromkeys(canon) if g in ABBREVIATIONS]
             if canon:
                 order = sorted(canon, key=lambda g: -Chem.MolFromSmarts(ABBREVIATIONS[g][0]).GetNumAtoms())
-                used_abbr = set()
+                used_abbr = set(named['atoms']) if named else set()
                 dropped_tail = set()
                 extra_pts = []
                 for gname in order:
@@ -1030,7 +1130,7 @@ def prepare(records,spec):
         elif len(inline)>1:
             inline=['label']  # too long for one line: each value on its own line
         joined=inline if len(inline)>1 else []
-        raw={k:(v if k in joined else wrap(v,width-12,style)) for k,v in raw.items()}
+        raw={k:(v if k in joined else _wrap_caption(v,width-12,style)) for k,v in raw.items()}
         texts={k:caption_runs(v,bold=k=='label')[0] for k,v in raw.items()}
         runs={k:caption_runs(v,bold=k=='label')[1] for k,v in raw.items()}
         lines=((_caption_advance('',size) if joined else 0)
@@ -1069,14 +1169,48 @@ def create_pages(records,spec,stage,start_index=0):
     family={}
     for p in prepared:
         if p['input'].get('drawn_with'): family.setdefault(p['input']['drawn_with'],[]).append(p)
+    family_layout = spec.get('family_layout', 'below')
     for p in prepared:
         extra=family.get(p['input']['compound_id'],[])
-        if extra:
+        if extra and family_layout == 'beside':
+            fam_items = [p] + extra
+            fam_h = sum(q['caption'] for q in fam_items)
+            fam_w = max(q['caption_width'] for q in fam_items)
+            mol_right_local = max(cx for cx, _ in p['coords'])
+            beside_tx_off = max(p['width'], mol_right_local + size * 1.2 + 4.0) + 4.0
+            p['family'] = extra
+            p['family_beside'] = True
+            p['mol_only_width'] = p['width']
+            p['beside_tx_off'] = beside_tx_off
+            p['fam_block_h'] = fam_h
+            p['width'] = min(width - 2 * margin, beside_tx_off + fam_w + 8.0)
+            mol_h = p['molecule_bottom'] + size * CELL['foot'] + CELL['foot_gap']
+            p['height'] = max(mol_h, fam_h + size * 1.2)
+        elif extra:
             p['height']+=sum(q['caption'] for q in extra)
             p['width']=min(width-2*margin,max([p['width']]+[q['caption_width']+16 for q in extra]))
             p['family']=extra
-    arranged=[p for group in groups for p in prepared
-              if p['input']['group']==group and not p['input'].get('secondary_of') and not p['input'].get('drawn_with')]
+    sidebar_group = spec.get('sidebar_group')
+    has_sidebar = bool(
+        sidebar_group
+        and any(p['input']['group'] == sidebar_group and not p['input'].get('secondary_of') and not p['input'].get('drawn_with') for p in prepared)
+        and any(p['input']['group'] != sidebar_group and not p['input'].get('secondary_of') and not p['input'].get('drawn_with') for p in prepared)
+    )
+    if has_sidebar:
+        sidebar_items = [p for p in prepared if p['input']['group'] == sidebar_group and not p['input'].get('secondary_of') and not p['input'].get('drawn_with')]
+        arranged = [p for group in groups if group != sidebar_group for p in prepared
+                    if p['input']['group'] == group and not p['input'].get('secondary_of') and not p['input'].get('drawn_with')]
+        s_plain = caption_runs(sidebar_group)[0]
+        sidebar_w = max([text_width(s_plain, style) + 14.0] + [p['width'] for p in sidebar_items])
+        sep_x = margin + sidebar_w + gap
+        main_left = sep_x + gap
+    else:
+        sidebar_items = []
+        sidebar_w = 0.0
+        sep_x = 0.0
+        main_left = margin
+        arranged=[p for group in groups for p in prepared
+                  if p['input']['group']==group and not p['input'].get('secondary_of') and not p['input'].get('drawn_with')]
     manifests=[]; current=None; y=0
     footer='\n'.join(spec.get('footnotes',[]))
     footer=wrap(footer,width-2*margin,style) if footer else ''
@@ -1103,25 +1237,51 @@ def create_pages(records,spec,stage,start_index=0):
         header_info=None
         hidden_marks={}
         if index==0 and spec.get('header'):
-            # The general reaction stands over the first page's grid, a rule under it.
-            drawn,header_bottom,header_right,hidden_marks=header_objects(spec,style,margin,top)
+            # The general reaction stands over the first page's grid, a rule under it;
+            # step down header bond scale if the default would overrun the target width.
+            for bs in (1.7, 1.45, 1.25, 1.0):
+                drawn,header_bottom,header_right,hidden_marks=header_objects(spec,style,margin,top,bond_scale=bs)
+                if header_right <= width - margin or bs == 1.0:
+                    break
             objects+=drawn; right=max(right,header_right)
             header_info=(drawn,header_right)
             rule={'type':'line','start':[margin,header_bottom+4],'end':[width-margin,header_bottom+4],'style':'line'}
             objects.append(rule); rules.append(rule)
             top=header_bottom+4+size+4
         current={'index':index,'objects':objects,'entries':[],'top':top,'bottom':top,'rules':rules,
-                 'right':right,'header':header_info,'hidden_marks':hidden_marks,'rows':[],'group':None}
+                 'right':right,'header':header_info,'hidden_marks':hidden_marks,'rows':[],'group':None,
+                 'boxed_bands':[],'content_top':top}
         manifests.append(current)
         return current,margin,top
     group_colors = spec.get('group_colors') or {}
-    def band(current,y,name):
-        """Open a group: its name on a rule (or soft pill) across the panel, only the locants in italic."""
+    band_subtitles = spec.get('band_subtitles') or {}
+    band_divider = spec.get('band_divider') or 'none'
+    def band(current,y,name,left_x=None):
+        """Open a group: its name on a rule (or soft pill / border box) across the panel."""
+        lx = margin if left_x is None else left_x
         base_name = name[:-len(' (continued)')] if name.endswith(' (continued)') else name
         bcolor = group_colors.get(base_name) or group_colors.get(name)
         color_opt = {'color': bcolor} if bcolor else {}
+        if band_divider in ('solid', 'dashed') and current['rows']:
+            div = {'type': 'line', 'start': [lx, y + 2.0], 'end': [width - margin, y + 2.0],
+                   'style': 'dashed' if band_divider == 'dashed' else 'line', 'color': '#888888'}
+            current['objects'].append(div)
+            current['rules'].append(div)
+            y += 10.0
+        if band_style == 'boxed':
+            if current['rows']:
+                y += 8.0
+            band_top = y + size * 0.65
+            baseline = band_top + size * 0.35
+            heading = wrap(name, max(80.0, width - lx - margin - 24.0), style).splitlines()[0]
+            current['boxed_bands'].append({
+                'name': heading, 'base_name': base_name, 'color': bcolor,
+                'top': band_top, 'baseline': baseline, 'first_row_idx': len(current['rows']), 'left': lx,
+            })
+            current['right'] = max(current['right'], lx + text_width(heading, style) + 24.0)
+            return band_top + size * 1.1 + 8.0
         if band_style == 'pill':
-            label_x = margin + 6.0
+            label_x = lx + 6.0
             heading = wrap(name, width - label_x - margin - 12.0, style)
             baseline = y + size + 2.0
             rule_y = baseline - size * 0.35
@@ -1130,24 +1290,36 @@ def create_pages(records,spec,stage,start_index=0):
             after = pill_right + BAND_GAP
             pill_color = bcolor or '#4A6FA5'
             runs = [{**r, **color_opt} for r in heading_runs(heading)]
-            pill = {'type': 'rectangle', 'start': [margin, baseline - size * 1.05],
+            pill = {'type': 'rectangle', 'start': [lx, baseline - size * 1.05],
                     'end': [pill_right, baseline + size * 0.35],
                     'color': pill_color, 'fill_type': 'faded', 'round_edge': True, 'background': True}
-            tail = {'type': 'line', 'start': [after, rule_y], 'end': [width - margin, rule_y],
-                    'style': 'line', **color_opt}
-            current['objects'] += [pill, tail,
-                                   {'type': 'text', 'text': heading, 'runs': runs,
-                                    'position': [label_x, baseline], 'size': size}]
-            current['rules'].append(tail)
+            current['objects'].extend([
+                pill,
+                {'type': 'text', 'text': heading, 'runs': runs, 'position': [label_x, baseline], 'size': size},
+            ])
+            subtitle = band_subtitles.get(base_name) or band_subtitles.get(name)
+            if subtitle:
+                sub_plain, sub_runs = caption_runs(subtitle)
+                sub_x = pill_right + 8.0
+                current['objects'].append({
+                    'type': 'text', 'text': sub_plain, 'position': [sub_x, baseline], 'size': size,
+                    **({'runs': sub_runs} if sub_runs else {}),
+                })
+                after = sub_x + text_width(sub_plain, style) + BAND_GAP
+            if band_divider != 'dashed':
+                tail = {'type': 'line', 'start': [after, rule_y], 'end': [width - margin, rule_y],
+                        'style': 'line', **color_opt}
+                current['objects'].append(tail)
+                current['rules'].append(tail)
             current['right'] = max(current['right'], after)
             return baseline + heading.count('\n') * size * 1.5 + size * 0.45 + 8
-        label_x=margin+BAND_LEAD+BAND_GAP
+        label_x=lx+BAND_LEAD+BAND_GAP
         heading=wrap(name,width-label_x-margin-BAND_GAP,style)
         baseline=y+size; rule_y=baseline-size*0.35   # through the middle of the lower-case letters
         after=label_x+text_width(heading.split('\n')[0],style)+BAND_GAP
         runs = [{**r, **color_opt} for r in heading_runs(heading)]
         tail={'type':'line','start':[after,rule_y],'end':[width-margin,rule_y],'style':'line',**color_opt}
-        current['objects'] += [{'type':'line','start':[margin,rule_y],'end':[margin+BAND_LEAD,rule_y],'style':'line',**color_opt},
+        current['objects'] += [{'type':'line','start':[lx,rule_y],'end':[lx+BAND_LEAD,rule_y],'style':'line',**color_opt},
                                tail,
                                {'type':'text','text':heading,'runs':runs,
                                 'position':[label_x,baseline],'size':size}]
@@ -1155,7 +1327,9 @@ def create_pages(records,spec,stage,start_index=0):
         current['right']=max(current['right'],after)
         return baseline+heading.count('\n')*size*1.5+size*0.3+8
     keys=[]   # one per placed compound; a family member is placed inside its main compound's call
-    def place(current,p,x,y,color=None,ty=None,cx=None,row_mol_bottom=None,row_height=None,collector=None):
+    note_pos = spec.get('note_position', 'below')
+    note_color = spec.get('note_color')
+    def place(current,p,x,y,color=None,ty=None,cx=None,row_mol_bottom=None,row_height=None,collector=None,left_align=False):
         key=f'c{len(keys)}'; keys.append(key); cid=p['input']['compound_id']
         text_only=ty is not None   # a compound drawn with another's structure: its caption alone
         dy_mol = 0.0
@@ -1165,35 +1339,60 @@ def create_pages(records,spec,stage,start_index=0):
                 dy_mol /= 2
         objects=[] if text_only else [{'type':'molecule','id':key+'_mol','smiles':p['input']['smiles'],
                   'coordinates':[[a+x,b+y+dy_mol] for a,b in p['coords']],**({'color':color} if color else {})}]
+        cell_h=row_height if row_height is not None else p['height']
+        beside_main = bool(not text_only and p.get('family_beside'))
         top=ty
         if ty is None:
-            mol_bot=row_mol_bottom if row_mol_bottom is not None else p['molecule_bottom']
-            ty=y+mol_bot+size*CELL['caption_baseline']
-        cx=x+p['width']/2 if cx is None else cx
+            if beside_main:
+                ty = y + max(size * 1.2, (cell_h - p['fam_block_h']) / 2 + size)
+            else:
+                mol_bot=row_mol_bottom if row_mol_bottom is not None else p['molecule_bottom']
+                ty=y+mol_bot+size*CELL['caption_baseline']
+        if beside_main:
+            cx = x + p['beside_tx_off']
+            cap_align = 'Left'
+        else:
+            cx = x + p['width'] / 2 if cx is None else cx
+            cap_align = 'Left' if left_align else 'Center'
         def line(field,at,align):
             runs=p['runs'].get(field)
+            extra_color = {}
+            if field == 'note' and note_color:
+                extra_color['color'] = note_color
+                if runs:
+                    runs = [{**r, 'color': note_color} for r in runs]
             return {'type':'text','id':key+'_'+field,'text':p['texts'][field],'position':[at,ty],'size':size,
-                    'align':align,**({'runs':runs} if runs else {})}
-        if p['inline']:
-            # One centred line from separate objects, so each value stays bound to its column.
-            lx=cx-_line_width(p['inline'],p['texts'],style,p['runs'])/2
-            for i,field in enumerate(p['inline']):
-                if i:
-                    objects.append({'type':'text','id':f'{key}_join{i}','text':LINE_JOIN,'position':[lx,ty],'size':size})
-                    lx+=text_width(LINE_JOIN,style)
-                objects.append(line(field,lx,'Left'))
-                lx+=_line_width([field],p['texts'],style,p['runs'])
-            ty+=_caption_advance('',size)
-        for field,value in p['texts'].items():
-            if field in p['inline']: continue
-            objects.append(line(field,cx,'Center'))
-            ty+=_caption_advance(value,size)
+                    'align':align,**extra_color,**({'runs':runs} if runs else {})}
+        def emit_captions(start_x):
+            nonlocal ty
+            if note_pos == 'above' and 'note' in p['texts'] and 'note' not in p['inline']:
+                objects.append(line('note', start_x, cap_align))
+                ty += _caption_advance(p['texts']['note'], size)
+            if p['inline']:
+                # One line from separate objects, so each value stays bound to its column.
+                lx = start_x if cap_align == 'Left' else start_x - _line_width(p['inline'], p['texts'], style, p['runs']) / 2
+                for i,field in enumerate(p['inline']):
+                    if i:
+                        objects.append({'type':'text','id':f'{key}_join{i}','text':LINE_JOIN,'position':[lx,ty],'size':size})
+                        lx+=text_width(LINE_JOIN,style)
+                    objects.append(line(field,lx,'Left'))
+                    lx+=_line_width([field],p['texts'],style,p['runs'])
+                ty+=_caption_advance('',size)
+            for field,value in p['texts'].items():
+                if field in p['inline']: continue
+                if note_pos == 'above' and field == 'note': continue
+                objects.append(line(field, start_x, cap_align))
+                ty+=_caption_advance(value,size)
+        emit_captions(cx)
         current['objects'].extend(objects)
         if collector is not None:
             collector['objects'].extend(objects)
         if text_only:
-            half=p['caption_width']/2
-            entry={'key':key,'cid':cid,'bbox':[cx-half,top-size,cx+half,ty-size],'text_only':True}
+            if left_align:
+                entry={'key':key,'cid':cid,'bbox':[cx,top-size,cx+p['caption_width'],ty-size],'text_only':True}
+            else:
+                half=p['caption_width']/2
+                entry={'key':key,'cid':cid,'bbox':[cx-half,top-size,cx+half,ty-size],'text_only':True}
             current['entries'].append(entry)
             compounds[cid]={'input':p['input'],'page':current['index'],'bbox':entry['bbox'],
                             'display':p['texts'],'locked':False}
@@ -1201,8 +1400,7 @@ def create_pages(records,spec,stage,start_index=0):
                 collector['entries'].append(entry)
             return ty
         for member in p.get('family',[]):
-            ty=place(current,member,x,y,ty=ty,cx=cx,collector=collector)
-        cell_h=row_height if row_height is not None else p['height']
+            ty=place(current,member,x,y,ty=ty,cx=cx,collector=collector,left_align=beside_main)
         entry={'key':key,'cid':cid,'bbox':[x,y,x+p['width'],y+cell_h],'named':p.get('named')}
         current['entries'].append(entry)
         current['bottom']=max(current['bottom'],y+cell_h); current['right']=max(current['right'],x+p['width'])
@@ -1221,15 +1419,16 @@ def create_pages(records,spec,stage,start_index=0):
     # layout, where columns caps the number of cells and a wide cell can occupy more space.
     columns = columns_limit if 'row_align' not in spec else None
     column_width = None
+    main_usable_p0 = max(120.0, width - main_left - margin) if has_sidebar else width - 2 * margin
     if columns:
         # A grid of equal columns (BJOC 22-127 scheme 2: four to a row). Cells that cannot fit
         # are an error with the arithmetic, never a quiet fall back to fewer columns.
-        usable=width-2*margin
+        usable = main_usable_p0
         column_width=(usable-gap*(columns-1))/columns
         widest=max(cells,key=lambda cell: cell[1]) if cells else None
         if widest is not None and widest[1]>column_width+0.01:
             need=widest[1]*columns+gap*(columns-1)
-            need_mm=(need+2*margin)/72*25.4
+            need_mm=(need+2*margin+(main_left-margin if has_sidebar else 0))/72*25.4
             raise ValueError(
                 f"{columns} columns do not fit: the widest cell ({widest[0][0]['input']['compound_id']}) is "
                 f"{widest[1]:.1f} pt at {size:g} pt type and {style['bond_length']:g} pt bonds, so "
@@ -1241,7 +1440,13 @@ def create_pages(records,spec,stage,start_index=0):
 
     row_buffer = []
     row_group = None
-    remaining_width = width - 2 * margin
+    remaining_width = main_usable_p0
+
+    def _row_left_for(page_obj):
+        return main_left if (has_sidebar and page_obj['index'] == 0) else margin
+
+    def _row_usable_for(page_obj):
+        return max(120.0, width - _row_left_for(page_obj) - margin)
 
     def flush_row():
         nonlocal current, y
@@ -1251,28 +1456,32 @@ def create_pages(records,spec,stage,start_index=0):
         row_mol_bottom = max(item['molecule_bottom'] for item in all_members)
         row_height = max(item['height'] + row_mol_bottom - item['molecule_bottom'] for item in all_members)
         group_top = y
+        row_left = _row_left_for(current)
         opened_band = row_group != current['group']
         if opened_band and row_group:
             band_objects = len(current['objects'])
             band_rules = len(current['rules'])
+            band_boxes = len(current['boxed_bands'])
             band_right = current['right']
-            group_top = band(current, y, row_group)
+            group_top = band(current, y, row_group, left_x=row_left)
         if group_top + row_height > bottom:
             # Remove the band if the first row of its group has to start on the next page.
             if opened_band and row_group:
                 del current['objects'][band_objects:]
                 del current['rules'][band_rules:]
+                del current['boxed_bands'][band_boxes:]
                 current['right'] = band_right
             continued = current['group'] == row_group
             current, _, group_top = new_page()
+            row_left = _row_left_for(current)
             if row_group:
                 heading = row_group + ' (continued)' if continued else row_group
-                group_top = band(current, group_top, heading)
+                group_top = band(current, group_top, heading, left_x=row_left)
         if group_top + row_height > bottom:
             raise ValueError(f"Compound {all_members[0]['input']['compound_id']} exceeds page height")
         current['group'] = row_group
         y = group_top
-        rx = margin
+        rx = row_left
         if columns:
             # Short rows are centered in the fixed grid, even on a page with no full row.
             rx += (columns - len(row_buffer)) * (column_width + gap) / 2
@@ -1301,33 +1510,50 @@ def create_pages(records,spec,stage,start_index=0):
                 qx += item['width'] + SECONDARY_GAP
             placed_cells.append(collector)
             rx += slot_width + gap
-        current['rows'].append({'cells': placed_cells, 'width': rx - gap - margin, 'top': y})
+        current['rows'].append({'cells': placed_cells, 'width': rx - gap - row_left,
+                                'top': y, 'bottom': y + row_height, 'left': row_left})
         y += row_height + gap
         row_buffer.clear()
     for cell, cell_width in cells:
         group = cell[0]['input']['group']
         if current is None:
             current, _, y = new_page()
+            remaining_width = _row_usable_for(current)
         if row_buffer and (group != row_group or len(row_buffer) == columns_limit
                            or (not columns and cell_width > remaining_width)):
             flush_row()
-            remaining_width = width - 2 * margin
+            remaining_width = _row_usable_for(current)
         row_group = group
         row_buffer.append((cell, cell_width))
         remaining_width -= cell_width + gap
     flush_row()
+    sidebar_sep_line = None
+    if has_sidebar and manifests:
+        page0 = manifests[0]
+        sy = page0['content_top']
+        s_plain, s_runs = caption_runs(sidebar_group)
+        s_head_y = sy + size
+        page0['objects'].append({'type': 'text', 'text': s_plain, 'position': [margin + sidebar_w / 2, s_head_y],
+                                 'size': size, 'align': 'Center', **({'runs': s_runs} if s_runs else {})})
+        sy += (s_plain.count('\n') + 1) * size * 1.4 + 6.0
+        for item in sidebar_items:
+            ix = margin + (sidebar_w - item['width']) / 2
+            place(page0, item, ix, sy)
+            sy += item['height'] + gap
+        sidebar_bottom = sy - gap
+        page0['bottom'] = max(page0['bottom'], sidebar_bottom)
+        sidebar_sep_line = {'type': 'line', 'start': [sep_x, page0['content_top']],
+                            'end': [sep_x, page0['bottom']], 'style': 'dashed', 'color': '#888888'}
+        page0['objects'].append(sidebar_sep_line)
     # Crop pages to their actual rows, headers and footnotes.
     for page in manifests:
         if columns:
             page['grid']={'columns':columns,'cell_width':round(column_width,2),'gap':gap,
                           'row_pitch':[round(b['top']-a['top'],2) for a,b in zip(page['rows'],page['rows'][1:])]}
         page_bottom=page['bottom']
+        foot_plain = foot_runs = None
         if footer:
             foot_plain,foot_runs=footnote_runs(footer)
-            page['objects'].append({'type':'text','id':'footnotes','text':foot_plain,
-                                    'position':[margin,page_bottom+8+size],'size':size,
-                                    **({'runs':foot_runs} if foot_runs else {})})
-            page_bottom+=8+(footer.count('\n')+1)*size*1.5
             page['right']=max(page['right'],margin+max(text_width(line,style) for line in foot_plain.splitlines()))
         content_w=page['right']-margin
         # Center the general reaction header over the panel content width.
@@ -1341,7 +1567,8 @@ def create_pages(records,spec,stage,start_index=0):
         if row_align in ('center','justify') and page['rows']:
             max_cols=max(len(r['cells']) for r in page['rows'])
             for row in page['rows']:
-                extra=content_w-row['width']
+                r_left = row.get('left', margin)
+                extra = (page['right'] - r_left) - row['width']
                 if extra<=0.5:
                     continue
                 ncells=len(row['cells'])
@@ -1363,6 +1590,39 @@ def create_pages(records,spec,stage,start_index=0):
         page['width']=math.ceil(page['right']+margin)
         for rule in page['rules']:
             rule['end'][0]=page['right']  # each band's rule spans the panel as laid out
+        boxed = page.get('boxed_bands') or []
+        if boxed:
+            for bi, bb in enumerate(boxed):
+                next_idx = boxed[bi + 1]['first_row_idx'] if bi + 1 < len(boxed) else len(page['rows'])
+                band_rows = page['rows'][bb['first_row_idx']:next_idx]
+                bx1 = max(margin / 2, bb['left'] - margin / 2)
+                bx2 = page['width'] - margin / 2
+                by1 = bb['top']
+                by2 = max((r['bottom'] for r in band_rows), default=bb['baseline'] + size * 1.2) + 6.0
+                cx = (bx1 + bx2) / 2.0
+                tw = text_width(bb['name'], style, bold=True)
+                gap_l = max(bx1 + 6.0, cx - tw / 2.0 - 8.0)
+                gap_r = min(bx2 - 6.0, cx + tw / 2.0 + 8.0)
+                bcol = '#BBBBBB'
+                t_runs = [{**r, 'bold': True, **({'color': bb['color']} if bb.get('color') else {})}
+                          for r in heading_runs(bb['name'])]
+                page['objects'].extend([
+                    {'type': 'line', 'start': [bx1, by1], 'end': [gap_l, by1], 'style': 'line', 'color': bcol},
+                    {'type': 'line', 'start': [gap_r, by1], 'end': [bx2, by1], 'style': 'line', 'color': bcol},
+                    {'type': 'line', 'start': [bx1, by1], 'end': [bx1, by2], 'style': 'line', 'color': bcol},
+                    {'type': 'line', 'start': [bx2, by1], 'end': [bx2, by2], 'style': 'line', 'color': bcol},
+                    {'type': 'line', 'start': [bx1, by2], 'end': [bx2, by2], 'style': 'line', 'color': bcol},
+                    {'type': 'text', 'text': bb['name'], 'runs': t_runs,
+                     'position': [cx, bb['baseline']], 'size': size, 'align': 'Center'},
+                ])
+                page_bottom = max(page_bottom, by2 + 2.0)
+        if page['index'] == 0 and sidebar_sep_line is not None:
+            sidebar_sep_line['end'][1] = page_bottom
+        if footer:
+            page['objects'].append({'type':'text','id':'footnotes','text':foot_plain,
+                                    'position':[margin,page_bottom+8+size],'size':size,
+                                    **({'runs':foot_runs} if foot_runs else {})})
+            page_bottom+=8+(footer.count('\n')+1)*size*1.5
         page['height']=math.ceil(page_bottom+margin)
         if spec.get('border'):
             bcol=spec['border'] if isinstance(spec['border'],str) else '#CCCCCC'
@@ -1378,10 +1638,25 @@ def create_pages(records,spec,stage,start_index=0):
         tree=ET.parse(stage/name); root=tree.getroot(); native_page=root.find('page')
         root.set('BoundingBox',f"0 0 {page['width']:g} {page['height']:g}")
         native_page.set('BoundingBox',f"0 0 {page['width']:g} {page['height']:g}")
-        native_page.set('WidthPages','1');native_page.set('HeightPages','1')
+        native_page.set('WidthPages',str(max(1, math.ceil(page['width'] / 500.0))))
+        native_page.set('HeightPages',str(max(1, math.ceil(page['height'] / 700.0))))
         ids=result['metadata']['object_ids']
         next_id=max(int(n.get('id','0')) for n in root.iter() if str(n.get('id','')).isdigit())+1
         next_id=_hide_header_attachments(native_page, ids, page['hidden_marks'], root=root, next_id=next_id)
+        # Render superscript digits on numbered GenericNickname labels (R2 -> R²) without formula-mode subscripting.
+        for gnode in native_page.iter('n'):
+            if gnode.get('NodeType') != 'GenericNickname':
+                continue
+            gt = gnode.find('t')
+            if gt is None or not any(ch in '\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079' for ch in ''.join(gt.itertext())):
+                continue
+            gt.set('InterpretChemically', 'no')
+            for gs in gt.findall('s'):
+                gface = gs.get('face')
+                if gface == '96':
+                    gs.attrib.pop('face', None)
+                elif gface == '97':
+                    gs.set('face', '1')
         for entry in page['entries']:
             record=compounds[entry['cid']]; key=entry['key']
             group=ET.SubElement(native_page,'group',{'id':str(next_id)});next_id+=1

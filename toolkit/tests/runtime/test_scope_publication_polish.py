@@ -441,3 +441,433 @@ def test_quaternary_alpha_me_alignment_clearance_5d():
     )
     assert me_bond_len >= 0.85 * bond_length, f"5d alpha-Me bond compressed: {me_bond_len:.2f} pt"
     assert min_nonbonded >= 0.75 * bond_length, f"5d alpha-Me crowds non-bonded atom: {min_nonbonded:.2f} pt"
+
+
+def test_bjoc_articles_22_127_scheme2_has_no_inline_subscript_overlap(tmp_path):
+    """Inline subscripts like Alk = C18H37 must use accurate sub/superscript metric scaling
+    so adjacent ', ' joins never trigger text_over_ink warnings."""
+    import json
+    from pathlib import Path
+    from cdxml_toolkit.cdxml_check import check_cdxml
+
+    brief_path = Path(__file__).resolve().parents[3] / "assets" / "scope-benchmark" / "briefs" / "bjoc-articles-22-127-scheme2.json"
+    brief = json.loads(brief_path.read_text(encoding="utf-8"))
+    report = draw_figure(brief, output_path=str(tmp_path / "bjoc127"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["pages"]
+    for page in report["pages"]:
+        chk = check_cdxml(page["path"], profile="beilstein_joc", palette=None, allow_sizes=(7.0, 8.0, 10.0))
+        assert chk["ok"], chk["errors"]
+        overlaps = [w for w in chk["warnings"] if w.get("code") == "text_over_ink"]
+        assert not overlaps, overlaps
+
+
+def test_comma_separated_footnote_markers_and_italic_wrap(tmp_path):
+    from cdxml_toolkit.publication.layout import caption_runs
+
+    plain, runs = caption_runs("85%^a,b,c")
+    assert plain == "85%a,b,c"
+    assert runs is not None
+    sup_runs = [r for r in runs if r.get("superscript")]
+    assert len(sup_runs) == 1 and sup_runs[0]["text"] == "a,b,c" and sup_runs[0].get("italic")
+
+    plain2, runs2 = caption_runs("85%^a, 94% ee")
+    assert plain2 == "85%a, 94% ee"
+    sup_runs2 = [r for r in runs2 if r.get("superscript")]
+    assert len(sup_runs2) == 1 and sup_runs2[0]["text"] == "a"
+
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "columns": 2,
+        "species": [
+            {"id": "20", "smiles": "CC(=O)NCc1ccccc1", "label": "20",
+             "note": "*From N-Ac-L-cysteine*", "values": {"yield": "99%"}},
+            {"id": "14", "smiles": "COc1ccccc1", "label": "14",
+             "note": "*Previous SMC, 17%*", "values": {"yield": "98%^a,b,c"}},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "wrap_italic"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["checks_passed"] is True, report
+    texts = _texts(_root(report))
+    assert all("*" not in t for t in texts), texts
+
+
+def test_headless_scope_rules_emit_no_arrowhead_ratio_warning(tmp_path):
+    from cdxml_toolkit.cdxml_check import check_cdxml
+
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "header": {
+            "substrates": [{"smiles": "Ic1ccccc1", "label": "1"}],
+            "products": [{"smiles": "Cc1ccccc1", "label": "2"}],
+            "above": ["Pd(OAc)2"],
+        },
+        "species": [
+            {"id": "2a", "smiles": "Cc1ccc(C)cc1", "label": "2a", "group": "Aryl", "values": {"yield": "90%"}},
+            {"id": "2b", "smiles": "COc1ccc(C)cc1", "label": "2b", "group": "Aryl", "values": {"yield": "85%"}},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "headless_rules"))
+    assert report["ok"] is True
+    chk = check_cdxml(report["pages"][0]["path"], palette=None, allow_sizes=(6.0, 7.0, 8.0, 10.0))
+    assert not [w for w in chk["warnings"] if w.get("code") == "arrowhead_ratio"], chk["warnings"]
+
+
+def test_new_scope_abbreviations_contract_and_roundtrip(tmp_path):
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "abbreviate": ["OEt", "OtBu", "NHAc", "NHTs", "SMe", "SO2Me"],
+        "species": [
+            {"id": "a1", "smiles": "CCOc1ccccc1", "label": "1", "values": {"yield": "90%"}},
+            {"id": "a2", "smiles": "CC(=O)OC(C)(C)C", "label": "2", "values": {"yield": "88%"}},
+            {"id": "a3", "smiles": "CC(=O)Nc1ccccc1", "label": "3", "values": {"yield": "86%"}},
+            {"id": "a4", "smiles": "Cc1ccc(S(=O)(=O)Nc2ccccc2)cc1", "label": "4", "values": {"yield": "84%"}},
+            {"id": "a5", "smiles": "CSc1ccccc1", "label": "5", "values": {"yield": "82%"}},
+            {"id": "a6", "smiles": "CS(=O)(=O)c1ccccc1", "label": "6", "values": {"yield": "80%"}},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "new_abbr"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["checks_passed"] is True, report
+    assert report["readback"]["status"] == "matched", report["readback"]
+    root = _root(report)
+    frag_labels = {"".join(t.itertext()) for n in root.iter("n") if n.get("NodeType") == "Fragment" for t in n.findall("t")}
+    for expected in ({"OEt", "EtO"}, {"OtBu", "tBuO"}, {"NHAc", "AcHN"}, {"NHTs", "TsHN"}, {"SMe", "MeS"}, {"Ms"}):
+        assert frag_labels & expected, f"Expected one of {expected} in contracted labels, got {frag_labels}"
+
+
+def test_note_position_above_and_note_color(tmp_path):
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "note_position": "above",
+        "note_color": "#666666",
+        "species": [
+            {"id": "19", "smiles": "Cc1ccccc1", "label": "19", "note": "From lidocaine", "values": {"yield": "90%"}},
+            {"id": "20", "smiles": "COc1ccccc1", "label": "20", "values": {"yield": "85%"}},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "note_above"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["checks_passed"] is True, report
+    root = _root(report)
+    t_note = next(t for t in root.iter("t") if "".join(t.itertext()) == "From lidocaine")
+    t_lbl = next(t for t in root.iter("t") if "".join(t.itertext()) == "19")
+    y_note = float(t_note.get("p").split()[1])
+    y_lbl = float(t_lbl.get("p").split()[1])
+    assert y_note < y_lbl, f"Expected note above label: y_note={y_note}, y_lbl={y_lbl}"
+    colors = root.find("colortable").findall("color")
+    run_colors = [s.get("color") for s in t_note.findall("s")]
+    assert run_colors and all(rc == run_colors[0] for rc in run_colors)
+    c_idx = int(run_colors[0])
+    rgb = tuple(round(float(colors[c_idx - 2].get(k, 0)) * 255) for k in "rgb")
+    assert rgb == (102, 102, 102), f"Expected #666666 for note, got {rgb}"
+
+
+def test_boxed_band_style_subtitles_and_dashed_divider(tmp_path):
+    from cdxml_toolkit.cdxml_check import check_cdxml
+
+    brief_box = {
+        "kind": "scope",
+        "title": "",
+        "band_style": "boxed",
+        "group_colors": {"Aromatic": "#8B1E24", "Aliphatic": "#1B4D89"},
+        "species": [
+            {"id": "1", "smiles": "c1ccccc1", "label": "1", "group": "Aromatic", "values": {"yield": "90%"}},
+            {"id": "2", "smiles": "CCCCCC", "label": "2", "group": "Aliphatic", "values": {"yield": "85%"}},
+        ],
+    }
+    rep_box = draw_figure(brief_box, output_path=str(tmp_path / "boxed"))
+    assert rep_box["ok"] is True, rep_box.get("errors")
+    assert rep_box["checks_passed"] is True, rep_box
+    chk_box = check_cdxml(rep_box["pages"][0]["path"], palette=None, allow_sizes=(6.0, 7.0, 8.0, 10.0))
+    assert chk_box["ok"], chk_box["errors"]
+    assert not [w for w in chk_box["warnings"] if w.get("code") == "text_over_ink"], chk_box["warnings"]
+    root_box = _root(rep_box)
+    lines = [a for a in root_box.iter("arrow") if a.get("ArrowheadHead") == "None"]
+    assert len(lines) >= 10, f"Expected 5 box lines per band (10 total), got {len(lines)}"
+
+    brief_pill = {
+        "kind": "scope",
+        "title": "",
+        "band_style": "pill",
+        "band_divider": "dashed",
+        "band_subtitles": {"Acidic": "+ HBF4·Et2O (1–2 equiv.)"},
+        "species": [
+            {"id": "6", "smiles": "c1ccccc1", "label": "6", "group": "Acidic", "values": {"yield": "85%"}},
+            {"id": "18", "smiles": "Cc1ccccc1", "label": "18", "group": "Neutral", "values": {"yield": "95%"}},
+        ],
+    }
+    rep_pill = draw_figure(brief_pill, output_path=str(tmp_path / "pill_div"))
+    assert rep_pill["ok"] is True, rep_pill.get("errors")
+    assert rep_pill["checks_passed"] is True, rep_pill
+    chk_pill = check_cdxml(rep_pill["pages"][0]["path"], palette=None, allow_sizes=(6.0, 7.0, 8.0, 10.0))
+    assert not [w for w in chk_pill["warnings"] if w.get("code") == "text_over_ink"], chk_pill["warnings"]
+    root_pill = _root(rep_pill)
+    assert any("+ HBF4" in t for t in _texts(root_pill))
+    assert any(a.get("LineType") == "Dashed" for a in root_pill.iter("arrow"))
+
+
+def test_family_layout_beside_places_r_table_right_of_structure(tmp_path):
+    from cdxml_toolkit.cdxml_check import check_cdxml
+
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "family_layout": "beside",
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccc(NC(=O)c2ccccc2)cc1", "label": "3a",
+             "definition": "R = Me", "values": {"yield": "93%"}},
+            {"id": "3b", "smiles": "COc1ccc(NC(=O)c2ccccc2)cc1", "label": "3b",
+             "definition": "R = OMe", "drawn_with": "3a", "values": {"yield": "93%"}},
+            {"id": "3c", "smiles": "Clc1ccc(NC(=O)c2ccccc2)cc1", "label": "3c",
+             "definition": "R = Cl", "drawn_with": "3a", "values": {"yield": "86%"}},
+            {"id": "3e", "smiles": "Fc1ccc(NC(=O)c2ccccc2)cc1", "label": "3e", "values": {"yield": "92%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "beside"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = _root(rep)
+    chk = check_cdxml(rep["pages"][0]["path"], palette=None, allow_sizes=(6.0, 7.0, 8.0, 10.0))
+    assert not [w for w in chk["warnings"] if w.get("code") == "text_over_ink"], chk["warnings"]
+    # Find 3a fragment max x and check 3a/3b/3c definition text sits to its right
+    grp_3a = next(g for g in root.iter("group") if any("3a" in "".join(t.itertext()) for t in g.findall("t")))
+    frag_xs = [float(n.get("p").split()[0]) for n in grp_3a.find("fragment").findall("n") if n.get("p")]
+    max_mol_x = max(frag_xs)
+    fam_ts = [t for g in root.iter("group") for t in g.findall("t")
+              if any(tok in "".join(t.itertext()) for tok in ("R = Me", "R = OMe", "R = Cl"))]
+    assert len(fam_ts) == 3
+    for t in fam_ts:
+        tx = float(t.get("p").split()[0])
+        assert tx > max_mol_x - 2.0, f"Expected R-table beside structure (mol max_x={max_mol_x}, tx={tx})"
+
+
+def test_sidebar_group_layout_with_dashed_vertical_divider(tmp_path):
+    from cdxml_toolkit.cdxml_check import check_cdxml
+
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "sidebar_group": "With TBA+ Nu-",
+        "columns": 2,
+        "species": [
+            {"id": "2'", "smiles": "ICC12CC(I)(C1)C2", "label": "2'", "group": "With TBA+ Nu-", "values": {"yield": "95%"}},
+            {"id": "8", "smiles": "N#CCC12CC(I)(C1)C2", "label": "8", "group": "With TBA+ Nu-", "values": {"yield": "81%"}},
+            {"id": "12", "smiles": "IC12CC(C1)(C2)Cc1ccccc1", "label": "12", "group": "Organic", "values": {"yield": "91%"}},
+            {"id": "15", "smiles": "O=S(=O)(CC12CC(I)(C1)C2)c1ccccc1", "label": "15", "group": "Organic", "values": {"yield": "67%"}},
+            {"id": "7", "smiles": "c1ccccc1", "label": "7", "group": "Organic", "values": {"yield": "92%"}},
+            {"id": "19", "smiles": "c1ccc2ncccc2c1", "label": "19", "group": "Organic", "values": {"yield": "90%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "sidebar"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    chk = check_cdxml(rep["pages"][0]["path"], palette=None, allow_sizes=(6.0, 7.0, 8.0, 10.0))
+    assert not [w for w in chk["warnings"] if w.get("code") == "text_over_ink"], chk["warnings"]
+    root = _root(rep)
+    vert_dashed = [
+        a for a in root.iter("arrow")
+        if a.get("ArrowheadHead") == "None" and a.get("LineType") == "Dashed"
+        and abs(float(a.get("Head3D").split()[0]) - float(a.get("Tail3D").split()[0])) < 1.0
+        and abs(float(a.get("Head3D").split()[1]) - float(a.get("Tail3D").split()[1])) > 40.0
+    ]
+    assert len(vert_dashed) == 1, "Expected one vertical dashed separator"
+    sep_x = float(vert_dashed[0].get("Head3D").split()[0])
+    # Sidebar compound 2' sits left of sep_x; main compound 12 sits right of sep_x
+    for lbl, expect_left in (("2'", True), ("12", False)):
+        grp = next(g for g in root.iter("group") if any("".join(t.itertext()) == lbl for t in g.findall("t")))
+        xs = [float(n.get("p").split()[0]) for n in grp.find("fragment").findall("n") if n.get("p")]
+        if expect_left:
+            assert max(xs) < sep_x, f"Sidebar {lbl} should sit left of divider {sep_x}"
+        else:
+            assert min(xs) > sep_x, f"Main {lbl} should sit right of divider {sep_x}"
+
+
+def test_definition_group_and_abbreviate_do_not_corrupt_ring_atoms(tmp_path):
+    """Pre-contracted NodeType='Fragment' groups (such as definition='Alk = C7H15')
+    must map their nested atoms back to the fragment node in _atom_nodes and must not
+    be re-contracted into Me/Et/OMe by apply_species_styling."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "depiction_rotation": 180,
+        "abbreviate": ["Me", "OMe", "CF3", "NO2", "Ph"],
+        "species": [
+            {
+                "id": "3p",
+                "smiles": "CCCCCCCNC(=O)c1nc2ccccc2s1",
+                "label": "3p",
+                "definition": "Alk = C7H15",
+                "values": {"yield": "63%"},
+            },
+            {
+                "id": "3p_ome",
+                "smiles": "CCCCCCCNC(=O)c1nc2cc(OC)ccc2s1",
+                "label": "3p'",
+                "definition": "Alk = C7H15",
+                "values": {"yield": "61%"},
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "alk_abbr"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = _root(rep)
+    frag_labels = [
+        "".join(t.itertext())
+        for n in root.iter("n")
+        if n.get("NodeType") == "Fragment"
+        for t in n.findall("t")
+    ]
+    assert frag_labels.count("Alk") == 2, frag_labels
+    assert "Me" not in frag_labels, frag_labels
+    assert any(lbl in frag_labels for lbl in ("OMe", "MeO")), frag_labels
+
+
+def test_header_numbered_r_marks_disable_formula_face_for_native_chemdraw(tmp_path):
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "header": {
+            "substrates": [{"smiles": "ClCC(=O)N[*:2]", "label": "2"}],
+            "products": [{"smiles": "O=C(N[*:2])c1ccccc1", "label": "3"}],
+            "above": ["Cu(OAc)2"],
+        },
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccc(NC(=O)c2ccccc2)cc1", "label": "3a", "values": {"yield": "64%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "header_r2"))
+    assert rep["ok"] is True, rep.get("errors")
+    root = _root(rep)
+    r2_nodes = [n for n in root.iter("n") if n.get("NodeType") == "GenericNickname" and n.get("GenericNickname") == "R2"]
+    assert len(r2_nodes) == 2
+    for n in r2_nodes:
+        t = n.find("t")
+        assert t is not None
+        assert t.get("InterpretChemically") == "no"
+        assert all(s.get("face") not in ("96", "97") for s in t.findall("s"))
+
+
+def test_label_group_handles_group_shorthands_and_sibling_disambiguation(tmp_path):
+    from cdxml_toolkit.publication.layout import parse_definition
+
+    assert parse_definition("Ar = C6H4OMe") is None
+
+    # 1. Single-substituent shorthand definition R = COMe (overrides Ac abbreviation)
+    b1 = {
+        "kind": "scope",
+        "title": "",
+        "family_layout": "beside",
+        "abbreviate": ["Ac", "OtBu"],
+        "species": [
+            {
+                "id": "5",
+                "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(C(C)=O)cc1",
+                "label": "5",
+                "definition": "R = COMe",
+                "values": {"yield": "70%"},
+            },
+            {
+                "id": "6",
+                "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(C(=O)OC)cc1",
+                "label": "6",
+                "definition": "R = CO2Me",
+                "drawn_with": "5",
+                "values": {"yield": "72%"},
+            },
+        ],
+    }
+    rep1 = draw_figure(b1, output_path=str(tmp_path / "s03_r_come"))
+    assert rep1["ok"] is True, rep1.get("errors")
+    assert rep1["checks_passed"] is True, rep1
+    assert rep1["readback"]["status"] == "matched", rep1["readback"]
+    labels1 = ["".join(t.itertext()) for n in _root(rep1).iter("n") if n.get("NodeType") == "Fragment" for t in n.findall("t")]
+    assert "R" in labels1, labels1
+
+    # 2. Ambiguous formula R = Me resolved via drawn_with siblings (SO2-Ar-Me vs Ar-OMe)
+    b2 = {
+        "kind": "scope",
+        "title": "",
+        "family_layout": "beside",
+        "abbreviate": ["OMe", "NHTs", "Me"],
+        "species": [
+            {
+                "id": "3a",
+                "smiles": "COc1ccc(NS(=O)(=O)c2ccc(C)cc2)c(-c2c(O)ccc3ccccc23)c1",
+                "label": "3a",
+                "definition": "R = Me",
+                "abbreviate": ["OMe", "Me"],
+                "values": {"yield": "93%"},
+            },
+            {
+                "id": "3b",
+                "smiles": "COc1ccc(NS(=O)(=O)c2ccc(OC)cc2)c(-c2c(O)ccc3ccccc23)c1",
+                "label": "3b",
+                "definition": "R = OMe",
+                "drawn_with": "3a",
+                "values": {"yield": "93%"},
+            },
+        ],
+    }
+    rep2 = draw_figure(b2, output_path=str(tmp_path / "s04_r_me_sib"))
+    assert rep2["ok"] is True, rep2.get("errors")
+    assert rep2["checks_passed"] is True, rep2
+    assert rep2["readback"]["status"] == "matched", rep2["readback"]
+    labels2 = ["".join(t.itertext()) for n in _root(rep2).iter("n") if n.get("NodeType") == "Fragment" for t in n.findall("t")]
+    assert "R" in labels2, labels2
+    assert any(l in labels2 for l in ("OMe", "MeO")), labels2
+
+
+def test_caption_runs_renders_ion_charge_superscripts_upright():
+    from cdxml_toolkit.publication.layout import caption_runs
+
+    plain, runs = caption_runs("With TBA^+ Nu^-")
+    assert plain == "With TBA+ Nu\u2212"
+    assert runs is not None
+    sup = [r for r in runs if r.get("superscript")]
+    assert sup == [
+        {"text": "+", "superscript": True},
+        {"text": "\u2212", "superscript": True},
+    ]
+
+
+def test_scope_header_scales_to_width_and_sets_width_pages(tmp_path):
+    import json
+    from pathlib import Path
+
+    brief_path = Path(__file__).resolve().parents[3] / "assets" / "scope-benchmark" / "briefs" / "bjoc-articles-22-127-scheme2.json"
+    brief = json.loads(brief_path.read_text(encoding="utf-8"))
+    rep = draw_figure(brief, output_path=str(tmp_path / "s01_fit"))
+    assert rep["ok"] is True, rep.get("errors")
+    root = _root(rep)
+    header_xs = [
+        float(n.get("p").split()[0])
+        for f in root.find("page").findall("fragment")
+        for n in f.findall("n")
+        if n.get("p")
+    ]
+    assert header_xs and max(header_xs) <= 520.0, f"Header overflowed right edge: max_x={max(header_xs)}"
+
+    wide = {
+        "kind": "scope",
+        "title": "",
+        "width_mm": 220,
+        "columns": 4,
+        "species": [
+            {"id": f"c{i}", "smiles": "Cc1ccc(NC(=O)c2ccccc2)cc1", "label": str(i), "values": {"yield": "90%"}}
+            for i in range(1, 5)
+        ],
+    }
+    rep_wide = draw_figure(wide, output_path=str(tmp_path / "wide_pages"))
+    assert rep_wide["ok"] is True, rep_wide.get("errors")
+    wide_page = _root(rep_wide).find("page")
+    assert int(wide_page.get("WidthPages")) >= 2, wide_page.attrib

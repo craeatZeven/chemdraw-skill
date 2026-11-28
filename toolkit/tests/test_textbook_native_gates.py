@@ -304,3 +304,12 @@ def test_markush_arc_emits_curvetype_0(tmp_path):
     chk = cdxml_check.check_cdxml(str(cdxml_path), palette=None, ignore=("bond_length", "setting"))
     assert chk["ok"], chk["errors"]
     assert not [e for e in chk["errors"] if e.get("code") == "curve_type_missing"], chk["errors"]
+
+
+def test_optimization_table_preview_asset_header_clear_of_rule(tmp_path):
+    spec_path = Path(__file__).resolve().parents[2] / "skill" / "chemdraw" / "assets" / "preview" / "optimization-table.json"
+    out_path = acs_builder.build_from_spec(spec_path, tmp_path / "optimization_table.cdxml")
+    chk = cdxml_check.check_cdxml(str(out_path), palette=None)
+    assert chk["ok"], chk["errors"]
+    overlaps = [w for w in chk["warnings"] if w.get("code") == "text_over_ink"]
+    assert not overlaps, overlaps

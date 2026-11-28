@@ -193,11 +193,16 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "nBu": ("[CH2][CH2][CH2][CH3]", "CCCC", "nBu", "nBu"),
     "iPr": ("[CH1]([CH3])[CH3]", "C(C)C", "iPr", "iPr"),
     "NMe2": ("[NX3;H0;!$(N[CX3]=[OX1])]([CH3])[CH3]", "N(C)C", "NMe2", "Me2N"),
+    "OEt": ("[OX2;!$([OX2][CX3]=[OX1])][CH2][CH3]", "OCC", "OEt", "EtO"),
+    "OtBu": ("[OX2][CX4]([CH3])([CH3])[CH3]", "OC(C)(C)C", "OtBu", "tBuO"),
+    "NHAc": ("[NX3;H1][CX3](=[OX1])[CH3]", "NC(C)=O", "NHAc", "AcHN"),
+    "NHTs": ("[NX3;H1][SX4](=[OX1])(=[OX1])c1[cH][cH]c([CH3])[cH][cH]1", "NS(=O)(=O)c1ccc(C)cc1", "NHTs", "TsHN"),
+    "SMe": ("[SX2][CH3]", "SC", "SMe", "MeS"),
 }
 
 # Other spellings accepted in cards.
 GROUP_ALIASES: Mapping[str, str] = {"t-Bu": "tBu", "NPhth": "PhthN", "CO2tBu": "Boc", "n-Bu": "nBu",
-                                     "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin", "OSiMe3": "OTMS"}
+                                     "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin", "OSiMe3": "OTMS", "SO2Me": "Ms"}
 
 
 def group_name(name: str) -> str:

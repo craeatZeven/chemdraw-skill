@@ -562,6 +562,8 @@ def check_cdxml(source, *, profile: str = 'acs1996', palette: Iterable[str] | No
     _check_curves(root, errors, warnings, bond_length=rules['settings']['BondLength'])
     _check_native_graphics_and_marks(root, errors, warnings)
     for arrow in root.iter('arrow'):
+        if arrow.get('ArrowheadHead') == 'None' and arrow.get('ArrowheadTail') in (None, 'None'):
+            continue
         try:
             head = float(arrow.get('HeadSize', '1000'))
             centre = float(arrow.get('ArrowheadCenterSize', head * 0.875))

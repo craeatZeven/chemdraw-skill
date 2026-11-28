@@ -180,8 +180,20 @@ def _species_fragments(root: ET.Element, cdxml: str, grounded: list[dict]):
 
 def _atom_nodes(frag_el: ET.Element, frag_mol: Any, src_mol: Any) -> list[ET.Element] | None:
     """The drawn <n> of every atom of the species SMILES (by substructure match and position)."""
-    nodes = [n for n in frag_el.findall("n") if n.get("NodeType") != "ExternalConnectionPoint"]
-    if not nodes or frag_mol is None or src_mol is None or not frag_mol.GetNumConformers():
+    top_nodes = [n for n in frag_el.findall("n") if n.get("NodeType") != "ExternalConnectionPoint"]
+    if not top_nodes or frag_mol is None or src_mol is None or not frag_mol.GetNumConformers():
+        return None
+    targets: list[tuple[tuple[float, float], ET.Element]] = []
+    for n in top_nodes:
+        if n.get("p"):
+            targets.append((_point(n), n))
+        # Readback expands nested <fragment> inside NodeType="Fragment"; map inner atoms back
+        # to their enclosing top-level fragment node instead of stealing a distant ring atom.
+        if n.get("NodeType") == "Fragment":
+            for inner in n.iter("n"):
+                if inner is not n and inner.get("NodeType") != "ExternalConnectionPoint" and inner.get("p"):
+                    targets.append((_point(inner), n))
+    if not targets:
         return None
     match = frag_mol.GetSubstructMatch(src_mol)
     if len(match) != src_mol.GetNumAtoms():
@@ -191,7 +203,7 @@ def _atom_nodes(frag_el: ET.Element, frag_mol: Any, src_mol: Any) -> list[ET.Ele
     for idx in match:
         pos = conf.GetAtomPosition(idx)
         x, y = pos.x / 65536.0, -pos.y / 65536.0
-        out.append(min(nodes, key=lambda n: (_point(n)[0] - x) ** 2 + (_point(n)[1] - y) ** 2))
+        out.append(min(targets, key=lambda item: (item[0][0] - x) ** 2 + (item[0][1] - y) ** 2)[1])
     return out
 
 
@@ -1604,7 +1616,7 @@ def _abbreviate(
         smarts, expansion, left_label, right_label = ABBREVIATIONS[name]
         for match in src.GetSubstructMatches(Chem.MolFromSmarts(smarts)):
             group = set(match)
-            if group & used:
+            if group & used or any(nodes[i].get("NodeType") == "Fragment" for i in match):
                 continue
             external = [(a, nb.GetIdx()) for a in match for nb in src.GetAtomWithIdx(a).GetNeighbors()
                         if nb.GetIdx() not in group]
