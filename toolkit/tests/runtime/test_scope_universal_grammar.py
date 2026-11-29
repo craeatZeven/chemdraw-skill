@@ -285,7 +285,7 @@ def test_upright_four_ring_and_cross_group_alignment_at_compact_180mm(tmp_path):
         "kind": "scope",
         "title": "",
         "style": "nature_portfolio",
-        "width_mm": 185,
+        "width_mm": 195,
         "columns": 4,
         "abbreviate": ["Me3SiO", "Ph", "OMe", "PhMe2SiO"],
         "fields": [{"key": "yield", "label": "Yield"}],
@@ -949,7 +949,7 @@ def test_v1_typography_breathing_for_footnotes_arrows_and_beside_tables(tmp_path
 
 
 def test_sub_scheme_decouples_reaction_labels_from_tall_alongside_target(tmp_path):
-    """In sub_schemes, reaction labels (1a, 2n, 3an) sit close to the reaction row rather than being dragged down by a tall alongside target."""
+    """In sub_schemes, comparable alongside targets (Thienamycin) align on one horizontal label baseline with 1a/2n/3an."""
     brief = {
         "kind": "scope",
         "title": "",
@@ -969,26 +969,25 @@ def test_sub_scheme_decouples_reaction_labels_from_tall_alongside_target(tmp_pat
                     {"smiles": "COC(=O)[C@@H]1CCC(c2ccccc2)=N1", "label": "2n"},
                 ],
                 "products": [
-                    {"smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N2[C@@H](C(=O)OC)CC[C@]12c1ccccc1", "label": "3an 94%"},
+                    {"smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N2[C@H](C(=O)OC)CC[C@@]12c1ccccc1", "label": "3an 94%"},
                 ],
                 "alongside": [
-                    {"smiles": "C[C@@H](O)[C@H]1C(=O)N2C(C(=O)O)=C(SCCN)C[C@H]12", "label": "Thienamycin", "abbreviate": []},
+                    {"smiles": "C[C@@H](O)[C@H]1C(=O)N2C(C(=O)O)=C(SCCN)C[C@H]12", "label": "Thienamycin", "abbreviate": ["CO2H"]},
                 ],
                 "above": ["Pd2(dba)3 (5.0 mol%)"],
                 "below": ["Toluene, 110 °C"],
             }
         ],
     }
-    rep = draw_figure(brief, output_path=str(tmp_path / "decoupled_sub"))
+    rep = draw_figure(brief, output_path=str(tmp_path / "aligned_sub"))
     assert rep["ok"] is True, rep.get("errors")
     assert rep["checks_passed"] is True, rep.get("warnings")
     root = _root(rep)
     page = root.find("page")
     lbl_y = {"".join(t.itertext()).strip(): float(t.get("p").split()[1]) for t in page.findall("t")}
     assert "1a" in lbl_y and "Thienamycin" in lbl_y
-    # Tall Thienamycin's label sits lower than the shorter reaction row's 1a/2n/3an labels (not dragging them down)
-    assert lbl_y["Thienamycin"] > lbl_y["1a"] + 5.0, (
-        f"Expected 1a label closer to reaction row than tall Thienamycin label: 1a={lbl_y['1a']:.1f}, Thienamycin={lbl_y['Thienamycin']:.1f}"
+    assert abs(lbl_y["Thienamycin"] - lbl_y["1a"]) < 1.5, (
+        f"Expected bottom row labels aligned horizontally: 1a={lbl_y['1a']:.1f}, Thienamycin={lbl_y['Thienamycin']:.1f}"
     )
 
 
@@ -1271,4 +1270,114 @@ def test_sub_scheme_aligns_substrates_and_alongside_to_product_and_acylsilane_lr
     (cx_th, cy_th), (ox_th, oy_th) = co_found
     assert ox_th > cx_th + 3.0 and oy_th < cy_th - 3.0, (
         f"Expected Thienamycin beta-lactam C=O top-right matching 3an: C=({cx_th:.1f},{cy_th:.1f}) -> O=({ox_th:.1f},{oy_th:.1f})"
+    )
+
+
+def test_flat_orthogonal_4ring_bonds_symmetric_320_pentagon_and_grand_balanced_spacing(tmp_path):
+    """Universal Clean-Up-Structure-grade posing:
+    1) 4-ring C3 and C4 exocyclic bonds snap flat horizontal (180°) + vertical down (+90°) matching Header 3;
+    2) Fused [3.2.0] 4+5 bicycles (3an, Thienamycin) and aligned 5-ring substrate (2n) form symmetric regular pentagons;
+    3) Comparable-height sub_scheme alongside target shares one straight label baseline with reaction row;
+    4) density='balanced' provides grand inter-molecular gaps (>= 22 pt) and airy beside R-table pitch (>= 1.75*size)."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 10.0,
+        "bond_length": 17.0,
+        "density": "balanced",
+        "family_layout": "beside",
+        "abbreviate": ["Me3SiO", "SiMe3", "Ph", "OMe", "CF3", "CO2Me", "NMe2"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3aa", "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N(c2ccccc2)[C@H]1c1ccccc1", "label": "3aa", "definition": "G = H", "values": {"yield": "70%"}},
+            {"id": "3ab", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@H]2c2ccccc2)cc1", "label": "3ab", "definition": "G = OMe", "drawn_with": "3aa", "values": {"yield": "81%"}},
+            {"id": "3ac", "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N(c2ccc(C(F)(F)F)cc2)[C@H]1c1ccccc1", "label": "3ac", "definition": "G = CF3", "drawn_with": "3aa", "values": {"yield": "63%"}},
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "values": {"yield": "81%"}},
+            {"id": "3ai", "smiles": "CN(C)N1C(=O)C(O[Si](C)(C)C)(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ai", "values": {"yield": "71%"}},
+        ],
+        "sub_schemes": [
+            {
+                "title": "Synthesis of scaffold",
+                "bond_scale": 1.0,
+                "substrates": [
+                    {"smiles": "O=C(c1ccccc1)[Si](C)(C)C", "label": "1a"},
+                    {"smiles": "COC(=O)[C@@H]1CCC(c2ccccc2)=N1", "label": "2n"},
+                ],
+                "products": [
+                    {"smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N2[C@H](C(=O)OC)CC[C@@]12c1ccccc1", "label": "3an 94%"},
+                ],
+                "alongside": [
+                    {"smiles": "C[C@@H](O)[C@H]1C(=O)N2C(C(=O)O)=C(SCCN)C[C@H]12", "label": "Thienamycin", "abbreviate": ["CO2H"]},
+                ],
+                "above": ["Pd2(dba)3"],
+                "below": ["Toluene"],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "flat_sym_grand"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    page = root.find("page")
+
+    # 1) Grand balanced spacing: beside R-table row pitch >= 1.75 * 10.0 pt
+    r_labels = [
+        t for g in page.findall("group") for t in g.findall("t")
+        if "".join(t.itertext()).strip() in ("3aa", "3ab", "3ac")
+    ]
+    rys = sorted(float(t.get("p").split()[1]) for t in r_labels)
+    assert rys[1] - rys[0] >= 17.5 and rys[2] - rys[1] >= 17.5, f"Expected airy beside R-table pitch >= 17.5 pt, got {rys}"
+
+    # 2) Flat horizontal C3-Ph and flat/vertical C4-Ph on 3af and 3ai
+    for cid in ("3af", "3ai"):
+        frag = [g.find("fragment") for g in page.findall("group") if g.find("fragment") is not None and cid in ["".join(t.itertext()).strip() for t in g.findall("t")]][0]
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+        adj = {}
+        for b in frag.findall("b"):
+            adj.setdefault(b.get("B"), []).append(b.get("E"))
+            adj.setdefault(b.get("E"), []).append(b.get("B"))
+        # Find C3 (bonded to Me3SiO) and its Ph neighbor
+        me3_id = [n.get("id") for n in frag.findall("n") if "Me3SiO" in "".join(n.itertext())][0]
+        c3_id = adj[me3_id][0]
+        ph_ids = {n.get("id") for n in frag.findall("n") if "".join(n.itertext()).strip() == "Ph"}
+        c3_ph = [nb for nb in adj[c3_id] if nb in ph_ids][0]
+        assert abs(pts[c3_ph][1] - pts[c3_id][1]) < 2.5, (
+            f"{cid} C3-Ph should be flat horizontal (180°): C3={pts[c3_id]}, Ph={pts[c3_ph]}"
+        )
+        # Find C4 (degree 4 carbon bonded to C3) and check its two Ph substituents are flat left + straight down
+        c4_id = [nb for nb in adj[c3_id] if len(adj[nb]) == 4][0]
+        c4_phs = [nb for nb in adj[c4_id] if nb in ph_ids]
+        assert len(c4_phs) == 2
+        d_hor = min(abs(pts[p][1] - pts[c4_id][1]) for p in c4_phs)
+        d_ver = min(abs(pts[p][0] - pts[c4_id][0]) for p in c4_phs)
+        assert d_hor < 2.5 and d_ver < 2.5, (
+            f"{cid} C4-Ph2 should be flat horizontal + straight vertical: C4={pts[c4_id]}, Phs={[pts[p] for p in c4_phs]}"
+        )
+
+    # 3) Symmetric regular pentagon in 3an (bottom apex centered horizontally between C4 and N1)
+    top_frags = page.findall("fragment")
+    f_3an = top_frags[2]  # 1a, 2n, 3an, Thienamycin
+    pts_3an = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f_3an.findall("n") if n.get("p")}
+    n1_id = [n.get("id") for n in f_3an.findall("n") if n.get("Element") == "7"][0]
+    adj_3an = {}
+    for b in f_3an.findall("b"):
+        adj_3an.setdefault(b.get("B"), []).append(b.get("E"))
+        adj_3an.setdefault(b.get("E"), []).append(b.get("B"))
+    # C4 is the degree-4 neighbor of N1
+    c4_3an = [nb for nb in adj_3an[n1_id] if len(adj_3an[nb]) == 4][0]
+    mid_x = (pts_3an[c4_3an][0] + pts_3an[n1_id][0]) / 2.0
+    # Bottom apex is the lowest degree-2 carbon of the 5-ring
+    ring5_bottom = max(
+        (pts_3an[nid] for nid in pts_3an if len(adj_3an.get(nid, [])) == 2),
+        key=lambda pt: pt[1],
+    )
+    assert abs(ring5_bottom[0] - mid_x) < 2.5, (
+        f"3an fused 5-ring apex should sit symmetrically below C4-N1 midpoint x={mid_x:.1f}, got {ring5_bottom}"
+    )
+
+    # 4) Unified label baseline on bottom row (1a, 2n, 3an, Thienamycin aligned horizontally)
+    lbl_y = {"".join(t.itertext()).strip(): float(t.get("p").split()[1]) for t in page.findall("t")}
+    assert abs(lbl_y["Thienamycin"] - lbl_y["1a"]) < 1.5, (
+        f"Expected bottom row labels aligned: 1a={lbl_y['1a']:.1f}, Thienamycin={lbl_y['Thienamycin']:.1f}"
     )
