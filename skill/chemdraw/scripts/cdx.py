@@ -677,6 +677,7 @@ _DRAW_SCHEMAS = {
                 'font_size': {'type': 'number', 'minimum': 6, 'maximum': 18, 'description': 'Override preset text size in points'},
                 'core_template': {'type': 'object', 'properties': {'smiles': {'type': 'string'}, 'coords': {'type': 'array'}},
                                   'description': 'Explicit 2D unit-bond y-down scaffold template locking orientation and exit vectors'},
+                'core_mirror': {'type': 'boolean', 'description': 'Horizontally mirror the core scaffold orientation across the table while preserving chirality'},
                 'conditions': {'type': 'string'},
                 'footnotes': {'type': 'array', 'items': {'type': 'string'}},
                 'header': {'type': 'object', 'properties': {

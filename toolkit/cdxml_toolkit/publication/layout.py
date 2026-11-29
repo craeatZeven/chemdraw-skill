@@ -252,7 +252,7 @@ def molecule_coordinates(mol, bond_length, reference=None):
             folded = 1
             # Independent depiction, then exact 2D Kabsch alignment (allowing reflection) onto the
             # reference's matched core atoms so orientation stays locked without folding atoms.
-            rdDepictor.Compute2DCoords(cand_mol)
+            _depict_2d_best(cand_mol)
             xy = _to_points(cand_mol)
             here, there = list(mm), list(rmatch)
             if len(here) >= 2 and len(here) == len(there):
@@ -273,6 +273,7 @@ def molecule_coordinates(mol, bond_length, reference=None):
                     Chem.WedgeMolBonds(cand_mol, conf)
             warning = f'Alignment folded two atoms {closest:.1f} pt apart; depicted independently and turned onto the core'
         xy = _resolve_2d_rotatable_clashes(cand_mol, xy, float(bond_length))
+        xy = _resolve_2d_geminal_and_pendant_clashes(cand_mol, xy, float(bond_length))
         xy = _resolve_2d_crowded_terminal_leaves(cand_mol, xy, float(bond_length))
         conf = cand_mol.GetConformer()
         for idx, (px, py) in enumerate(xy):
@@ -287,9 +288,11 @@ def molecule_coordinates(mol, bond_length, reference=None):
     if reference is not None:
         mcs = rdFMCS.FindMCS([reference, base_mol], timeout=3, ringMatchesRingOnly=True, completeRingsOnly=True)
         if mcs.canceled or mcs.numAtoms < 3:
-            rdDepictor.Compute2DCoords(base_mol)
+            _depict_2d_best(base_mol)
             xy = _resolve_2d_rotatable_clashes(base_mol, _to_points(base_mol), float(bond_length))
             xy = _resolve_2d_crowded_terminal_leaves(base_mol, xy, float(bond_length))
+            xy = _resolve_2d_geminal_and_pendant_clashes(base_mol, xy, float(bond_length))
+            xy = _orient_canonical_pose(base_mol, xy, scale)
             conf = base_mol.GetConformer()
             for idx, (px, py) in enumerate(xy):
                 conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
@@ -305,52 +308,78 @@ def molecule_coordinates(mol, bond_length, reference=None):
         _, mol, xy, warning = best
         return mol, xy, warning
 
-    rdDepictor.Compute2DCoords(base_mol)
+    _depict_2d_best(base_mol)
     xy = _resolve_2d_rotatable_clashes(base_mol, _to_points(base_mol), float(bond_length))
     xy = _resolve_2d_crowded_terminal_leaves(base_mol, xy, float(bond_length))
-    xy = _orient_upright_four_ring(base_mol, xy)
+    xy = _resolve_2d_geminal_and_pendant_clashes(base_mol, xy, float(bond_length))
+    xy = _orient_canonical_pose(base_mol, xy, scale)
     conf = base_mol.GetConformer()
     for idx, (px, py) in enumerate(xy):
         conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
     return base_mol, xy, None
 
 
-def _orient_upright_four_ring(mol, xy):
-    """Snap molecules whose core contains a 4-membered ring (e.g. beta-lactam, cyclobutane)
-    so the 4-ring edges sit horizontally/vertically, with any ring C=O pointing upper-right.
+def _depict_2d_best(mol):
+    """Run RDKit Compute2DCoords; if atoms crowd (< 0.90 bond lengths), also test Schrödinger CoordGen
+    and keep whichever gives wider minimum non-bonded clearance."""
+    def _clearance(m):
+        if not m.GetNumConformers():
+            return 0.0
+        conf = m.GetConformer()
+        n = m.GetNumAtoms()
+        if n < 3:
+            return 2.0
+        bonded = {(min(b.GetBeginAtomIdx(), b.GetEndAtomIdx()), max(b.GetBeginAtomIdx(), b.GetEndAtomIdx()))
+                  for b in m.GetBonds()}
+        pts = [(conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y) for i in range(n)]
+        blens = [math.hypot(pts[u][0] - pts[v][0], pts[u][1] - pts[v][1]) for u, v in bonded]
+        avg = (sum(blens) / len(blens)) if blens else 1.5
+        if avg < 1e-6:
+            return 0.0
+        return min(
+            (math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) / avg
+             for i in range(n) for j in range(i + 1, n) if (i, j) not in bonded),
+            default=2.0,
+        )
 
-    Uses pure 2D rotations only so 2D wedge/dash stereochemistry is 100% preserved.
+    rdDepictor.Compute2DCoords(mol)
+    c1 = _clearance(mol)
+    if c1 >= 0.90:
+        return
+    try:
+        from rdkit.Chem import rdCoordGen
+    except Exception:
+        return
+    alt = Chem.Mol(mol)
+    try:
+        rdCoordGen.AddCoords(alt)
+    except Exception:
+        return
+    c2 = _clearance(alt)
+    if c2 > c1 + 0.04:
+        conf_alt = alt.GetConformer()
+        # Normalize CoordGen bond length to ~1.5 (RDKit standard) so downstream scale matches.
+        n = alt.GetNumAtoms()
+        pts = [(conf_alt.GetAtomPosition(i).x, conf_alt.GetAtomPosition(i).y) for i in range(n)]
+        blens = [math.hypot(pts[b.GetBeginAtomIdx()][0] - pts[b.GetEndAtomIdx()][0],
+                            pts[b.GetBeginAtomIdx()][1] - pts[b.GetEndAtomIdx()][1]) for b in alt.GetBonds()]
+        avg = (sum(blens) / len(blens)) if blens else 1.5
+        ratio = 1.5 / avg if avg > 1e-6 else 1.0
+        conf = mol.GetConformer()
+        for i, (px, py) in enumerate(pts):
+            conf.SetAtomPosition(i, (px * ratio, py * ratio, 0.0))
+        Chem.WedgeMolBonds(mol, conf)
+
+
+def _orient_canonical_pose(mol, xy, scale):
+    """Apply canonical organic-chemistry 2D posing on independent depictions:
+    - 4-membered rings (beta-lactams, lactones, cyclobutanes): snap edges horizontal/vertical;
+      for lactams/lactones C2(=O)-N1/O1, place C2=O top-right and N1/O1 bottom-right (chirality-preserving).
+    - Simple acyclic carbonyls (0 rings, single C=O ketone/aldehyde/acylsilane): point C=O straight up (V-shape).
     """
-    ring_info = mol.GetRingInfo()
-    four_rings = [r for r in ring_info.AtomRings() if len(r) == 4]
-    if not four_rings:
-        return xy
-    # Prefer a 4-ring carrying an exocyclic C=O (beta-lactam / cyclobutanone)
-    chosen = four_rings[0]
-    chosen_co = None
-    for ring in four_rings:
-        rset = set(ring)
-        for idx in ring:
-            a = mol.GetAtomWithIdx(idx)
-            if a.GetAtomicNum() != 6:
-                continue
-            for b in a.GetBonds():
-                if b.GetBondType() == Chem.BondType.DOUBLE:
-                    nb = b.GetOtherAtom(a)
-                    if nb.GetAtomicNum() == 8 and nb.GetIdx() not in rset:
-                        chosen = ring
-                        chosen_co = (idx, nb.GetIdx())
-                        break
-            if chosen_co is not None:
-                break
-        if chosen_co is not None:
-            break
-    u, v = chosen[0], chosen[1]
-    ang = math.degrees(math.atan2(xy[v][1] - xy[u][1], xy[v][0] - xy[u][0]))
-    snap = (-ang) % 90.0
-    if snap > 45.0:
-        snap -= 90.0
     pts = list(xy)
+    if len(pts) < 3:
+        return pts
     cx = sum(p[0] for p in pts) / len(pts)
     cy = sum(p[1] for p in pts) / len(pts)
 
@@ -361,24 +390,271 @@ def _orient_upright_four_ring(mol, xy):
         c, s = math.cos(rad), math.sin(rad)
         return [((x - cx) * c - (y - cy) * s + cx, (x - cx) * s + (y - cy) * c + cy) for x, y in points]
 
-    pts = _rot(pts, snap)
-    if chosen_co is not None:
-        c_idx, o_idx = chosen_co
-        best_pts = pts
-        best_score = -1e18
-        for k in (0.0, 90.0, 180.0, 270.0):
-            cand = _rot(pts, k)
-            rcx = sum(cand[i][0] for i in chosen) / 4.0
-            rcy = sum(cand[i][1] for i in chosen) / 4.0
-            ox, oy = cand[o_idx]
-            ccx, ccy = cand[c_idx]
-            # Screen coords (y down): upper-right maximizes (x - rcx) and -(y - rcy)
-            score = (ox - rcx) - 1.5 * (oy - rcy) + 0.5 * ((ccx - rcx) - (ccy - rcy))
-            if score > best_score:
-                best_score = score
-                best_pts = cand
-        pts = best_pts
+    ring_info = mol.GetRingInfo()
+    four_rings = [r for r in ring_info.AtomRings() if len(r) == 4]
+    if four_rings:
+        chosen = four_rings[0]
+        chosen_co = None
+        chosen_het = None
+        for ring in four_rings:
+            rset = set(ring)
+            for idx in ring:
+                a = mol.GetAtomWithIdx(idx)
+                if a.GetAtomicNum() != 6:
+                    continue
+                for b in a.GetBonds():
+                    if b.GetBondType() == Chem.BondType.DOUBLE:
+                        nb = b.GetOtherAtom(a)
+                        if nb.GetAtomicNum() == 8 and nb.GetIdx() not in rset:
+                            chosen = ring
+                            chosen_co = (idx, nb.GetIdx())
+                            # Check for ring heteroatom (N or O) adjacent to C2 (beta-lactam / beta-lactone)
+                            for rb in a.GetBonds():
+                                rnb = rb.GetOtherAtom(a)
+                                if rnb.GetIdx() in rset and rnb.GetAtomicNum() in (7, 8):
+                                    chosen_het = rnb.GetIdx()
+                                    break
+                            break
+                if chosen_co is not None:
+                    break
+            if chosen_co is not None:
+                break
+        u, v = chosen[0], chosen[1]
+        ang = math.degrees(math.atan2(pts[v][1] - pts[u][1], pts[v][0] - pts[u][0]))
+        snap = (-ang) % 90.0
+        if snap > 45.0:
+            snap -= 90.0
+        pts = _rot(pts, snap)
+        if chosen_co is not None:
+            c_idx, o_idx = chosen_co
+            if chosen_het is not None:
+                # Standard beta-lactam/lactone convention: N1/O1 is clockwise from C2 around ring center
+                # (so when C2=O is top-right, N1/O1 sits at bottom-right, C3 top-left, C4 bottom-left).
+                rcx = sum(pts[i][0] for i in chosen) / 4.0
+                rcy = sum(pts[i][1] for i in chosen) / 4.0
+                cross = ((pts[c_idx][0] - rcx) * (pts[chosen_het][1] - rcy)
+                         - (pts[c_idx][1] - rcy) * (pts[chosen_het][0] - rcx))
+                if cross < 0:
+                    pts = [(2.0 * cx - x, y) for x, y in pts]
+                    conf = mol.GetConformer()
+                    for idx, (px, py) in enumerate(pts):
+                        conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
+                    Chem.WedgeMolBonds(mol, conf)
+            best_pts = pts
+            best_score = -1e18
+            for k in (0.0, 90.0, 180.0, 270.0):
+                cand = _rot(pts, k)
+                rcx = sum(cand[i][0] for i in chosen) / 4.0
+                rcy = sum(cand[i][1] for i in chosen) / 4.0
+                ox, oy = cand[o_idx]
+                ccx, ccy = cand[c_idx]
+                score = (ox - rcx) - 1.5 * (oy - rcy) + 0.5 * ((ccx - rcx) - (ccy - rcy))
+                if score > best_score:
+                    best_score = score
+                    best_pts = cand
+            pts = best_pts
+        return pts
+
+    # Acyclic single C=O carbonyl (ketone / aldehyde / acylsilane): point C=O straight up (V-shape).
+    if ring_info.NumRings() == 0:
+        carbonyls = []
+        for b in mol.GetBonds():
+            if b.GetBondType() != Chem.BondType.DOUBLE:
+                continue
+            a1, a2 = b.GetBeginAtom(), b.GetEndAtom()
+            if a1.GetAtomicNum() == 6 and a2.GetAtomicNum() == 8 and a1.GetDegree() == 3:
+                carbonyls.append((a1.GetIdx(), a2.GetIdx()))
+            elif a2.GetAtomicNum() == 6 and a1.GetAtomicNum() == 8 and a2.GetDegree() == 3:
+                carbonyls.append((a2.GetIdx(), a1.GetIdx()))
+        if len(carbonyls) == 1:
+            c_idx, o_idx = carbonyls[0]
+            vx, vy = pts[o_idx][0] - pts[c_idx][0], pts[o_idx][1] - pts[c_idx][1]
+            cur_ang = math.degrees(math.atan2(vy, vx))
+            # Target angle is -90 deg (straight upward in y-down screen coordinates)
+            turn = (-90.0 - cur_ang) % 360.0
+            if turn > 180.0:
+                turn -= 360.0
+            pts = _rot(pts, turn)
     return pts
+
+
+def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
+    """Fan out crowded geminal substituents on 4-membered rings (e.g. C3(Me3SiO)(Ph), C4(Me)(Ar))
+    and pivot any colliding rigid pendant subtree around its hub to eliminate atom/label overlaps
+    while preserving bond lengths and non-degenerate chirality."""
+    n = mol.GetNumAtoms()
+    if n < 5:
+        return xy
+    points = list(xy)
+    ring_info = mol.GetRingInfo()
+    bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
+    bonded_set = {(min(u, v), max(u, v)) for u, v in bonds}
+    adj = [[] for _ in range(n)]
+    for u, v in bonds:
+        adj[u].append(v)
+        adj[v].append(u)
+
+    def _pt_seg_dist(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / ((dx * dx + dy * dy) or 1.0)))
+        return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+    def _subtree(root, blocked):
+        seen = {root}
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            for nb in adj[cur]:
+                if nb == blocked or nb in seen:
+                    continue
+                seen.add(nb)
+                stack.append(nb)
+        return seen
+
+    def _rotate_sub(pts_in, hub, sub, delta_rad):
+        hx, hy = pts_in[hub]
+        c, s = math.cos(delta_rad), math.sin(delta_rad)
+        out = list(pts_in)
+        for idx in sub:
+            dx, dy = pts_in[idx][0] - hx, pts_in[idx][1] - hy
+            out[idx] = (hx + dx * c - dy * s, hy + dx * s + dy * c)
+        return out
+
+    def _stub_pad(idx):
+        a = mol.GetAtomWithIdx(idx)
+        slen = int(a.GetIntProp('_cdx_stub_len')) if a.HasProp('_cdx_stub_len') else 0
+        if slen >= 4:
+            return 0.25 * bond_length
+        if slen >= 2 or a.GetAtomicNum() != 6:
+            return 0.12 * bond_length
+        return 0.0
+
+    def _sub_clearance(pts_in, sub, rest):
+        min_d = bond_length * 3.0
+        for i in sub:
+            pi = pts_in[i]
+            pad_i = _stub_pad(i)
+            for j in rest:
+                if (min(i, j), max(i, j)) in bonded_set:
+                    continue
+                d = math.hypot(pi[0] - pts_in[j][0], pi[1] - pts_in[j][1]) - pad_i - _stub_pad(j)
+                if d < min_d:
+                    min_d = d
+            for u, v in bonds:
+                if i in (u, v) or (u in sub and v in sub):
+                    continue
+                if (min(i, u), max(i, u)) in bonded_set or (min(i, v), max(i, v)) in bonded_set:
+                    continue
+                db = _pt_seg_dist(pi, pts_in[u], pts_in[v]) - pad_i * 0.5
+                if db < min_d:
+                    min_d = db
+        return min_d
+
+    def _ang_diff(a, b):
+        d = (a - b + math.pi) % (2.0 * math.pi) - math.pi
+        return abs(d)
+
+    # Pass 1: 4-ring geminal exterior fan-out
+    for ring in ring_info.AtomRings():
+        if len(ring) != 4:
+            continue
+        rset = set(ring)
+        for hub in ring:
+            ring_nbs = [nb for nb in adj[hub] if nb in rset]
+            exo_nbs = [nb for nb in adj[hub] if nb not in rset]
+            if len(ring_nbs) != 2 or len(exo_nbs) != 2:
+                continue
+            a, b = exo_nbs
+            # Require acyclic single bonds with disjoint subtrees not re-entering the 4-ring
+            ba = mol.GetBondBetweenAtoms(hub, a)
+            bb = mol.GetBondBetweenAtoms(hub, b)
+            if (ba is None or bb is None or ba.IsInRing() or bb.IsInRing()
+                    or ba.GetBondType() != Chem.BondType.SINGLE or bb.GetBondType() != Chem.BondType.SINGLE):
+                continue
+            sub_a = _subtree(a, hub)
+            sub_b = _subtree(b, hub)
+            if (sub_a & sub_b) or (sub_a & rset) or (sub_b & rset):
+                continue
+            rest = set(range(n)) - sub_a - sub_b
+            ab_dist = math.hypot(points[a][0] - points[b][0], points[a][1] - points[b][1])
+            ca_cur = _sub_clearance(points, sub_a, rest | sub_b)
+            cb_cur = _sub_clearance(points, sub_b, rest | sub_a)
+            if ab_dist >= 1.15 * bond_length and min(ca_cur, cb_cur) >= 0.88 * bond_length:
+                continue
+            hx, hy = points[hub]
+            rcx = sum(points[k][0] for k in ring) / 4.0
+            rcy = sum(points[k][1] for k in ring) / 4.0
+            bis = math.atan2(hy - rcy, hx - rcx)
+            ang_r1 = math.atan2(points[ring_nbs[0]][1] - hy, points[ring_nbs[0]][0] - hx)
+            ang_r2 = math.atan2(points[ring_nbs[1]][1] - hy, points[ring_nbs[1]][0] - hx)
+            cur_a = math.atan2(points[a][1] - hy, points[a][0] - hx)
+            cur_b = math.atan2(points[b][1] - hy, points[b][0] - hx)
+            # Keep original relative ordering around bisector so chirality stays natural
+            rel_a = (cur_a - bis + math.pi) % (2.0 * math.pi) - math.pi
+            rel_b = (cur_b - bis + math.pi) % (2.0 * math.pi) - math.pi
+            # Candidate offsets relative to bisector (degrees): exterior fan from -70 to +70
+            best_score = min(ca_cur, cb_cur) + 0.2 * ab_dist
+            best_pts = points
+            offsets_deg = (-70, -60, -50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50, 60, 70)
+            for da in offsets_deg:
+                for db in offsets_deg:
+                    if abs(da - db) < 42:
+                        continue
+                    # Preserve cyclic ordering (a on same side of b relative to bisector) when both were distinct
+                    if (rel_a - rel_b) * (da - db) < 0 and abs(rel_a - rel_b) > 0.25:
+                        continue
+                    ta = bis + math.radians(da)
+                    tb = bis + math.radians(db)
+                    if (min(_ang_diff(ta, ang_r1), _ang_diff(ta, ang_r2)) < math.radians(35)
+                            or min(_ang_diff(tb, ang_r1), _ang_diff(tb, ang_r2)) < math.radians(35)):
+                        continue
+                    cand = _rotate_sub(points, hub, sub_a, ta - cur_a)
+                    cand = _rotate_sub(cand, hub, sub_b, tb - cur_b)
+                    ca = _sub_clearance(cand, sub_a, rest | sub_b)
+                    cb = _sub_clearance(cand, sub_b, rest | sub_a)
+                    dab = math.hypot(cand[a][0] - cand[b][0], cand[a][1] - cand[b][1])
+                    sym_pen = 0.01 * (abs(da) + abs(db))
+                    sc = min(ca, cb) + 0.15 * min(dab, 1.5 * bond_length) - sym_pen
+                    if sc > best_score + 0.05 * bond_length:
+                        best_score = sc
+                        best_pts = cand
+            points = best_pts
+
+    # Pass 2: General pendant subtree clash pivot (any ring/chain attachment with non-bonded collision)
+    for b in mol.GetBonds():
+        if b.IsInRing() or b.GetBondType() != Chem.BondType.SINGLE:
+            continue
+        u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        for hub, root in ((u, v), (v, u)):
+            if len(adj[hub]) < 3:
+                continue
+            sub = _subtree(root, hub)
+            if len(sub) > n // 2:
+                continue
+            rest = set(range(n)) - sub
+            cur_clear = _sub_clearance(points, sub, rest)
+            if cur_clear >= 0.88 * bond_length:
+                continue
+            hx, hy = points[hub]
+            cur_ang = math.atan2(points[root][1] - hy, points[root][0] - hx)
+            other_angs = [
+                math.atan2(points[nb][1] - hy, points[nb][0] - hx)
+                for nb in adj[hub] if nb != root
+            ]
+            best_clear = cur_clear
+            best_pts = points
+            for deg in (-60, -50, -40, -30, -20, -10, 10, 20, 30, 40, 50, 60):
+                d_rad = math.radians(deg)
+                new_ang = cur_ang + d_rad
+                if any(_ang_diff(new_ang, oa) < math.radians(32) for oa in other_angs):
+                    continue
+                cand = _rotate_sub(points, hub, sub, d_rad)
+                cl = _sub_clearance(cand, sub, rest)
+                if cl > best_clear + 0.06 * bond_length:
+                    best_clear = cl
+                    best_pts = cand
+            points = best_pts
+    return points
 
 
 def _resolve_2d_crowded_terminal_leaves(mol, xy, bond_length):
@@ -403,9 +679,9 @@ def _resolve_2d_crowded_terminal_leaves(mol, xy, bond_length):
         hub = atom.GetNeighbors()[0].GetIdx()
         if mol.GetAtomWithIdx(hub).GetDegree() < 3:
             continue
-        # Skip stereogenic wedged/hashed leaves so we never alter wedge orientation semantics
+        # Skip stereogenic wedged/hashed leaves and double-bonded carbonyls (=O/=S/=N)
         b_obj = mol.GetBondBetweenAtoms(leaf, hub)
-        if b_obj is not None and b_obj.GetBondDir() != Chem.BondDir.NONE:
+        if b_obj is not None and (b_obj.GetBondDir() != Chem.BondDir.NONE or b_obj.GetBondType() != Chem.BondType.SINGLE):
             continue
         hx, hy = points[hub]
         lx, ly = points[leaf]
@@ -1852,6 +2128,15 @@ def prepare(records,spec):
                 pass
 
         dep_skel, skel_xy, warning = molecule_coordinates(skel_mol, style['bond_length'], refs.get(group))
+        if group not in refs and spec.get('core_mirror'):
+            cx = sum(x for x, _ in skel_xy) / len(skel_xy)
+            skel_xy = [(2.0 * cx - x, y) for x, y in skel_xy]
+            conf = dep_skel.GetConformer()
+            inner = [(conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y) for i in range(dep_skel.GetNumAtoms())]
+            icx = sum(x for x, _ in inner) / len(inner)
+            for i, (x, y) in enumerate(inner):
+                conf.SetAtomPosition(i, (2.0 * icx - x, y, 0.0))
+            Chem.WedgeMolBonds(dep_skel, conf)
         if group not in refs and float(spec.get('depiction_rotation') or 0):
             # The first compound of a table fixes the orientation every later cell is aligned to, so
             # turning it turns the whole table: 180 puts a benzothiazole on the left where the source

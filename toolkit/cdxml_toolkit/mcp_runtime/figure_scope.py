@@ -30,8 +30,8 @@ from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manif
 
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
-              "band_style", "border", "fragment_colors", "depiction_rotation", "rmark_in_ring", "abbreviate",
-              "core_template", "font_size", "label_separator", "sub_schemes",
+              "band_style", "border", "fragment_colors", "depiction_rotation", "core_mirror", "rmark_in_ring",
+              "abbreviate", "core_template", "font_size", "label_separator", "sub_schemes",
               "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale"}
 SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale"}
@@ -220,6 +220,8 @@ def _validate(brief: dict) -> list[str]:
         sep = brief["label_separator"]
         if not isinstance(sep, str) or len(sep) > 6 or "\n" in sep:
             errors.append("label_separator must be a single-line string of at most 6 characters (e.g. ' ' or ', ').")
+    if brief.get("core_mirror") is not None and not isinstance(brief["core_mirror"], bool):
+        errors.append("core_mirror must be true or false.")
     style_error = style_preset_error(brief.get("style"))
     if style_error:
         errors.append(style_error)
@@ -805,6 +807,7 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         # Turns the reference depiction of the whole table, so a benzothiazole can sit on the left
         # where the source figure has it rather than on the right where RDKit puts it.
         **({"depiction_rotation": brief["depiction_rotation"]} if brief.get("depiction_rotation") else {}),
+        **({"core_mirror": True} if brief.get("core_mirror") is True else {}),
         **({"core_template": brief["core_template"]} if brief.get("core_template") else {}),
         **({"highlight_attaching_bond": False} if brief.get("highlight_attaching_bond") is False else {}),
         **({"rmark_in_ring": True} if (

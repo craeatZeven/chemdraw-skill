@@ -514,3 +514,205 @@ def test_scope_sub_schemes_renders_application_and_alongside_target_with_readbac
     assert "Synthesis of the scaffold" in page_texts
     assert "Thienamycin" in page_texts
     assert "3an" in page_texts
+
+
+def test_canonical_beta_lactam_orientation_places_co_top_right_and_n_bottom_right(tmp_path):
+    """Canonical beta-lactam posing places C2=O top-right, N1 bottom-right, C3 top-left, C4 bottom-left with exact chirality."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "abbreviate": ["Me3SiO", "Ph"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {
+                "id": "3aa",
+                "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N(c2ccccc2)[C@H]1c1ccccc1",
+                "label": "3aa",
+                "values": {"yield": "70%"},
+            },
+            {
+                "id": "thien",
+                "smiles": "C[C@@H](O)[C@H]1C(=O)N2C(C(=O)O)=C(SCCN)C[C@H]12",
+                "label": "Thienamycin",
+                "abbreviate": [],
+                "values": {"yield": "ref"},
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "canon_lactam"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    frags = {
+        "".join(g.findall("t")[0].itertext()).strip(): g.find("fragment")
+        for g in root.findall("./page/group")
+        if g.find("fragment") is not None and g.findall("t")
+    }
+    for cid in ("3aa", "Thienamycin"):
+        frag = frags[cid]
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+        n_nodes = [n for n in frag.findall("n") if n.get("Element") == "7"]
+        o_ids = {n.get("id") for n in frag.findall("n") if n.get("Element") == "8"}
+        # Find the beta-lactam C=O bond (double bond whose C is bonded to a ring N)
+        adj = {}
+        for b in frag.findall("b"):
+            adj.setdefault(b.get("B"), []).append((b.get("E"), b.get("Order")))
+            adj.setdefault(b.get("E"), []).append((b.get("B"), b.get("Order")))
+        c2_id = n1_id = o_id = None
+        for nn in n_nodes:
+            nid = nn.get("id")
+            for nb_id, order in adj.get(nid, []):
+                if order in (None, "1"):
+                    for nb2, o2 in adj.get(nb_id, []):
+                        if o2 == "2" and nb2 in o_ids:
+                            c2_id, n1_id, o_id = nb_id, nid, nb2
+                            break
+        assert c2_id and n1_id and o_id, f"Could not find beta-lactam C2(=O)-N1 in {cid}"
+        # Standard chemist orientation: C2 top-right (y < n1_y), N1 bottom-right (y > c2_y), C2-O pointing up-right
+        assert pts[n1_id][1] > pts[c2_id][1] + 5.0, f"{cid}: N1 should sit BELOW C2 (bottom-right), got N1={pts[n1_id]}, C2={pts[c2_id]}"
+        assert pts[o_id][1] < pts[c2_id][1] - 3.0, f"{cid}: C=O should point upward"
+        assert pts[o_id][0] > pts[c2_id][0] + 3.0, f"{cid}: C=O should point upper-right"
+    # On 3aa with C3 at top-left, Me3SiO sits on the left and spells Me3SiO
+    txt_3aa = "".join(frags["3aa"].itertext())
+    assert "Me3SiO" in txt_3aa, f"Expected left-side Me3SiO spelling on canonical beta-lactam 3aa, got {txt_3aa!r}"
+
+
+def test_canonical_acyclic_carbonyl_points_co_upward(tmp_path):
+    """Acyclic ketone/acylsilane header items orient with C=O pointing straight upward (V-shape)."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "abbreviate": ["Ph", "SiMe3"],
+        "header": {
+            "substrates": [
+                {"smiles": "O=C(c1ccccc1)[Si](C)(C)C", "label": "1a", "abbreviate": ["Ph", "SiMe3"]},
+            ],
+            "products": [
+                {"smiles": "O=C(c1ccccc1)[Si](C)(C)C", "label": "1a'"},
+            ],
+        },
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [{"id": "s1", "smiles": "CC(=O)C", "label": "s1", "values": {"yield": "90%"}}],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "canon_carbonyl"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    frag = root.find("./page/fragment")
+    pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+    o_ids = {n.get("id") for n in frag.findall("n") if n.get("Element") == "8"}
+    co_vec = None
+    for b in frag.findall("b"):
+        if b.get("Order") == "2":
+            u, v = b.get("B"), b.get("E")
+            if v in o_ids:
+                co_vec = (pts[v][0] - pts[u][0], pts[v][1] - pts[u][1])
+            elif u in o_ids:
+                co_vec = (pts[u][0] - pts[v][0], pts[u][1] - pts[v][1])
+    assert co_vec is not None
+    blen = math.hypot(*co_vec)
+    assert co_vec[1] < -0.75 * blen, f"Acyclic C=O should point straight upward, got vec={co_vec}"
+
+
+def test_geminal_and_pendant_clash_resolver_separates_3gg_3al_3an(tmp_path):
+    """Crowded geminal/pendant beta-lactams (3gg, 3al, 3an) depict with zero atom/label collisions and exact readback."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "abbreviate": ["Me3SiO", "Ph", "OMe", "CO2Me"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {
+                "id": "3af",
+                "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1",
+                "label": "3af",
+                "values": {"yield": "81%"},
+            },
+            {
+                "id": "3gg",
+                "smiles": "Cc1cc(C)cc(C2(O[Si](C)(C)C)C(=O)N(Cc3ccccc3)C2(c2ccccc2)c2ccccc2)c1",
+                "label": "3gg",
+                "values": {"yield": "54%"},
+            },
+            {
+                "id": "3al",
+                "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@](C)(c3ccc(C)s3)2)cc1",
+                "label": "3al",
+                "values": {"yield": "78%"},
+            },
+            {
+                "id": "3an",
+                "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N2[C@@H](C(=O)OC)CC[C@]12c1ccccc1",
+                "label": "3an",
+                "values": {"yield": "94%"},
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "geminal_clash"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    frags = {
+        "".join(g.findall("t")[0].itertext()).strip(): g.find("fragment")
+        for g in root.findall("./page/group")
+        if g.find("fragment") is not None and g.findall("t")
+    }
+    for cid in ("3gg", "3al", "3an"):
+        frag = frags[cid]
+        nodes = [n for n in frag.findall("n") if n.get("p")]
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in nodes}
+        bonded = {frozenset((b.get("B"), b.get("E"))) for b in frag.findall("b")}
+        min_d = 999.0
+        worst = None
+        for i in range(len(nodes)):
+            for j in range(i + 1, len(nodes)):
+                u, v = nodes[i].get("id"), nodes[j].get("id")
+                if frozenset((u, v)) in bonded:
+                    continue
+                d = math.dist(pts[u], pts[v])
+                if d < min_d:
+                    min_d = d
+                    worst = ("".join(nodes[i].itertext()).strip() or nodes[i].get("Element", "C"),
+                             "".join(nodes[j].itertext()).strip() or nodes[j].get("Element", "C"))
+        assert min_d > 9.0, f"{cid} has non-bonded collision {worst} at {min_d:.1f} pt"
+
+
+def test_core_mirror_flag_flips_entire_table_preserving_chirality(tmp_path):
+    """core_mirror=True horizontally mirrors the scope's core orientation while keeping exact chiral readback."""
+    base = {
+        "kind": "scope",
+        "title": "",
+        "abbreviate": ["Me3SiO", "Ph"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {
+                "id": "3aa",
+                "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N(c2ccccc2)[C@H]1c1ccccc1",
+                "label": "3aa",
+                "values": {"yield": "70%"},
+            },
+        ],
+    }
+    rep_norm = draw_figure(base, output_path=str(tmp_path / "norm"))
+    rep_flip = draw_figure({**base, "core_mirror": True}, output_path=str(tmp_path / "flip"))
+    assert rep_norm["ok"] and rep_norm["readback"]["status"] == "matched"
+    assert rep_flip["ok"] and rep_flip["readback"]["status"] == "matched"
+
+    def _co_dx(rep):
+        frag = _root(rep).find("./page/group/fragment")
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+        o_ids = {n.get("id") for n in frag.findall("n") if n.get("Element") == "8"}
+        for b in frag.findall("b"):
+            if b.get("Order") == "2":
+                u, v = b.get("B"), b.get("E")
+                if v in o_ids:
+                    return pts[v][0] - pts[u][0]
+                if u in o_ids:
+                    return pts[u][0] - pts[v][0]
+        return 0.0
+
+    assert _co_dx(rep_norm) * _co_dx(rep_flip) < 0, f"Expected opposite C=O x-direction: norm={_co_dx(rep_norm)}, flip={_co_dx(rep_flip)}"
