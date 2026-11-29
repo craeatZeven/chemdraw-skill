@@ -934,8 +934,8 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                 'ring_fills', 'atom_halos', 'multi_attachments', 'crossings', 'ts_bracket',
             },
             'text': {'position', 'text', 'runs', 'size', 'align', 'color'},
-            'arrow': {'start', 'end', 'style', 'color'},
-            'line': {'start', 'end', 'style', 'color'},
+            'arrow': {'start', 'end', 'style', 'color', 'line_width'},
+            'line': {'start', 'end', 'style', 'color', 'line_width'},
             'curve': {'points', 'color'},
             'electron_arrow': {'points', 'color', 'electrons'},
             'symbol': {'start', 'end', 'symbol', 'color'},
@@ -1222,7 +1222,7 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                     'HeadSize': '1000',
                     'ArrowheadWidth': '250',
                     'FillType': 'None',
-                    'LineWidth': root.get('LineWidth', '0.6'),
+                    'LineWidth': str(item['line_width']) if item.get('line_width') is not None else root.get('LineWidth', '0.6'),
                     'color': color(item.get('color')),
                 })
                 return node

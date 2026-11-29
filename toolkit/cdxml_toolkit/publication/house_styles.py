@@ -166,6 +166,8 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "OAc": ("[OX2][CX3](=[OX1])[CH3]", "OC(C)=O", "OAc", "AcO"),
     "Ph": ("c1[cH][cH][cH][cH][cH]1", "c1ccccc1", "Ph", "Ph"),
     "CO2Me": ("[CX3](=[OX1])[OX2][CH3]", "C(=O)OC", "CO2Me", "MeO2C"),
+    "CO2H": ("[CX3](=[OX1])[OX2;H1]", "C(=O)O", "CO2H", "HO2C"),
+    "COOH": ("[CX3](=[OX1])[OX2;H1]", "C(=O)O", "COOH", "HOOC"),
     "tBu": ("[CX4]([CH3])([CH3])[CH3]", "C(C)(C)C", "tBu", "tBu"),
     "CF3": ("[CX4](F)(F)F", "C(F)(F)F", "CF3", "F3C"),
     "NO2": ("[NX3+](=[OX1])[OX1-]", "[N+](=O)[O-]", "NO2", "O2N"),

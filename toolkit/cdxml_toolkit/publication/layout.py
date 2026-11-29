@@ -206,7 +206,7 @@ def _skeletonize_for_depiction(mol, contracted_groups):
     return skel, orig_to_skel, skel_to_orig
 
 
-def molecule_coordinates(mol, bond_length, reference=None):
+def molecule_coordinates(mol, bond_length, reference=None, any_bond_order=False):
     base_mol = Chem.Mol(mol)
     scale = float(bond_length) / 1.5
 
@@ -256,13 +256,66 @@ def molecule_coordinates(mol, bond_length, reference=None):
             xy = _to_points(cand_mol)
             here, there = list(mm), list(rmatch)
             if len(here) >= 2 and len(here) == len(there):
-                # Lock rigid core ring geometry first when >=3 matched atoms belong to rings so
-                # exocyclic stub angle differences never twist the core ring off-alignment.
+                # Lock rigid central core ring system first so a flexible pendant ring (e.g. rotatable
+                # N-Ar 6-ring) never outvotes the central scaffold (e.g. 4-ring beta-lactam) in Kabsch fit.
                 ring_pairs = [(h, t) for h, t in zip(here, there) if cand_mol.GetAtomWithIdx(h).IsInRing()]
-                fit_here, fit_there = (
-                    ([p[0] for p in ring_pairs], [p[1] for p in ring_pairs])
-                    if len(ring_pairs) >= 3 else (here, there)
-                )
+                if len(ring_pairs) >= 3:
+                    rp_map = dict(ring_pairs)
+                    h_ring_set = set(rp_map)
+                    here_set = set(here)
+                    # Group matched ring atoms into ring-bonded connected components (fused/spiro systems)
+                    ring_adj = {h: [] for h in h_ring_set}
+                    for b in cand_mol.GetBonds():
+                        if b.IsInRing():
+                            u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+                            if u in h_ring_set and v in h_ring_set:
+                                ring_adj[u].append(v)
+                                ring_adj[v].append(u)
+                    comps = []
+                    seen_r = set()
+                    for h in h_ring_set:
+                        if h in seen_r:
+                            continue
+                        comp = []
+                        st = [h]
+                        seen_r.add(h)
+                        while st:
+                            cur = st.pop()
+                            comp.append(cur)
+                            for nb in ring_adj[cur]:
+                                if nb not in seen_r:
+                                    seen_r.add(nb)
+                                    st.append(nb)
+                        comps.append(comp)
+                    if len(comps) > 1:
+                        # Score each ring system by matched exocyclic attachments (central scaffold has many;
+                        # pendant aryl ring has only 1), breaking ties by heteroatoms + ring size.
+                        def _comp_score(comp):
+                            cset = set(comp)
+                            exo_matched = sum(
+                                1 for idx in comp
+                                for nb in cand_mol.GetAtomWithIdx(idx).GetNeighbors()
+                                if nb.GetIdx() not in cset and nb.GetIdx() in here_set
+                            )
+                            hets = sum(1 for idx in comp if cand_mol.GetAtomWithIdx(idx).GetAtomicNum() != 6)
+                            return (exo_matched, hets, len(comp))
+                        best_comp = set(max(comps, key=_comp_score))
+                        core_pairs = [(h, t) for h, t in ring_pairs if h in best_comp]
+                        # Also include rigid double-bonded exocyclic atoms (e.g. C=O) directly attached to core
+                        for h, t in zip(here, there):
+                            if h in best_comp:
+                                continue
+                            for nb in cand_mol.GetAtomWithIdx(h).GetNeighbors():
+                                if nb.GetIdx() in best_comp:
+                                    bo = cand_mol.GetBondBetweenAtoms(h, nb.GetIdx())
+                                    if bo is not None and bo.GetBondType() != Chem.BondType.SINGLE:
+                                        core_pairs.append((h, t))
+                                        break
+                        fit_here, fit_there = [p[0] for p in core_pairs], [p[1] for p in core_pairs]
+                    else:
+                        fit_here, fit_there = [p[0] for p in ring_pairs], [p[1] for p in ring_pairs]
+                else:
+                    fit_here, fit_there = here, there
                 rconf = reference.GetConformer()
                 rpts = [(rconf.GetAtomPosition(k).x * scale, -rconf.GetAtomPosition(k).y * scale) for k in fit_there]
                 xy, reflected, _rmsd = _kabsch_align_2d(xy, fit_here, rpts, allow_reflection=True)
@@ -273,7 +326,8 @@ def molecule_coordinates(mol, bond_length, reference=None):
                     Chem.WedgeMolBonds(cand_mol, conf)
             warning = f'Alignment folded two atoms {closest:.1f} pt apart; depicted independently and turned onto the core'
         xy = _resolve_2d_rotatable_clashes(cand_mol, xy, float(bond_length))
-        xy = _resolve_2d_geminal_and_pendant_clashes(cand_mol, xy, float(bond_length))
+        xy = _resolve_2d_geminal_and_pendant_clashes(cand_mol, xy, float(bond_length), scale=scale)
+        xy = _resolve_2d_pendant_zigzags(cand_mol, xy, float(bond_length))
         xy = _resolve_2d_crowded_terminal_leaves(cand_mol, xy, float(bond_length))
         conf = cand_mol.GetConformer()
         for idx, (px, py) in enumerate(xy):
@@ -286,13 +340,17 @@ def molecule_coordinates(mol, bond_length, reference=None):
         return (folded, clash_pen, mean_unmatched_y), cand_mol, xy, warning
 
     if reference is not None:
-        mcs = rdFMCS.FindMCS([reference, base_mol], timeout=3, ringMatchesRingOnly=True, completeRingsOnly=True)
+        mcs_kw = {'timeout': 3, 'ringMatchesRingOnly': True, 'completeRingsOnly': True}
+        if any_bond_order:
+            mcs_kw['bondCompare'] = rdFMCS.BondCompare.CompareAny
+        mcs = rdFMCS.FindMCS([reference, base_mol], **mcs_kw)
         if mcs.canceled or mcs.numAtoms < 3:
             _depict_2d_best(base_mol)
-            xy = _resolve_2d_rotatable_clashes(base_mol, _to_points(base_mol), float(bond_length))
+            xy = _orient_canonical_pose(base_mol, _to_points(base_mol), scale)
+            xy = _resolve_2d_rotatable_clashes(base_mol, xy, float(bond_length))
+            xy = _resolve_2d_geminal_and_pendant_clashes(base_mol, xy, float(bond_length), scale=scale)
+            xy = _resolve_2d_pendant_zigzags(base_mol, xy, float(bond_length))
             xy = _resolve_2d_crowded_terminal_leaves(base_mol, xy, float(bond_length))
-            xy = _resolve_2d_geminal_and_pendant_clashes(base_mol, xy, float(bond_length))
-            xy = _orient_canonical_pose(base_mol, xy, scale)
             conf = base_mol.GetConformer()
             for idx, (px, py) in enumerate(xy):
                 conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
@@ -309,10 +367,11 @@ def molecule_coordinates(mol, bond_length, reference=None):
         return mol, xy, warning
 
     _depict_2d_best(base_mol)
-    xy = _resolve_2d_rotatable_clashes(base_mol, _to_points(base_mol), float(bond_length))
+    xy = _orient_canonical_pose(base_mol, _to_points(base_mol), scale)
+    xy = _resolve_2d_rotatable_clashes(base_mol, xy, float(bond_length))
+    xy = _resolve_2d_geminal_and_pendant_clashes(base_mol, xy, float(bond_length), scale=scale)
+    xy = _resolve_2d_pendant_zigzags(base_mol, xy, float(bond_length))
     xy = _resolve_2d_crowded_terminal_leaves(base_mol, xy, float(bond_length))
-    xy = _resolve_2d_geminal_and_pendant_clashes(base_mol, xy, float(bond_length))
-    xy = _orient_canonical_pose(base_mol, xy, scale)
     conf = base_mol.GetConformer()
     for idx, (px, py) in enumerate(xy):
         conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
@@ -455,9 +514,11 @@ def _orient_canonical_pose(mol, xy, scale):
             pts = best_pts
         return pts
 
-    # Acyclic single C=O carbonyl (ketone / aldehyde / acylsilane): point C=O straight up (V-shape).
+    # Acyclic single C=O carbonyl (ketone / aldehyde / acylsilane): point C=O straight up (V-shape),
+    # and for achiral R-C(=O)-X (carbon + heteroatom/silyl), place carbon on the left and heteroatom on the right.
     if ring_info.NumRings() == 0:
         carbonyls = []
+        imines = []
         for b in mol.GetBonds():
             if b.GetBondType() != Chem.BondType.DOUBLE:
                 continue
@@ -466,6 +527,10 @@ def _orient_canonical_pose(mol, xy, scale):
                 carbonyls.append((a1.GetIdx(), a2.GetIdx()))
             elif a2.GetAtomicNum() == 6 and a1.GetAtomicNum() == 8 and a2.GetDegree() == 3:
                 carbonyls.append((a2.GetIdx(), a1.GetIdx()))
+            elif a1.GetAtomicNum() == 6 and a2.GetAtomicNum() == 7 and a1.GetDegree() == 3:
+                imines.append((a1.GetIdx(), a2.GetIdx()))
+            elif a2.GetAtomicNum() == 6 and a1.GetAtomicNum() == 7 and a2.GetDegree() == 3:
+                imines.append((a2.GetIdx(), a1.GetIdx()))
         if len(carbonyls) == 1:
             c_idx, o_idx = carbonyls[0]
             vx, vy = pts[o_idx][0] - pts[c_idx][0], pts[o_idx][1] - pts[c_idx][1]
@@ -475,10 +540,26 @@ def _orient_canonical_pose(mol, xy, scale):
             if turn > 180.0:
                 turn -= 360.0
             pts = _rot(pts, turn)
+            other_nbs = [nb.GetIdx() for nb in mol.GetAtomWithIdx(c_idx).GetNeighbors() if nb.GetIdx() != o_idx]
+            if len(other_nbs) == 2 and not any(a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED for a in mol.GetAtoms()):
+                c_nbs = [k for k in other_nbs if mol.GetAtomWithIdx(k).GetAtomicNum() == 6]
+                h_nbs = [k for k in other_nbs if mol.GetAtomWithIdx(k).GetAtomicNum() != 6]
+                if len(c_nbs) == 1 and len(h_nbs) == 1 and pts[h_nbs[0]][0] < pts[c_nbs[0]][0]:
+                    mcx = sum(p[0] for p in pts) / len(pts)
+                    pts = [(2.0 * mcx - x, y) for x, y in pts]
+        elif len(carbonyls) == 0 and len(imines) == 1:
+            # Acyclic C=N imine: snap C=N horizontal (C on left, N on right).
+            c_idx, n_idx = imines[0]
+            vx, vy = pts[n_idx][0] - pts[c_idx][0], pts[n_idx][1] - pts[c_idx][1]
+            cur_ang = math.degrees(math.atan2(vy, vx))
+            turn = (0.0 - cur_ang) % 360.0
+            if turn > 180.0:
+                turn -= 360.0
+            pts = _rot(pts, turn)
     return pts
 
 
-def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
+def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length, scale=None):
     """Fan out crowded geminal substituents on 4-membered rings (e.g. C3(Me3SiO)(Ph), C4(Me)(Ar))
     and pivot any colliding rigid pendant subtree around its hub to eliminate atom/label overlaps
     while preserving bond lengths and non-degenerate chirality."""
@@ -523,8 +604,6 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
     def _stub_pad(idx):
         a = mol.GetAtomWithIdx(idx)
         slen = int(a.GetIntProp('_cdx_stub_len')) if a.HasProp('_cdx_stub_len') else 0
-        if slen >= 4:
-            return 0.25 * bond_length
         if slen >= 2 or a.GetAtomicNum() != 6:
             return 0.12 * bond_length
         return 0.0
@@ -551,7 +630,7 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
         return min_d
 
     def _label_graze_penalty(pts_in, sub, rest):
-        """Gentle tie-breaker when a wide contracted label's text-flow direction grazes a nearby atom."""
+        """Penalize when a wide contracted label's actual text-flow corridor grazes a nearby atom (e.g. OSiMe3 hitting C=O)."""
         pen = 0.0
         for i in sub:
             a_i = mol.GetAtomWithIdx(i)
@@ -559,19 +638,36 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
             if slen_i < 4 or len(adj[i]) != 1:
                 continue
             pi = pts_in[i]
-            nb_x, nb_y = pts_in[adj[i][0]]
+            hub_i = adj[i][0]
+            nb_x, nb_y = pts_in[hub_i]
             bl_i = math.hypot(pi[0] - nb_x, pi[1] - nb_y) or bond_length
-            flow_dir = 1.0 if ((nb_x <= pi[0]) or (pi[1] < nb_y and (nb_x - pi[0]) <= 0.55 * bl_i)) else -1.0
-            reach_px = min(1.45 * bond_length, slen_i * 0.24 * bond_length)
-            for frac in (0.55, 1.0):
-                lx, ly = pi[0] + flow_dir * reach_px * frac, pi[1]
-                for j in rest:
-                    if (min(i, j), max(i, j)) in bonded_set:
-                        continue
-                    pj = pts_in[j]
-                    if abs(ly - pj[1]) < 0.35 * bond_length and abs(lx - pj[0]) < 0.40 * bond_length:
-                        pen += 0.14 * bond_length
-                        break
+            if pi[1] < nb_y and abs(pi[0] - nb_x) <= 0.65 * bl_i:
+                l_blk = any(
+                    pts_in[j][0] < pi[0] - 0.35 * bl_i and abs(pts_in[j][1] - pi[1]) <= 0.65 * bl_i
+                    for j in rest if j != hub_i
+                )
+                r_blk = any(
+                    pts_in[j][0] > pi[0] + 0.35 * bl_i and abs(pts_in[j][1] - pi[1]) <= 0.65 * bl_i
+                    for j in rest if j != hub_i
+                )
+                if l_blk:
+                    flow_dir = 1.0
+                elif r_blk:
+                    flow_dir = -1.0
+                else:
+                    flow_dir = 1.0 if (pi[0] > nb_x + 0.15 * bl_i) else -1.0
+            else:
+                flow_dir = 1.0 if nb_x <= pi[0] else -1.0
+            reach_px = min(1.85 * bond_length, slen_i * 0.30 * bond_length)
+            x_lo = min(pi[0], pi[0] + flow_dir * reach_px) - 0.12 * bond_length
+            x_hi = max(pi[0], pi[0] + flow_dir * reach_px) + 0.12 * bond_length
+            for j in rest:
+                if (min(i, j), max(i, j)) in bonded_set or j == hub_i:
+                    continue
+                pj = pts_in[j]
+                if abs(pi[1] - pj[1]) < 0.62 * bond_length and x_lo <= pj[0] <= x_hi:
+                    pen += 0.55 * bond_length
+                    break
         return pen
 
     def _ang_diff(a, b):
@@ -606,19 +702,46 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
             hx, hy = points[hub]
             cur_a = math.atan2(points[a][1] - hy, points[a][0] - hx)
             cur_b = math.atan2(points[b][1] - hy, points[b][0] - hx)
+            rcx = sum(points[k][0] for k in ring) / 4.0
+            rcy = sum(points[k][1] for k in ring) / 4.0
+            bis = math.atan2(hy - rcy, hx - rcx)
             achiral_hub = mol.GetAtomWithIdx(hub).GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED
             vertical_antenna = achiral_hub and (
                 (len(sub_a) >= 4 and len(sub_b) <= 2 and abs(math.sin(cur_a)) > 0.80)
                 or (len(sub_b) >= 4 and len(sub_a) <= 2 and abs(math.sin(cur_b)) > 0.80)
             )
-            if not vertical_antenna and ab_dist >= 1.15 * bond_length and min(ca_cur, cb_cur) >= 0.88 * bond_length:
+            upper_left_corner = (math.cos(bis) < -0.35 and math.sin(bis) < -0.35)
+
+            def _is_heavy_or_het_stub(idx):
+                at = mol.GetAtomWithIdx(idx)
+                slen = int(at.GetIntProp('_cdx_stub_len')) if at.HasProp('_cdx_stub_len') else 0
+                return (at.GetAtomicNum() != 6) or (slen >= 4)
+
+            canonical_c3_pair = None  # (upper_het_idx, horiz_carb_idx)
+            if upper_left_corner and len(sub_a) <= 2 and len(sub_b) <= 2:
+                ha, hb = _is_heavy_or_het_stub(a), _is_heavy_or_het_stub(b)
+                if ha and not hb:
+                    canonical_c3_pair = (a, b)
+                elif hb and not ha:
+                    canonical_c3_pair = (b, a)
+            wants_c3_pose = False
+            if canonical_c3_pair is not None:
+                hi_i, lo_i = canonical_c3_pair
+                hi_ang = cur_a if hi_i == a else cur_b
+                lo_ang = cur_b if hi_i == a else cur_a
+                if (points[hi_i][1] >= points[lo_i][1] - 0.35 * bond_length
+                        or _ang_diff(hi_ang, math.radians(-120.0)) > math.radians(20)
+                        or _ang_diff(lo_ang, math.pi) > math.radians(20)):
+                    wants_c3_pose = True
+            wants_big_ring_tilt = upper_left_corner and (
+                (len(sub_a) >= 4 and len(sub_b) <= 2) or (len(sub_b) >= 4 and len(sub_a) <= 2)
+            )
+            if (not vertical_antenna and not wants_c3_pose and not wants_big_ring_tilt
+                    and ab_dist >= 1.15 * bond_length and min(ca_cur, cb_cur) >= 0.88 * bond_length):
                 continue
-            rcx = sum(points[k][0] for k in ring) / 4.0
-            rcy = sum(points[k][1] for k in ring) / 4.0
-            bis = math.atan2(hy - rcy, hx - rcx)
             ang_r1 = math.atan2(points[ring_nbs[0]][1] - hy, points[ring_nbs[0]][0] - hx)
             ang_r2 = math.atan2(points[ring_nbs[1]][1] - hy, points[ring_nbs[1]][0] - hx)
-            # Keep original relative ordering around bisector on chiral hubs so chirality stays natural
+            # Keep original relative ordering around bisector on chiral hubs unless applying canonical C3 posing
             rel_a = (cur_a - bis + math.pi) % (2.0 * math.pi) - math.pi
             rel_b = (cur_b - bis + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -631,17 +754,33 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
                 # Penalize any sub-0.88 clash heavily
                 if min(ca_v, cb_v) < 0.88 * bond_length:
                     clear_term -= (0.88 * bond_length - min(ca_v, cb_v)) * 4.0
-                # Prefer big ring pointing horizontally (small |sin|) over vertically
+                ta_v = bis + math.radians(da_d)
+                tb_v = bis + math.radians(db_d)
+                # Prefer big ring pointing horizontally (small |sin|) over vertically; on upper-left corners
+                # gently tilt the accompanying small stub to -120 deg (away from C2=O) rather than -90 deg.
                 horiz_bonus = 0.0
                 if achiral_hub:
                     if len(sub_a) >= 4 and len(sub_b) <= 2:
-                        horiz_bonus += 0.35 * bond_length * abs(math.cos(bis + math.radians(da_d)))
+                        horiz_bonus += 0.35 * bond_length * abs(math.cos(ta_v))
+                        if upper_left_corner:
+                            horiz_bonus += 0.32 * bond_length * math.cos(tb_v - math.radians(-120.0))
                     elif len(sub_b) >= 4 and len(sub_a) <= 2:
-                        horiz_bonus += 0.35 * bond_length * abs(math.cos(bis + math.radians(db_d)))
+                        horiz_bonus += 0.35 * bond_length * abs(math.cos(tb_v))
+                        if upper_left_corner:
+                            horiz_bonus += 0.32 * bond_length * math.cos(ta_v - math.radians(-120.0))
+                # Canonical upper-left C3 posing: heteroatom/heavy stub (Me3SiO, SiO) at -120 deg upper-left,
+                # shorter carbon stub (Ph, Ar) at 180 deg horizontal left.
+                c3_bonus = 0.0
+                if canonical_c3_pair is not None:
+                    hi_i, _lo_i = canonical_c3_pair
+                    t_hi, t_lo = (ta_v, tb_v) if hi_i == a else (tb_v, ta_v)
+                    c3_bonus += 0.65 * bond_length * math.cos(t_hi - math.radians(-120.0))
+                    c3_bonus += 0.65 * bond_length * math.cos(t_lo - math.pi)
                 return (
                     clear_term
                     + 0.15 * min(dab_v, 1.22 * bond_length)
                     + horiz_bonus
+                    + c3_bonus
                     - (0.12 * y_span if vertical_antenna else 0.0)
                     - _label_graze_penalty(cand_pts, sub_a, rest | sub_b)
                     - _label_graze_penalty(cand_pts, sub_b, rest | sub_a)
@@ -650,14 +789,17 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
 
             best_score = _gem_score(points, ca_cur, cb_cur, ab_dist, math.degrees(rel_a), math.degrees(rel_b))
             best_pts = points
+            best_swapped = False
+            allow_swap = vertical_antenna or (canonical_c3_pair is not None)
             # Crisp 15-degree ChemDraw grid offsets relative to the 4-ring exterior bisector
             offsets_deg = (-60, -45, -30, -15, 0, 15, 30, 45, 60)
             for da in offsets_deg:
                 for db in offsets_deg:
                     if abs(da - db) < 42:
                         continue
-                    # Preserve cyclic ordering on chiral hubs (and on achiral hubs unless fixing a vertical antenna)
-                    if not vertical_antenna and (rel_a - rel_b) * (da - db) < 0 and abs(rel_a - rel_b) > 0.25:
+                    # Preserve cyclic ordering on chiral hubs unless explicitly recomputing wedges for canonical C3 posing
+                    swapped = (rel_a - rel_b) * (da - db) < 0 and abs(rel_a - rel_b) > 0.25
+                    if not allow_swap and swapped:
                         continue
                     ta = bis + math.radians(da)
                     tb = bis + math.radians(db)
@@ -673,7 +815,15 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
                     if sc > best_score + 0.04 * bond_length:
                         best_score = sc
                         best_pts = cand
-            points = best_pts
+                        best_swapped = swapped
+            if best_pts is not points:
+                points = best_pts
+                if best_swapped and not achiral_hub and mol.GetNumConformers():
+                    sc_f = scale if scale is not None else (bond_length / 1.5)
+                    conf = mol.GetConformer()
+                    for idx, (px, py) in enumerate(points):
+                        conf.SetAtomPosition(idx, (px / sc_f, -py / sc_f, 0.0))
+                    Chem.WedgeMolBonds(mol, conf)
 
     # Pass 2: General pendant subtree clash pivot (any ring/chain attachment with non-bonded collision)
     for b in mol.GetBonds():
@@ -709,6 +859,80 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
                     best_clear = cl
                     best_pts = cand
             points = best_pts
+    return points
+
+
+def _resolve_2d_pendant_zigzags(mol, xy, bond_length):
+    """Fold acyclic 2-bond terminal chains (hub - CH2 - stub, e.g. N-Bn) laterally outward at a clean
+    120-deg tetrahedral zigzag instead of letting the terminal stub droop vertically below the row."""
+    n = mol.GetNumAtoms()
+    if n < 5:
+        return xy
+    points = list(xy)
+    bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
+    cx_all = sum(p[0] for p in points) / n
+
+    def _pt_seg_dist(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / ((dx * dx + dy * dy) or 1.0)))
+        return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+    for mid_atom in mol.GetAtoms():
+        if mid_atom.GetAtomicNum() != 6 or mid_atom.IsInRing() or mid_atom.GetDegree() != 2:
+            continue
+        if mid_atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+            continue
+        mid = mid_atom.GetIdx()
+        nbs = list(mid_atom.GetNeighbors())
+        b0 = mol.GetBondBetweenAtoms(mid, nbs[0].GetIdx())
+        b1 = mol.GetBondBetweenAtoms(mid, nbs[1].GetIdx())
+        if (b0 is None or b1 is None
+                or b0.GetBondType() != Chem.BondType.SINGLE or b1.GetBondType() != Chem.BondType.SINGLE
+                or b0.GetBondDir() != Chem.BondDir.NONE or b1.GetBondDir() != Chem.BondDir.NONE):
+            continue
+        if nbs[0].GetDegree() == 1 and nbs[1].GetDegree() >= 3:
+            tip, hub = nbs[0].GetIdx(), nbs[1].GetIdx()
+        elif nbs[1].GetDegree() == 1 and nbs[0].GetDegree() >= 3:
+            tip, hub = nbs[1].GetIdx(), nbs[0].GetIdx()
+        else:
+            continue
+        hx, hy = points[hub]
+        mx, my = points[mid]
+        tx, ty = points[tip]
+        a1 = math.atan2(my - hy, mx - hx)
+        cur_ang = math.atan2(ty - my, tx - mx)
+        # Only adjust when the current terminal bond is drooping noticeably vertically (|sin| > 0.65)
+        if abs(math.sin(cur_ang)) <= 0.65:
+            continue
+        other_ys = [points[k][1] for k in range(n) if k != tip]
+        min_oy, max_oy = min(other_ys), max(other_ys)
+        outward_sign = 1.0 if mx >= cx_all else -1.0
+
+        def _cand_score(pt, ang):
+            px, py = pt
+            d_atoms = min(
+                (math.hypot(px - points[k][0], py - points[k][1]) for k in range(n) if k not in (tip, mid)),
+                default=bond_length * 2.0,
+            )
+            d_bonds = min(
+                (_pt_seg_dist(pt, points[u], points[v]) for u, v in bonds if tip not in (u, v) and mid not in (u, v)),
+                default=bond_length * 2.0,
+            )
+            if min(d_atoms, d_bonds) < 0.88 * bond_length:
+                return -1e9
+            y_bloat = max(0.0, py - max_oy) + max(0.0, min_oy - py)
+            return abs(math.cos(ang)) + 0.35 * outward_sign * math.cos(ang) - 0.04 * y_bloat
+
+        best_sc = _cand_score((tx, ty), cur_ang)
+        best_pt = (tx, ty)
+        for delta_deg in (-60.0, 60.0):
+            ang = a1 + math.radians(delta_deg)
+            cand = (mx + bond_length * math.cos(ang), my + bond_length * math.sin(ang))
+            sc = _cand_score(cand, ang)
+            if sc > best_sc + 0.20:
+                best_sc = sc
+                best_pt = cand
+        points[tip] = best_pt
     return points
 
 
@@ -906,7 +1130,8 @@ CELL = {
 
 
 def _cell_metrics(spec):
-    if spec.get('density') == 'compact':
+    density = spec.get('density')
+    if density == 'compact':
         return {
             'pad': 0.72,
             'caption_baseline': 1.85,
@@ -915,6 +1140,17 @@ def _cell_metrics(spec):
             'gap': 11.0,
             'row_gap': 10.0,
             'min_cell_w': 56.0,
+            'compact': True,
+        }
+    if density == 'balanced':
+        return {
+            'pad': 0.90,
+            'caption_baseline': 2.00,
+            'foot_gap': 4.0,
+            'margin': 14.0,
+            'gap': 20.0,
+            'row_gap': 18.0,
+            'min_cell_w': 60.0,
             'compact': True,
         }
     return {
@@ -1605,7 +1841,7 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
     header = spec['header'] if header_dict is None else header_dict
     size = style['font_size']; gap = size * 1.2
     tpl_mol = _template_mol(spec['core_template']) if spec.get('core_template') else None
-    def shape(item, side='substrates'):
+    def shape(item, side='substrates', fallback_ref=None):
         lbl_text = item.get('label') or ''
         lbl_lines = lbl_text.splitlines() if lbl_text else []
         lbl_w = max(
@@ -1615,12 +1851,13 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
         )
         if item.get('text') and not item.get('smiles'):
             return {'item': item, 'text': True, 'w': max(text_width(item['text'], style), lbl_w),
-                    'h': size * 1.6, 'x0': 0.0, 'y0': -size * 0.8, 'dropped': [], 'contracted': []}
+                    'h': size * 1.6, 'x0': 0.0, 'y0': -size * 0.8, 'dropped': [], 'contracted': [], 'dep_skel': None}
         # The general reaction is drawn larger than the grid below it unless coords/bond_scale specify otherwise.
         header_bond = float(style['bond_length']) * bond_scale
         contracted = []
         dropped_tail = set()
         extra_pts = []
+        dep_skel = None
         if item.get('coords') is not None:
             mol = Chem.MolFromSmiles(item['smiles'])
             xy = [(float(px) * header_bond, float(py) * header_bond) for px, py in item['coords']]
@@ -1632,7 +1869,24 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
             if abbr_groups:
                 contracted = _find_contractable_groups(full_mol, abbr_groups=abbr_groups)
                 skel_mol, _o2s, s2o = _skeletonize_for_depiction(full_mol, contracted)
-                _dep_s, skel_xy, _ = molecule_coordinates(skel_mol, header_bond, ref)
+                if ref is None and fallback_ref is not None and side in ('substrates', 'alongside') and skel_mol.GetRingInfo().NumRings() > 0:
+                    try:
+                        xmcs = rdFMCS.FindMCS(
+                            [fallback_ref, skel_mol], timeout=2,
+                            ringMatchesRingOnly=True, completeRingsOnly=True,
+                            bondCompare=rdFMCS.BondCompare.CompareAny,
+                        )
+                        if not xmcs.canceled and xmcs.numAtoms >= 4:
+                            xq = Chem.MolFromSmarts(xmcs.smartsString)
+                            if xq is not None:
+                                xm = skel_mol.GetSubstructMatch(xq)
+                                if sum(1 for idx in xm if skel_mol.GetAtomWithIdx(idx).IsInRing()) >= 3:
+                                    ref = fallback_ref
+                    except Exception:
+                        pass
+                dep_skel, skel_xy, _ = molecule_coordinates(
+                    skel_mol, header_bond, ref, any_bond_order=(ref is fallback_ref and fallback_ref is not None),
+                )
                 xy = [(0.0, 0.0)] * full_mol.GetNumAtoms()
                 for s_idx, o_idx in s2o.items():
                     xy[o_idx] = skel_xy[s_idx]
@@ -1653,7 +1907,25 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
                     extra_pts.append((rx + (reach if rest_on_left else -reach), ry))
                 mol = full_mol
             else:
-                mol, xy, _ = molecule_coordinates(full_mol, header_bond, ref)
+                if ref is None and fallback_ref is not None and side in ('substrates', 'alongside') and full_mol.GetRingInfo().NumRings() > 0:
+                    try:
+                        xmcs = rdFMCS.FindMCS(
+                            [fallback_ref, full_mol], timeout=2,
+                            ringMatchesRingOnly=True, completeRingsOnly=True,
+                            bondCompare=rdFMCS.BondCompare.CompareAny,
+                        )
+                        if not xmcs.canceled and xmcs.numAtoms >= 4:
+                            xq = Chem.MolFromSmarts(xmcs.smartsString)
+                            if xq is not None:
+                                xm = full_mol.GetSubstructMatch(xq)
+                                if sum(1 for idx in xm if full_mol.GetAtomWithIdx(idx).IsInRing()) >= 3:
+                                    ref = fallback_ref
+                    except Exception:
+                        pass
+                mol, xy, _ = molecule_coordinates(
+                    full_mol, header_bond, ref, any_bond_order=(ref is fallback_ref and fallback_ref is not None),
+                )
+                dep_skel = mol
         if spec.get('rmark_in_ring') and header_dict is None:
             xy = _shorten_ring_r_bonds(xy, mol, header_bond)
         if item.get('flip_x'):
@@ -1715,10 +1987,14 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
         slot_w = max(w_mol, lbl_w)
         pad_x = (slot_w - w_mol) / 2.0
         return {'item': item, 'mol': mol, 'xy': xy, 'marks': marks, 'w': slot_w, 'h': max(ys) - min(ys),
-                'x0': min(xs) - pad_x, 'y0': min(ys), 'contracted': contracted}
-    subs = [shape(i, 'substrates') for i in header.get('substrates', [])]
+                'x0': min(xs) - pad_x, 'y0': min(ys), 'contracted': contracted, 'dep_skel': dep_skel}
     prods = [shape(i, 'products') for i in header.get('products', [])]
-    alongs = [shape(i, 'alongside') for i in header.get('alongside', [])]
+    prod_ref = next(
+        (p['dep_skel'] for p in prods if p.get('dep_skel') is not None and p['dep_skel'].GetRingInfo().NumRings() > 0),
+        ref_mol,
+    )
+    subs = [shape(i, 'substrates', fallback_ref=prod_ref) for i in header.get('substrates', [])]
+    alongs = [shape(i, 'alongside', fallback_ref=prod_ref) for i in header.get('alongside', [])]
     above = [caption_runs(t) for t in header.get('above', [])]
     below = [caption_runs(t) for t in header.get('below', [])]
     line = size * 1.48
@@ -2380,7 +2656,8 @@ def create_pages(records,spec,stage,start_index=0):
             row_adv = max(_caption_advance('', size), size * 1.48)
             fam_h = len(fam_items) * row_adv
             mol_right_local = max(cx for cx, _ in p['coords'])
-            beside_tx_off = max(p['width'], mol_right_local + size * 1.35 + 6.0) + 6.0
+            beside_pad = 10.0 if spec.get('density') == 'balanced' else 6.0
+            beside_tx_off = max(p['width'], mol_right_local + size * 1.35 + beside_pad) + beside_pad
             p['family'] = extra
             p['family_beside'] = True
             p['beside_cols'] = all_keys
@@ -2420,7 +2697,8 @@ def create_pages(records,spec,stage,start_index=0):
     manifests=[]; current=None; y=0
     footer='\n'.join(spec.get('footnotes',[]))
     footer=wrap(footer,width-2*margin,style) if footer else ''
-    bottom=height-margin-((footer.count('\n')+1)*size*1.50+14 if footer else 0)
+    foot_top_pad = 18 if band_style == 'overline' else 14
+    bottom=height-margin-((footer.count('\n')+1)*size*1.50+foot_top_pad if footer else 0)
     def new_page():
         index=start_index+len(manifests)
         raw_title=spec['title'] if 'title' in spec else ('Substrate scope' if spec.get('mode','scope')=='scope' else 'Structure–activity relationships')
@@ -2488,14 +2766,17 @@ def create_pages(records,spec,stage,start_index=0):
             is_first_under_header = (not current['rows']) and bool(current.get('header')) and (current['group'] is None)
             if is_first_under_header:
                 rule_y = y - size - 4.0
+                baseline = rule_y + size + 5.0
             else:
-                rule_y = y + 6.0
+                rule_y = y + 8.0
+                use_accent = bool(bcolor) and str(bcolor).upper() not in ('#000000', '#111111', '#222222', '#333333', '#444444')
                 ov_rule = {'type': 'line', 'start': [lx, rule_y], 'end': [width - margin, rule_y],
-                           'style': 'line', **(color_opt if bcolor else {'color': '#444444'})}
+                           'style': 'line', 'line_width': 2.2,
+                           'color': (bcolor if use_accent else '#C8C8C8')}
                 current['objects'].append(ov_rule)
                 current['rules'].append(ov_rule)
+                baseline = rule_y + size + 7.0
             heading = wrap(name, width - lx - margin, style)
-            baseline = rule_y + size + 4.5
             runs = [{**r, 'bold': True, **color_opt} for r in heading_runs(heading)]
             current['objects'].append({'type': 'text', 'text': heading, 'runs': runs,
                                        'position': [lx, baseline], 'size': size})
@@ -2510,7 +2791,7 @@ def create_pages(records,spec,stage,start_index=0):
                 })
                 right_edge = sub_x + text_width(sub_plain, style)
             current['right'] = max(current['right'], right_edge)
-            return baseline + heading.count('\n') * size * 1.45 + size * 0.40 + 8.0
+            return baseline + heading.count('\n') * size * 1.45 + size * 0.45 + (10.0 if is_first_under_header else 11.0)
         if band_style == 'boxed':
             if current['rows']:
                 y += 8.0
@@ -3021,7 +3302,16 @@ def create_pages(records,spec,stage,start_index=0):
         if page['index'] == 0 and sidebar_sep_line is not None:
             sidebar_sep_line['end'][1] = page_bottom
         if foot_lines:
-            foot_top = page_bottom + 14 + size
+            if band_style == 'overline':
+                page['objects'].append({
+                    'type': 'line',
+                    'start': [margin, page_bottom + 8.0],
+                    'end': [page['right'], page_bottom + 8.0],
+                    'style': 'line',
+                    'line_width': 0.8,
+                    'color': '#CCCCCC',
+                })
+            foot_top = page_bottom + foot_top_pad + size
             for fi, (fp, fr) in enumerate(foot_lines):
                 page['objects'].append({
                     'type': 'text',
@@ -3031,7 +3321,7 @@ def create_pages(records,spec,stage,start_index=0):
                     'size': size,
                     **({'runs': fr} if fr else {}),
                 })
-            page_bottom += 14 + len(foot_lines) * size * 1.50
+            page_bottom += foot_top_pad + len(foot_lines) * size * 1.50
         page['height']=math.ceil(page_bottom+margin)
         if spec.get('border'):
             bcol=spec['border'] if isinstance(spec['border'],str) else '#CCCCCC'

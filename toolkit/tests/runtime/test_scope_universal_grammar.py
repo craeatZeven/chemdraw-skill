@@ -1029,3 +1029,246 @@ def test_compact_density_preserves_generous_row_breathing_no_crowding(tmp_path):
             row2_top_y.append(min(float(n.get("p").split()[1]) for n in frag.findall("n") if n.get("p")))
     gap_y = min(row2_top_y) - max(row1_cap_y)
     assert gap_y >= 16.0, f"Row 1 caption to Row 2 top atom gap too cramped: {gap_y:.1f} pt"
+
+
+def test_balanced_density_and_overline_section_and_footnote_dividers(tmp_path):
+    """density='balanced' opens generous inter-molecular breathing; band_style='overline' emits bold section bars and a footnote rule."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "balanced",
+        "band_style": "overline",
+        "width_mm": 280,
+        "columns": 2,
+        "abbreviate": ["Me3SiO", "Ph", "OMe"],
+        "footnotes": ["a Isolated yield.", "b Run at 120 °C."],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "group": "Imine scope", "values": {"yield": "81%"}},
+            {"id": "3ag", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ag", "group": "Imine scope", "values": {"yield": "94%"}},
+            {"id": "3gg", "smiles": "Cc1cc(C)cc(C2(O[Si](C)(C)C)C(=O)N(Cc3ccccc3)C2(c2ccccc2)c2ccccc2)c1", "label": "3gg", "group": "Acylsilane scope", "values": {"yield": "54%"}},
+        ],
+        "sub_schemes": [
+            {
+                "title": "Synthesis of scaffold",
+                "substrates": [{"smiles": "O=C(c1ccccc1)[Si](C)(C)C", "label": "1a"}],
+                "products": [{"smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af"}],
+                "above": ["Pd2(dba)3"],
+                "below": ["Toluene"],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "balanced_div"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    root = _root(rep)
+    page = root.find("page")
+    # Horizontal gap between 3af and 3ag should be generous (>= 18 pt between columns)
+    grid = rep["pages"][0]["grid"]
+    assert grid["gap"] >= 18.0, f"Expected balanced column gap >= 18 pt, got {grid['gap']}"
+    # Check bold overline section divider bars (>= 1.8 pt) above Acylsilane scope and Synthesis of scaffold
+    rules = [a for a in page.findall("arrow") if a.get("ArrowheadHead") == "None"]
+    thick_rules = [a for a in rules if float(a.get("LineWidth") or 0.6) >= 1.8]
+    assert len(thick_rules) >= 2, f"Expected >= 2 thick overline section bars, got {len(thick_rules)}"
+    # Check footnote top divider rule sits between bottom scheme and first footnote
+    foot_t = [t for t in page.findall("t") if "Isolated yield" in "".join(t.itertext())][0]
+    foot_y = float(foot_t.get("p").split()[1])
+    foot_rules = [
+        a for a in rules
+        if foot_y - 30.0 < float(a.get("Tail3D").split()[1]) < foot_y - 4.0
+    ]
+    assert len(foot_rules) >= 1, f"Expected a divider rule above footnotes (y={foot_y:.1f}), found none"
+
+
+def test_canonical_c3_heteroatom_upper_left_and_benzyl_lateral_fold(tmp_path):
+    """On upright 4-rings, C3 heteroatom/silyloxy sits upper-left above horizontal Ph (preserving chirality),
+    3bg/3gg OSiMe3 stays left-tilted rightward-reading, and N-Bn folds laterally outward instead of drooping."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "balanced",
+        "family_layout": "beside",
+        "abbreviate": ["Me3SiO", "Ph", "OMe"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3aa", "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N(c2ccccc2)[C@H]1c1ccccc1", "label": "3aa", "definition": "G = H", "values": {"yield": "70%"}},
+            {"id": "3ab", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@H]2c2ccccc2)cc1", "label": "3ab", "definition": "G = OMe", "drawn_with": "3aa", "values": {"yield": "81%"}},
+            {"id": "3ag", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ag", "values": {"yield": "94%"}},
+            {"id": "3ai", "smiles": "CN(C)N1C(=O)C(O[Si](C)(C)C)(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ai", "values": {"yield": "71%"}},
+            {"id": "3aj", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C12CCCCCC2", "label": "3aj", "values": {"yield": "82%"}},
+            {"id": "3al", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@](C)(c3ccc(C)s3)2)cc1", "label": "3al", "values": {"yield": "78%"}},
+            {"id": "3gg", "smiles": "Cc1cc(C)cc(C2(O[Si](C)(C)C)C(=O)N(Cc3ccccc3)C2(c2ccccc2)c2ccccc2)c1", "label": "3gg", "values": {"yield": "54%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "c3_bn_pose"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    by_cid = {}
+    for g in root.findall("./page/group"):
+        if g.find("fragment") is None:
+            continue
+        ts = ["".join(t.itertext()).strip() for t in g.findall("t")]
+        for cand in ("3aa", "3ag", "3ai", "3aj", "3al", "3gg"):
+            if cand in ts:
+                by_cid[cand] = g.find("fragment")
+                break
+
+    # 1) 3aa, 3ai, 3aj, 3al: Me3SiO sits ABOVE Ph and reads "Me3SiO" (LabelDisplay="Right", never colliding with C=O)
+    for cid in ("3aa", "3ai", "3aj", "3al"):
+        f_m = by_cid[cid]
+        me3_n = [n for n in f_m.findall("n") if "Me3SiO" in "".join(n.itertext()) or "OSiMe3" in "".join(n.itertext())][0]
+        me3_y = float(me3_n.get("p").split()[1])
+        me3_txt = "".join(me3_n.itertext()).strip()
+        assert me3_txt == "Me3SiO", f"Expected leftward Me3SiO on open C3 of {cid}, got {me3_txt!r}"
+        ph_ys = sorted(float(n.get("p").split()[1]) for n in f_m.findall("n") if "".join(n.itertext()).strip() == "Ph")
+        assert me3_y < ph_ys[0] - 5.0, f"Expected Me3SiO above C3-Ph on {cid}: y_Me3SiO={me3_y:.1f}, y_Ph={ph_ys[0]:.1f}"
+
+    # 2) 3al: Kabsch fallback locks central beta-lactam core (C=O top-right, never flipped by N-PMP phenyl!)
+    f_3al = by_cid["3al"]
+    pts_al = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f_3al.findall("n") if n.get("p")}
+    n_ids_al = {n.get("id") for n in f_3al.findall("n") if n.get("Element") == "7"}
+    o_ids_al = {n.get("id") for n in f_3al.findall("n") if n.get("Element") == "8"}
+    adj_al = {}
+    for b in f_3al.findall("b"):
+        adj_al.setdefault(b.get("B"), []).append(b.get("E"))
+        adj_al.setdefault(b.get("E"), []).append(b.get("B"))
+    co_al = None
+    for b in f_3al.findall("b"):
+        if b.get("Order") == "2":
+            u, v = b.get("B"), b.get("E")
+            for c_id, o_id in ((u, v), (v, u)):
+                if o_id in o_ids_al and any(nb in n_ids_al for nb in adj_al.get(c_id, [])):
+                    co_al = (pts_al[c_id], pts_al[o_id])
+    assert co_al is not None
+    assert co_al[1][0] > co_al[0][0] + 3.0 and co_al[1][1] < co_al[0][1] - 3.0, (
+        f"Expected 3al beta-lactam C=O top-right, got C={co_al[0]} -> O={co_al[1]}"
+    )
+
+    # 3) 3ag: N-CH2-Ph extends laterally rightward (not drooping straight down)
+    f_3ag = by_cid["3ag"]
+    pts_ag = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f_3ag.findall("n") if n.get("p")}
+    n_node = [n for n in f_3ag.findall("n") if n.get("Element") == "7"][0]
+    adj_ag = {}
+    for b in f_3ag.findall("b"):
+        adj_ag.setdefault(b.get("B"), []).append(b.get("E"))
+        adj_ag.setdefault(b.get("E"), []).append(b.get("B"))
+    n_id = n_node.get("id")
+    ch2_id = [nb for nb in adj_ag[n_id] if len(adj_ag[nb]) == 2][0]
+    bn_ph_id = [nb for nb in adj_ag[ch2_id] if nb != n_id][0]
+    ch2_x, ch2_y = pts_ag[ch2_id]
+    ph_x, ph_y = pts_ag[bn_ph_id]
+    assert ph_x > ch2_x + 5.0 and ph_y <= ch2_y + 4.0, (
+        f"Expected N-Bn CH2->Ph to fold laterally outward, got CH2=({ch2_x:.1f},{ch2_y:.1f}) -> Ph=({ph_x:.1f},{ph_y:.1f})"
+    )
+
+    # 4) 3gg: OSiMe3 tilts up-left from C3 (x_OSiMe3 < x_C3 - 3 pt) away from C=O and reads "OSiMe3"
+    f_3gg = by_cid["3gg"]
+    pts_gg = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f_3gg.findall("n") if n.get("p")}
+    osi_n = [n for n in f_3gg.findall("n") if "OSiMe3" in "".join(n.itertext()) or "Me3SiO" in "".join(n.itertext())][0]
+    assert "".join(osi_n.itertext()).strip() == "OSiMe3", f"Expected rightward OSiMe3 on 3gg, got {''.join(osi_n.itertext())!r}"
+    assert osi_n.get("LabelDisplay") == "Left"
+    osi_id = osi_n.get("id")
+    c3_id_gg = [b.get("E") if b.get("B") == osi_id else b.get("B") for b in f_3gg.findall("b") if osi_id in (b.get("B"), b.get("E"))][0]
+    assert pts_gg[osi_id][0] < pts_gg[c3_id_gg][0] - 3.0, (
+        f"Expected 3gg OSiMe3 tilted up-left away from C=O: OSiMe3={pts_gg[osi_id]}, C3={pts_gg[c3_id_gg]}"
+    )
+
+
+def test_sub_scheme_aligns_substrates_and_alongside_to_product_and_acylsilane_lr(tmp_path):
+    """In header/sub_schemes: acyclic C=N snaps horizontal, acylsilane puts C left / Si right,
+    and cyclic substrates (2n) + alongside targets (Thienamycin) align to the reaction product's cyclic core."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "balanced",
+        "abbreviate": ["Me3SiO", "SiMe3", "Ph", "CO2Me"],
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {"smiles": "CC(C)=N", "label": "2", "atom_labels": {"0": "R'", "2": "R", "3": "NR''"}},
+            ],
+            "products": [
+                {"smiles": "O=C1NC(C)(C)C1(O)C", "label": "3", "atom_labels": {"2": "NR''", "4": "R'", "5": "R", "7": "SiO", "8": "Ar"}},
+            ],
+            "above": ["cat."],
+        },
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "values": {"yield": "81%"}},
+        ],
+        "sub_schemes": [
+            {
+                "title": "Synthesis of scaffold",
+                "bond_scale": 1.0,
+                "substrates": [
+                    {"smiles": "O=C(c1ccccc1)[Si](C)(C)C", "label": "1a"},
+                    {"smiles": "COC(=O)[C@@H]1CCC(c2ccccc2)=N1", "label": "2n"},
+                ],
+                "products": [
+                    {"smiles": "C[Si](C)(C)O[C@@]1(c2ccccc2)C(=O)N2[C@H](C(=O)OC)CC[C@@]12c1ccccc1", "label": "3an 94%"},
+                ],
+                "alongside": [
+                    {"smiles": "C[C@@H](O)[C@H]1C(=O)N2C(C(=O)O)=C(SCCN)C[C@H]12", "label": "Thienamycin", "abbreviate": ["CO2H"]},
+                ],
+                "above": ["Pd2(dba)3"],
+                "below": ["Toluene"],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "sub_align"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    root = _root(rep)
+    page = root.find("page")
+    top_frags = page.findall("fragment")
+    # Header substrate 2 (first top-level fragment): C=N double bond should be horizontal
+    f_imine = top_frags[0]
+    pts_im = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f_imine.findall("n") if n.get("p")}
+    dbl = [b for b in f_imine.findall("b") if b.get("Order") == "2"][0]
+    p1, p2 = pts_im[dbl.get("B")], pts_im[dbl.get("E")]
+    assert abs(p1[1] - p2[1]) < 2.0, f"Expected horizontal C=N in header imine 2, got {p1} -> {p2}"
+
+    # Sub-scheme 1a (3rd top-level fragment: after header 2 and header 3): Ph left, SiMe3 right
+    f_1a = top_frags[2]
+    ph_1a = [float(n.get("p").split()[0]) for n in f_1a.findall("n") if "".join(n.itertext()).strip() == "Ph"][0]
+    si_1a = [float(n.get("p").split()[0]) for n in f_1a.findall("n") if "Si" in "".join(n.itertext())][0]
+    assert ph_1a < si_1a, f"Expected Ph on left and SiMe3 on right in 1a: Ph_x={ph_1a:.1f}, Si_x={si_1a:.1f}"
+
+    # Sub-scheme 2n (4th top-level fragment): N should be in upper half (aligned to 3an's pyrrolidine ring)
+    f_2n = top_frags[3]
+    ys_2n = [float(n.get("p").split()[1]) for n in f_2n.findall("n") if n.get("p")]
+    n_2n_y = [float(n.get("p").split()[1]) for n in f_2n.findall("n") if n.get("Element") == "7"][0]
+    assert n_2n_y < (min(ys_2n) + max(ys_2n)) / 2.0 + 2.0, (
+        f"Expected 2n N in upper half matching 3an: n_y={n_2n_y:.1f}, range=({min(ys_2n):.1f},{max(ys_2n):.1f})"
+    )
+
+    # Alongside Thienamycin (6th top-level fragment): beta-lactam C=O points top-right matching 3an
+    f_th = top_frags[5]
+    pts_th = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f_th.findall("n") if n.get("p")}
+    # Find the C=O adjacent to N (amide carbonyl of beta-lactam)
+    n_ids_th = {n.get("id") for n in f_th.findall("n") if n.get("Element") == "7"}
+    o_ids_th = {n.get("id") for n in f_th.findall("n") if n.get("Element") == "8"}
+    adj_th = {}
+    for b in f_th.findall("b"):
+        adj_th.setdefault(b.get("B"), []).append((b.get("E"), b.get("Order")))
+        adj_th.setdefault(b.get("E"), []).append((b.get("B"), b.get("Order")))
+    co_found = None
+    for b in f_th.findall("b"):
+        if b.get("Order") == "2":
+            u, v = b.get("B"), b.get("E")
+            for c_id, o_id in ((u, v), (v, u)):
+                if o_id in o_ids_th and any(nb in n_ids_th for nb, _ in adj_th.get(c_id, [])):
+                    co_found = (pts_th[c_id], pts_th[o_id])
+    assert co_found is not None
+    (cx_th, cy_th), (ox_th, oy_th) = co_found
+    assert ox_th > cx_th + 3.0 and oy_th < cy_th - 3.0, (
+        f"Expected Thienamycin beta-lactam C=O top-right matching 3an: C=({cx_th:.1f},{cy_th:.1f}) -> O=({ox_th:.1f},{oy_th:.1f})"
+    )

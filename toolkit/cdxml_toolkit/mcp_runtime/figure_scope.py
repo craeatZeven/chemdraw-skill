@@ -41,7 +41,7 @@ HEADER_ITEM_KEYS = {
 }
 ROW_ALIGNS = ("left", "center", "justify")
 BAND_STYLES = ("rule", "pill", "boxed", "overline")
-DENSITIES = ("standard", "compact")
+DENSITIES = ("standard", "compact", "balanced")
 NOTE_POSITIONS = ("below", "above")
 FAMILY_LAYOUTS = ("below", "beside")
 BAND_DIVIDERS = ("none", "solid", "dashed")

@@ -1700,9 +1700,39 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
     head.set("NodeType", "Fragment")
     head.append(ET.fromstring(_inner_fragment(expansion, (ax, ay), (nx, ny), ids)))
     blen_here = math.hypot(ax - nx, ay - ny) or 14.4
-    # Upward bonds within ~30° of vertical (-120°..-60°) read naturally left-to-right (e.g. OSiMe3)
-    # into the open V-gap above the core, while leftward bonds (-135°..180°) read right-to-left (Me3SiO, F3C).
-    rest_on_left = (nx <= ax) or (ay < ny and (nx - ax) <= 0.55 * blen_here)
+    # On upward bonds (-125°..-55°), check both left and right text corridors so labels flow
+    # into the open side (e.g. OSiMe3 rightward away from a left aryl ring in 3bg/3gg, or Me3SiO
+    # leftward away from a right carbonyl C=O in 3ai/3aj/3ak).
+    if ay < ny and abs(ax - nx) <= 0.65 * blen_here:
+        outside_nbs = {
+            (b.get("E") if b.get("B") == outside_id else b.get("B"))
+            for b in frag_el.findall("b")
+            if outside_id in (b.get("B"), b.get("E"))
+        }
+        left_blocked = False
+        right_blocked = False
+        for other in frag_el.findall("n"):
+            oid = other.get("id")
+            if other is head or oid == outside_id or oid in group_ids:
+                continue
+            if not other.get("p"):
+                continue
+            ox, oy = _point(other)
+            if abs(oy - ay) <= 0.65 * blen_here:
+                # Only non-hub-adjacent atoms (e.g. ortho/meta carbons of a multi-atom left aryl ring)
+                # block the leftward corridor; a sibling 1-bond stub (like C3-Ph) sits below the label.
+                if ox < ax - 0.35 * blen_here and oid not in outside_nbs:
+                    left_blocked = True
+                elif ox > ax + 0.35 * blen_here:
+                    right_blocked = True
+        if left_blocked:
+            rest_on_left = True
+        elif right_blocked:
+            rest_on_left = False
+        else:
+            rest_on_left = (ax > nx + 0.15 * blen_here)
+    else:
+        rest_on_left = (nx <= ax)
     text = left_label if rest_on_left else right_label
     sibling_sizes = [
         float(s.get("size"))
