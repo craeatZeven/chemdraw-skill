@@ -55,7 +55,7 @@ Pass args via `cdx.py call tool --args args.json` (`--json` in bash; `--out new.
 | Substrate scope, SAR, table-driven updates | [Data-driven figures](references/data-driven-figures.md) |
 | Office extraction/embedding; LCMS/NMR (`.mzML`/`.raw`, `IS`, `lcms_plate`), RDF, lab books | Office / Analysis in [workflow router](references/workflow-router.md) |
 | Processed spectra (`Bruker/JCAMP/JEOL/Varian`, `inset_region`, `stack_nmr`, `lcms_plate`), plots, mechanisms | [Scientific workflows](references/scientific-workflows.md) |
-| TLC, apparatus, instruments | [Laboratory drawings](references/native-laboratory-drawings.md) |
+| TLC, apparatus, instruments, local ChemDraw `.ctp`/`.cds`/Nicknames templates | [Laboratory & native templates](references/native-laboratory-drawings.md) (`cdx.py templates`) |
 | Energy profile, Born-Haber, Jablonski, MO, ligand field, Lewis, crystal, phase, flowchart | [Diagrams](references/diagrams.md) |
 | Atom indices, CIP, MCS or stereo enumeration | [RDKit workbench](references/rdkit-workbench.md) |
 | Formula, masses, logP, balance, stoichiometry grid, HRMS, SI tables, mapping, export, naming | [Chemistry reports](references/chemistry-reports.md) |

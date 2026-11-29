@@ -981,6 +981,62 @@ def cmd_styles(ns):
     return 0
 
 
+def cmd_templates(ns):
+    """Discover local ChemDraw .cds/.ctp/Nicknames libraries and extract core templates."""
+    from cdxml_toolkit.templates.chemdraw_library import (
+        discover_chemdraw_templates,
+        extract_template_structures,
+        load_nickname_definition,
+        template_page_to_core_template,
+    )
+    action = ns.action or 'list'
+    if action == 'list':
+        info = discover_chemdraw_templates(ns.items_dir)
+        if ns.json:
+            print(json.dumps(info, indent=2, ensure_ascii=False))
+            return 0
+        if not info['available']:
+            print('ChemDraw Items directory not found on this host (set CHEMDRAW_ITEMS_DIR or install ChemDraw).')
+            return 0
+        print(f"ChemDraw Items: {info['items_dir']}")
+        print(f"Style sheets (.cds):        {len(info['style_sheets'])}")
+        print(f"Structure templates (.ctp): {len(info['structure_templates'])} "
+              f"({', '.join(info['structure_templates'])})")
+        print(f"Artwork templates (.ctp):   {len(info['artwork_templates'])} "
+              f"({', '.join(info['artwork_templates'])})")
+        print(f"Nicknames (.cdxml):         {len(info['nicknames'])}")
+        return 0
+    if action == 'nickname':
+        if not ns.target:
+            raise SystemExit('templates nickname requires NAME (e.g. cdx.py templates nickname PMB)')
+        defn = load_nickname_definition(ns.target, items_dir=ns.items_dir)
+        if defn is None:
+            raise SystemExit(f'Nickname {ns.target!r} not found or not a single-attachment fragment.')
+        smarts, expansion, left_label, right_label = defn
+        print(json.dumps({
+            'name': left_label,
+            'smarts': smarts,
+            'expansion': expansion,
+            'left_label': left_label,
+            'right_label': right_label,
+        }, indent=2, ensure_ascii=False))
+        return 0
+    if action == 'inspect':
+        if not ns.target:
+            raise SystemExit('templates inspect requires a converted .cdxml template path')
+        entries = extract_template_structures(ns.target)
+        print(json.dumps({'path': str(Path(ns.target).resolve()), 'structures': entries},
+                         indent=2, ensure_ascii=False))
+        return 0
+    if action == 'core-template':
+        if not ns.target:
+            raise SystemExit('templates core-template requires a converted .cdxml template path')
+        tpl = template_page_to_core_template(ns.target, page_index=ns.page, fragment_index=ns.fragment)
+        print(json.dumps(tpl, indent=2, ensure_ascii=False))
+        return 0
+    raise SystemExit(f'Unknown templates action: {action}')
+
+
 def _markush_render(source, png):
     """Native render for the Markush driver, through the worker (native lock, timeout)."""
     result = _worker('render_to_png', {'output_path': str(png)}, [str(source)])
@@ -1612,6 +1668,16 @@ def main(argv=None):
     s.add_argument('preset', nargs='?', help='print one preset or house-style card as JSON')
     s.add_argument('--json', action='store_true', help='print all presets and house styles as JSON')
     s.set_defaults(fn=cmd_styles)
+    s = sub.add_parser('templates', help='discover local ChemDraw .cds/.ctp/Nicknames templates and extract '
+                                       'core_template scaffolds: cdx.py templates [list|nickname|inspect|core-template]')
+    s.add_argument('action', nargs='?', default='list',
+                   choices=['list', 'nickname', 'inspect', 'core-template'])
+    s.add_argument('target', nargs='?', help='nickname name or converted .cdxml template path')
+    s.add_argument('--page', type=int, default=0, help='0-based page index for core-template')
+    s.add_argument('--fragment', type=int, default=0, help='0-based fragment index for core-template')
+    s.add_argument('--items-dir', help='override local ChemDraw Items directory')
+    s.add_argument('--json', action='store_true', help='print JSON output')
+    s.set_defaults(fn=cmd_templates)
     s = sub.add_parser('chemscript-info')  # maintainer/diagnostic: ChemScript reading of a saved file
     s.add_argument('source')
     s.add_argument('--timeout', type=int, default=120)

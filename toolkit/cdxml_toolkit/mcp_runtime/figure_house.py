@@ -23,7 +23,7 @@ from ..overlay_geometry import (CLOSED_DASHED_CURVE, GENERIC_RING_CLEARANCE, OVE
                                 overlay_curve_points)  # noqa: F401  (OVERLAY_PAD re-exported)
 from ..chemdraw.style_presets import style_preset
 from ..publication.house_styles import (
-    ABBREVIATIONS, APPLIED_FIGURE_CONVENTIONS, CONVENTION_KEYS, HouseStyle, group_name,
+    ABBREVIATIONS, APPLIED_FIGURE_CONVENTIONS, CONVENTION_KEYS, HouseStyle, group_name, resolve_abbreviation,
 )
 from ..render import renderer
 
@@ -550,7 +550,7 @@ def species_style_errors(entry: Mapping) -> list[str]:
         if not isinstance(groups, list):
             errors.append(f"Species {ident}: abbreviate must be a list of group names, or [] for none.")
         else:
-            bad = [g for g in groups if group_name(str(g)) not in ABBREVIATIONS]
+            bad = [g for g in groups if resolve_abbreviation(str(g)) is None]
             if bad:
                 errors.append(f"Species {ident}: abbreviate names unknown groups {bad}; known: {', '.join(ABBREVIATIONS)}")
     return errors
@@ -1613,10 +1613,17 @@ def _abbreviate(
 ) -> int:
     used: set[int] = set()
     count = 0
-    groups = list(dict.fromkeys(group_name(g) for g in groups))
-    order = sorted(groups, key=lambda g: -Chem.MolFromSmarts(ABBREVIATIONS[g][0]).GetNumAtoms())
+    resolved: dict[str, tuple[str, str, str, str]] = {}
+    for raw in groups:
+        key = group_name(raw)
+        if key in resolved:
+            continue
+        spec = resolve_abbreviation(raw)
+        if spec is not None:
+            resolved[key] = spec
+    order = sorted(resolved, key=lambda g: -Chem.MolFromSmarts(resolved[g][0]).GetNumAtoms())
     for name in order:
-        smarts, expansion, left_label, right_label = ABBREVIATIONS[name]
+        smarts, expansion, left_label, right_label = resolved[name]
         for match in src.GetSubstructMatches(Chem.MolFromSmarts(smarts)):
             group = set(match)
             if group & used or any(nodes[i].get("NodeType") == "Fragment" for i in match):
@@ -1666,19 +1673,25 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
     rest_on_left = nx <= ax
     text = left_label if rest_on_left else right_label
     width = _label_width(text)
-    # The attachment character (first for a right-flowing label, last for a
-    # left-flowing one) is centred on the node. No LabelDisplay attribute is
-    # written: with one, desktop ChemDraw re-anchors the label one bond
-    # length towards the neighbour; without one it keeps this position but
-    # spells a left-flowing label its own way (CO2Me rather than MeO2C),
-    # which Clean Up in ChemDraw corrects.
-    tx = ax - _char_width(text[0]) / 2 if rest_on_left else ax + _char_width(text[-1]) / 2 - width
-    just = "Left" if rest_on_left else "Right"
-    t = ET.SubElement(head, "t", {
-        "id": str(ids.next()), "p": f"{tx:.2f} {ay + 3.52:.2f}",
-        "BoundingBox": f"{tx:.2f} {ay - 7.52:.2f} {tx + width:.2f} {ay:.2f}",
-        "LabelJustification": just, "LabelAlignment": just,
-    })
+    if rest_on_left:
+        head.attrib.pop("LabelDisplay", None)
+        tx = ax - _char_width(text[0]) / 2
+        t = ET.SubElement(head, "t", {
+            "id": str(ids.next()), "p": f"{tx:.2f} {ay + 3.52:.2f}",
+            "BoundingBox": f"{tx:.2f} {ay - 7.52:.2f} {tx + width:.2f} {ay:.2f}",
+            "LabelJustification": "Left", "LabelAlignment": "Left",
+        })
+    else:
+        # Left-flowing abbreviations (e.g. F3C, MeO, MeO2C) carry LabelDisplay="Right" on
+        # the node and anchor <t> at the node's own x so desktop ChemDraw preserves the
+        # reversed spelling and attaches the bond cleanly to the rightmost attachment atom.
+        head.set("LabelDisplay", "Right")
+        bx = ax + _char_width(text[-1]) / 2 - width
+        t = ET.SubElement(head, "t", {
+            "id": str(ids.next()), "p": f"{ax:.2f} {ay + 3.52:.2f}",
+            "BoundingBox": f"{bx:.2f} {ay - 7.52:.2f} {bx + width:.2f} {ay:.2f}",
+            "LabelJustification": "Right", "LabelAlignment": "Right",
+        })
     s = ET.SubElement(t, "s", {"font": ACS_LABEL_FONT, "size": str(ACS_LABEL_SIZE), "color": color or "0",
                                "face": ACS_LABEL_FACE})
     s.text = text

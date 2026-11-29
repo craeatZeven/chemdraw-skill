@@ -689,11 +689,11 @@ def _parse_group_definition(text):
     label, rhs = m.group(1), m.group(2)
     if rhs in _SIMPLE_SHORTHAND_COUNTS:
         return label, dict(_SIMPLE_SHORTHAND_COUNTS[rhs])
-    from .house_styles import ABBREVIATIONS, group_name
-    g = group_name(_DEF_SYNONYMS.get(rhs, rhs))
-    if g not in ABBREVIATIONS:
+    from .house_styles import resolve_abbreviation
+    spec_def = resolve_abbreviation(_DEF_SYNONYMS.get(rhs, rhs))
+    if spec_def is None:
         return None
-    mol = Chem.MolFromSmiles('*' + ABBREVIATIONS[g][1])
+    mol = Chem.MolFromSmiles('*' + spec_def[1])
     if mol is None:
         return None
     counts = {}
@@ -991,14 +991,14 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
             else:
                 xs.extend([px - max(size * 0.35, lw - size * 0.2), px + size * 0.35])
             ys.extend([py - size * 0.5, py + size * 0.5])
-        for _, start, end, (tx, ty), align, label, _edge, _att in marks.values():
+        for _, start, end, (tx, ty), align, label, _edge, _att, *_extra in marks.values():
             label_width = text_width(label, style)
             lx = tx - {'Right': label_width, 'Center': label_width / 2, 'Left': 0}[align]
             xs.extend([start[0], end[0], lx, lx + label_width]); ys.extend([start[1], end[1], ty - size, ty])
         w_mol = max(xs) - min(xs)
         slot_w = max(w_mol, lbl_w)
         pad_x = (slot_w - w_mol) / 2.0
-        return {'item': item, 'xy': xy, 'marks': marks, 'w': slot_w, 'h': max(ys) - min(ys),
+        return {'item': item, 'mol': mol, 'xy': xy, 'marks': marks, 'w': slot_w, 'h': max(ys) - min(ys),
                 'x0': min(xs) - pad_x, 'y0': min(ys)}
     subs = [shape(i, 'substrates') for i in header.get('substrates', [])]
     prods = [shape(i, 'products') for i in header.get('products', [])]
@@ -1035,8 +1035,23 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
         if s['item'].get('color'):
             mol_obj['color'] = s['item']['color']
         objects.append(mol_obj)
-        for index, (nickname, r_pos, va_pos, _pos, align, label, _edge, attach_indices) in s['marks'].items():
-            anchor_x, anchor_y = s['xy'][attach_indices[0]]
+        for index, (nickname, r_pos, va_pos, _pos, align, label, edge_coords, attach_indices) in s['marks'].items():
+            anchor_idx = attach_indices[0]
+            anchor_x, anchor_y = s['xy'][anchor_idx]
+            ring_indices = None
+            edge_indices = None
+            smol = s.get('mol')
+            if smol is not None:
+                ring_info = smol.GetRingInfo()
+                rings = [list(r) for r in ring_info.AtomRings() if anchor_idx in r]
+                if len(rings) == 1 and len(rings[0]) == 6 and all(smol.GetAtomWithIdx(k).GetIsAromatic() for k in rings[0]):
+                    ring_indices = rings[0]
+                    bx, by = edge_coords[2], edge_coords[3]
+                    other_idx = min(
+                        (k for k in ring_indices if k != anchor_idx),
+                        key=lambda k: math.hypot(s['xy'][k][0] - bx, s['xy'][k][1] - by),
+                    )
+                    edge_indices = (anchor_idx, other_idx)
             hidden_marks.setdefault(key, {})[index] = {
                 'nickname': nickname,
                 'label': label,
@@ -1044,6 +1059,8 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
                 'r_off': (r_pos[0] - anchor_x, r_pos[1] - anchor_y),
                 'va_off': (va_pos[0] - anchor_x, va_pos[1] - anchor_y),
                 'attach_indices': attach_indices,
+                'ring_indices': ring_indices,
+                'edge_indices': edge_indices,
                 'size': size,
                 'color': spec.get('header_mark_color') or s['item'].get('color'),
             }
@@ -1098,6 +1115,49 @@ def _ensure_cdxml_color(root, hex_color):
     return str(len(entries) + 2)
 
 
+def _ensure_crossed_ring_edge_double(fragment, atoms, ring_indices, edge_indices):
+    """Flip a 6-membered aromatic ring's Kekule alternation when a VariableAttachment crosses a single bond.
+
+    Flipping strictly alternating (1, 2, 1, 2, 1, 2) ring bonds preserves every ring atom's valence
+    (1 + 2 = 3 on every vertex, fused or unfused) and puts the double bond directly under the R mark.
+    """
+    if not ring_indices or len(ring_indices) != 6 or not edge_indices or len(edge_indices) != 2:
+        return
+    bond_by_pair = {frozenset((b.get('B'), b.get('E'))): b for b in fragment.findall('b')}
+    edge_key = frozenset((atoms[edge_indices[0]].get('id'), atoms[edge_indices[1]].get('id')))
+    crossed = bond_by_pair.get(edge_key)
+    if crossed is None or crossed.get('Order') == '2':
+        return
+    ring_bonds = []
+    for i in range(6):
+        u_id = atoms[ring_indices[i]].get('id')
+        v_id = atoms[ring_indices[(i + 1) % 6]].get('id')
+        b = bond_by_pair.get(frozenset((u_id, v_id)))
+        if b is None:
+            return
+        ring_bonds.append(b)
+    orders = [2 if b.get('Order') == '2' else 1 for b in ring_bonds]
+    if orders not in ([1, 2, 1, 2, 1, 2], [2, 1, 2, 1, 2, 1]):
+        return
+    pts = {n.get('id'): tuple(map(float, n.get('p').split()[:2])) for n in atoms if n.get('p')}
+    ring_pts = [pts[atoms[i].get('id')] for i in ring_indices if atoms[i].get('id') in pts]
+    if len(ring_pts) != 6:
+        return
+    cx = sum(p[0] for p in ring_pts) / 6.0
+    cy = sum(p[1] for p in ring_pts) / 6.0
+    for b, order in zip(ring_bonds, orders):
+        if order == 2:
+            b.attrib.pop('Order', None)
+            b.attrib.pop('DoublePosition', None)
+        else:
+            b.set('Order', '2')
+            bp = pts.get(b.get('B'))
+            ep = pts.get(b.get('E'))
+            if bp is not None and ep is not None:
+                cross = (ep[0] - bp[0]) * (cy - bp[1]) - (ep[1] - bp[1]) * (cx - bp[0])
+                b.set('DoublePosition', 'Left' if cross > 0 else 'Right')
+
+
 def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=None, paint_bond=True):
     """Convert aromatic ring header R marks into native ChemDraw VariableAttachment nodes.
 
@@ -1111,6 +1171,8 @@ def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=
     if next_id is None:
         next_id = max((int(n.get('id', '0')) for n in (root if root is not None else page).iter()
                        if str(n.get('id', '')).isdigit()), default=1000) + 1
+    next_z = max((int(n.get('Z', '0')) for n in (root if root is not None else page).iter()
+                  if str(n.get('Z', '')).isdigit()), default=0) + 1
     for key, marks in hidden_marks.items():
         fragment = page.find(f"fragment[@id='{object_ids[key]}']")
         # The renderer writes these explicit-coordinate fragments in input atom order.
@@ -1132,10 +1194,16 @@ def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=
                 va_x, va_y = info['va_pos']
                 r_x, r_y = info['r_pos']
             att_ids = ' '.join(atoms[i].get('id') for i in info['attach_indices'])
-            # Insert VariableAttachment node inside the same fragment before the bonds.
+            # Insert VariableAttachment node inside the same fragment before the bonds,
+            # and give the VariableAttachment node, R bond, and R label the highest Z-order
+            # so ChemDraw always draws the R bond in front of the crossed ring bond.
+            va_z = str(next_z); next_z += 1
+            bond_z = str(next_z); next_z += 1
+            atom_z = str(next_z); next_z += 1
             va_node = ET.Element('n', {
                 'id': va_id,
                 'p': f'{va_x:.2f} {va_y:.2f}',
+                'Z': va_z,
                 'NodeType': 'VariableAttachment',
                 'Attachments': att_ids,
             })
@@ -1143,18 +1211,26 @@ def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=
             fragment.insert(first_bond_pos, va_node)
             # Reposition visible GenericNickname R node outside the crossed ring edge.
             atom.set('p', f'{r_x:.2f} {r_y:.2f}')
+            atom.set('Z', atom_z)
             atom.attrib.pop('Visible', None)
             color_idx = _ensure_cdxml_color(root, info.get('color')) if root is not None else None
             if color_idx:
                 atom.set('color', color_idx)
                 if paint_bond:
                     bond.set('color', color_idx)
-            # Rewire the bond from the single ring carbon to the VariableAttachment node.
+            # Rewire the bond from the single ring carbon to the VariableAttachment node
+            # and move it last in XML + Z-order so it stays on top of every ring bond.
             if bond.get('B') == atom_id:
                 bond.set('E', va_id)
             else:
                 bond.set('B', va_id)
+            bond.set('Z', bond_z)
             bond.attrib.pop('Visible', None)
+            fragment.remove(bond)
+            fragment.append(bond)
+            _ensure_crossed_ring_edge_double(
+                fragment, atoms, info.get('ring_indices'), info.get('edge_indices')
+            )
             label_el = atom.find('t')
             if label_el is None:
                 label_el = ET.SubElement(atom, 't')
@@ -1179,6 +1255,7 @@ def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=
             label_el.set('p', f'{r_x:.2f} {r_y + size * 0.35:.2f}')
             label_el.set('LabelJustification', info.get('align', 'Auto'))
             label_el.set('InterpretChemically', 'no')
+            label_el.attrib.pop('BoundingBox', None)
             label_el.attrib.pop('Visible', None)
             for s in old_runs:
                 label_el.remove(s)
@@ -1253,16 +1330,21 @@ def prepare(records,spec):
         # (e.g. Boc, CF3, OMe) so bulky protecting groups do not force premature row wrapping.
         abbr_groups = (spec.get('abbreviate_by_id') or {}).get(record['compound_id'])
         if abbr_groups:
-            from .house_styles import ABBREVIATIONS, group_name
-            canon = [group_name(str(g)) for g in abbr_groups]
-            canon = [g for g in dict.fromkeys(canon) if g in ABBREVIATIONS]
-            if canon:
-                order = sorted(canon, key=lambda g: -Chem.MolFromSmarts(ABBREVIATIONS[g][0]).GetNumAtoms())
+            from .house_styles import group_name, resolve_abbreviation
+            resolved_abbr = {}
+            for g in abbr_groups:
+                key = group_name(str(g))
+                if key not in resolved_abbr:
+                    spec_def = resolve_abbreviation(str(g))
+                    if spec_def is not None:
+                        resolved_abbr[key] = spec_def
+            if resolved_abbr:
+                order = sorted(resolved_abbr, key=lambda g: -Chem.MolFromSmarts(resolved_abbr[g][0]).GetNumAtoms())
                 used_abbr = set(named['atoms']) if named else set()
                 dropped_tail = set()
                 extra_pts = []
                 for gname in order:
-                    smarts, _exp, left_lbl, right_lbl = ABBREVIATIONS[gname]
+                    smarts, _exp, left_lbl, right_lbl = resolved_abbr[gname]
                     pat = Chem.MolFromSmarts(smarts)
                     if pat is None:
                         continue

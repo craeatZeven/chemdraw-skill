@@ -55,3 +55,19 @@ cdx.py py -m cdxml_toolkit.scientific tlc --spec tlc.json --output tlc.cdxml
 Use measured or explicitly illustrative Rf values. Do not infer purity from spot intensity. For image measurement, calibrate the origin and solvent front along the same development axis, then project each spot onto that axis. Preserve lane order and distinguish co-spots from separate samples.
 
 Verify the saved XML contains native plate, lane and spot objects, and inspect the native preview. TLC spot dimensions use raw 16.16 coordinate values in CDXML; the helper converts point dimensions to this representation. Do not replace native spots with generic ellipses to work around serialization errors.
+
+## Local ChemDraw structure templates (`.ctp`), style sheets (`.cds`), and `Nicknames`
+
+On hosts with a licensed desktop ChemDraw installation, `cdx.py templates` discovers the local `ChemDraw Items` library (override with `CHEMDRAW_ITEMS_DIR`) without bundling proprietary vendor files:
+
+```console
+cdx.py templates list [--json]
+cdx.py templates nickname PMB
+cdx.py templates inspect Bicyclics.cdxml
+cdx.py templates core-template Bicyclics.cdxml --page 0 --fragment 0
+```
+
+- **Style sheets (`.cds`)**: built-in journal presets (`cdx.py styles`) mirror stock `.cds` parameters cross-platform; `cdxml_toolkit.chemdraw.style_sheet` reads any local `.cds` binary directly.
+- **Structure palettes (`.ctp`)**: palettes such as `Aromatics.ctp`, `Bicyclics.ctp`, `Conformers.ctp`, `Cp Rings.ctp`, `Hexoses.ctp`, `Metallocenes.ctp`, `Polyhedra.ctp`, and `Supramolecules.ctp` are native CDX files. Copy one to a working `.cdx`, convert with `cdx.py call convert_cdx_cdxml`, inspect its structures with `cdx.py templates inspect FILE.cdxml`, and export any scaffold as a unit-bond `core_template` JSON (`{smiles, coords}`) via `cdx.py templates core-template FILE.cdxml --page N` for `draw_figure` (`kind: "scope"`).
+- **Nicknames (`Nicknames/*.cdxml`)**: single-attachment nickname files (e.g. `PMB`, `MOM`, `Fmoc`, `SEM`, `Trt`, `Cy`, `Ad`, `C7H15`) are resolved automatically as a local fallback whenever `abbreviate` names a group outside the built-in table; hosts without ChemDraw fall back cleanly to the built-in table.
+

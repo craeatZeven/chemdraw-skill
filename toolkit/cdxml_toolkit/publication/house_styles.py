@@ -209,6 +209,16 @@ def group_name(name: str) -> str:
     """The table name of an abbreviation, resolving accepted spellings."""
     return GROUP_ALIASES.get(name, name)
 
+
+def resolve_abbreviation(name: str) -> tuple[str, str, str, str] | None:
+    """Resolve an abbreviation from built-in ABBREVIATIONS first, then local ChemDraw Nicknames/*.cdxml."""
+    canon = group_name(name)
+    if canon in ABBREVIATIONS:
+        return ABBREVIATIONS[canon]
+    from ..templates.chemdraw_library import load_nickname_definition
+
+    return load_nickname_definition(name)
+
 _SLUG = re.compile(r"^_?[a-z0-9]+(?:_[a-z0-9]+)*$")
 _HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
 

@@ -174,7 +174,7 @@ def _validate(brief: dict) -> list[str]:
         if not isinstance(groups, list):
             errors.append("abbreviate must be a list of group names, or [] for none.")
         else:
-            bad = [g for g in groups if figure_house.group_name(str(g)) not in figure_house.ABBREVIATIONS]
+            bad = [g for g in groups if figure_house.resolve_abbreviation(str(g)) is None]
             if bad:
                 errors.append(
                     f"abbreviate names unknown groups {bad}; known: {', '.join(figure_house.ABBREVIATIONS)}"

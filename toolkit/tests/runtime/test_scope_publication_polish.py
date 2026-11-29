@@ -1447,3 +1447,128 @@ def test_header_wide_substrate_label_clears_arrow_conditions(tmp_path):
     rep = draw_figure(brief, output_path=str(tmp_path / "wide_hdr_lbl"))
     assert rep["ok"] is True, rep.get("errors")
     assert rep["checks_passed"] is True, rep.get("warnings")
+
+
+def test_header_variable_attachment_bond_z_order_above_ring_bonds(tmp_path):
+    """VariableAttachment R-group bonds must always draw in front of crossed ring bonds."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {"smiles": "Nc1ccc([*:1])cc1I", "label": "1a–d"},
+                {"smiles": "ClCC(=O)N[*:2]", "label": "2a–r"},
+            ],
+            "products": [
+                {"smiles": "O=C(N[*:2])c1nc2cc([*:1])ccc2s1", "label": "3a–t"},
+            ],
+            "above": ["Cu(OAc)2"],
+            "below": ["H2O, 100 °C"],
+        },
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3a", "values": {"yield": "64%"}},
+            {"id": "3b", "smiles": "COc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3b", "values": {"yield": "63%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "va_zorder"))
+    assert rep["ok"] is True, rep.get("errors")
+    root = _root(rep)
+    va_frags = [
+        frag for frag in root.iter("fragment")
+        if any(n.get("NodeType") == "VariableAttachment" for n in frag.findall("n"))
+    ]
+    assert len(va_frags) == 2
+    for frag in va_frags:
+        va_ids = {n.get("id") for n in frag.findall("n") if n.get("NodeType") == "VariableAttachment"}
+        bonds = frag.findall("b")
+        va_bonds = [b for b in bonds if b.get("B") in va_ids or b.get("E") in va_ids]
+        other_bonds = [b for b in bonds if b not in va_bonds]
+        assert va_bonds and other_bonds
+        max_other_z = max(int(b.get("Z", "0")) for b in other_bonds)
+        for vb in va_bonds:
+            assert int(vb.get("Z", "0")) > max_other_z, (
+                f"VariableAttachment bond {vb.get('id')} has Z={vb.get('Z')} <= ring bond max Z={max_other_z}"
+            )
+            assert bonds[-1] is vb or vb in bonds[-len(va_bonds):]
+
+
+def test_header_variable_attachment_crosses_aromatic_double_bond(tmp_path):
+    """A VariableAttachment R bond crossing a 6-membered aromatic ring flips Kekule alternation so it crosses a double bond."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {"smiles": "Nc1ccc([*:1])cc1I", "label": "1a–d"},
+                {"smiles": "ClCC(=O)N[*:2]", "label": "2a–r"},
+            ],
+            "products": [
+                {"smiles": "O=C(N[*:2])c1nc2cc([*:1])ccc2s1", "label": "3a–t"},
+            ],
+            "above": ["Cu(OAc)2"],
+            "below": ["H2O, 100 °C"],
+        },
+        "species": [
+            {"id": "3a", "smiles": "Cc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3a", "values": {"yield": "64%"}},
+            {"id": "3b", "smiles": "COc1ccc(NC(=O)c2nc3ccccc3s2)cc1", "label": "3b", "values": {"yield": "63%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "va_double_bond"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+
+    def _seg_intersect(a, b, c, d):
+        def ccw(p, q, r):
+            return (r[1] - p[1]) * (q[0] - p[0]) > (q[1] - p[1]) * (r[0] - p[0])
+        return ccw(a, c, d) != ccw(b, c, d) and ccw(a, b, c) != ccw(a, b, d)
+
+    va_frags = [
+        frag for frag in root.iter("fragment")
+        if any(n.get("NodeType") == "VariableAttachment" for n in frag.findall("n"))
+    ]
+    assert len(va_frags) == 2
+    for frag in va_frags:
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+        va_ids = {n.get("id") for n in frag.findall("n") if n.get("NodeType") == "VariableAttachment"}
+        bonds = frag.findall("b")
+        va_bond = next(b for b in bonds if b.get("B") in va_ids or b.get("E") in va_ids)
+        va_seg = (pts[va_bond.get("B")], pts[va_bond.get("E")])
+        crossed = [
+            b for b in bonds
+            if b is not va_bond and _seg_intersect(va_seg[0], va_seg[1], pts[b.get("B")], pts[b.get("E")])
+        ]
+        assert len(crossed) == 1
+        assert crossed[0].get("Order") == "2", f"Crossed ring bond {crossed[0].get('id')} is not Order=2"
+        assert crossed[0].get("DoublePosition") in ("Left", "Right")
+
+
+def test_left_flowing_abbreviated_group_sets_label_display_right_at_node(tmp_path):
+    """Left-flowing contracted abbreviations (e.g. ortho-F3C in 3k) set LabelDisplay='Right' anchored at the node so ChemDraw keeps F3C bonded to C."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "abbreviate": ["CF3"],
+        "species": [
+            {"id": "3k", "smiles": "O=C(Nc1ccccc1C(F)(F)F)c1nc2ccccc2s1", "label": "3k", "values": {"yield": "63%"}},
+            {"id": "3l", "smiles": "O=C(Nc1ccc(C(F)(F)F)cc1)c1nc2ccccc2s1", "label": "3l", "values": {"yield": "58%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "f3c_right_display"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    f3c_nodes = [
+        n for n in root.iter("n")
+        if n.get("NodeType") == "Fragment" and "".join(n.find("t").itertext()) == "F3C"
+    ]
+    assert f3c_nodes, "Expected at least one left-flowing F3C contracted node"
+    for n in f3c_nodes:
+        assert n.get("LabelDisplay") == "Right"
+        nx = float(n.get("p").split()[0])
+        tx = float(n.find("t").get("p").split()[0])
+        assert abs(tx - nx) < 0.1, f"Right-displayed label must anchor at node x={nx}, got tx={tx}"
+
+
