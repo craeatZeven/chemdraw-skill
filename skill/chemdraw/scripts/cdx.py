@@ -675,6 +675,8 @@ _DRAW_SCHEMAS = {
                 'title': {'type': 'string', 'description': 'Pass "" to omit the top title when starting with a general reaction header'},
                 'style': {'type': 'string'},
                 'font_size': {'type': 'number', 'minimum': 6, 'maximum': 18, 'description': 'Override preset text size in points'},
+                'bond_length': {'type': 'number', 'minimum': 8, 'maximum': 24, 'description': 'Override preset bond length in points'},
+                'density': {'enum': ['standard', 'compact'], 'description': '"compact" tightens margins/padding/gaps and shrink-wraps fixed columns for journal-dense figures'},
                 'core_template': {'type': 'object', 'properties': {'smiles': {'type': 'string'}, 'coords': {'type': 'array'}},
                                   'description': 'Explicit 2D unit-bond y-down scaffold template locking orientation and exit vectors'},
                 'core_mirror': {'type': 'boolean', 'description': 'Horizontally mirror the core scaffold orientation across the table while preserving chirality'},

@@ -31,7 +31,7 @@ from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manif
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
               "band_style", "border", "fragment_colors", "depiction_rotation", "core_mirror", "rmark_in_ring",
-              "abbreviate", "core_template", "font_size", "label_separator", "sub_schemes",
+              "abbreviate", "core_template", "font_size", "bond_length", "density", "label_separator", "sub_schemes",
               "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale"}
 SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale"}
@@ -41,6 +41,7 @@ HEADER_ITEM_KEYS = {
 }
 ROW_ALIGNS = ("left", "center", "justify")
 BAND_STYLES = ("rule", "pill", "boxed", "overline")
+DENSITIES = ("standard", "compact")
 NOTE_POSITIONS = ("below", "above")
 FAMILY_LAYOUTS = ("below", "beside")
 BAND_DIVIDERS = ("none", "solid", "dashed")
@@ -222,6 +223,16 @@ def _validate(brief: dict) -> list[str]:
             errors.append("label_separator must be a single-line string of at most 6 characters (e.g. ' ' or ', ').")
     if brief.get("core_mirror") is not None and not isinstance(brief["core_mirror"], bool):
         errors.append("core_mirror must be true or false.")
+    if brief.get("density") is not None and brief["density"] not in DENSITIES:
+        errors.append(f"density must be one of {list(DENSITIES)}.")
+    bl = brief.get("bond_length")
+    if bl is not None and (
+        isinstance(bl, bool)
+        or not isinstance(bl, (int, float))
+        or not math.isfinite(float(bl))
+        or not (8.0 <= float(bl) <= 24.0)
+    ):
+        errors.append("bond_length must be a number from 8 to 24 points.")
     style_error = style_preset_error(brief.get("style"))
     if style_error:
         errors.append(style_error)
@@ -773,6 +784,8 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         style.update(preset)
     if brief.get("font_size") is not None:
         style["font_size"] = float(brief["font_size"])
+    if brief.get("bond_length") is not None:
+        style["bond_length"] = float(brief["bond_length"])
     card_groups = list(house.convention("abbreviate_groups") or []) if house is not None else []
     has_brief_abbrev = "abbreviate" in brief and brief.get("abbreviate") is not None
     brief_groups = list(brief.get("abbreviate") or []) if has_brief_abbrev else None
@@ -827,6 +840,7 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         **({"band_subtitles": brief["band_subtitles"]} if brief.get("band_subtitles") else {}),
         **({"band_divider": brief["band_divider"]} if brief.get("band_divider") else {}),
         **({"line_join": brief["label_separator"]} if brief.get("label_separator") is not None else {}),
+        **({"density": brief["density"]} if brief.get("density") is not None else {}),
         **({"sub_schemes": sub_schemes} if sub_schemes else {}),
     }
     path = work / "spec.json"

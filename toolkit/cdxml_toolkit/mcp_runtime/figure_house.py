@@ -1701,13 +1701,23 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
     head.append(ET.fromstring(_inner_fragment(expansion, (ax, ay), (nx, ny), ids)))
     rest_on_left = nx <= ax
     text = left_label if rest_on_left else right_label
-    width = _label_width(text)
+    sibling_sizes = [
+        float(s.get("size"))
+        for n in frag_el.findall("n")
+        if n is not head and n.get("NodeType") != "Fragment"
+        for t_el in n.findall("t")
+        for s in t_el.iter("s")
+        if s.get("size")
+    ]
+    lbl_size = max(set(sibling_sizes), key=sibling_sizes.count) if sibling_sizes else float(ACS_LABEL_SIZE)
+    scale_f = lbl_size / 10.0
+    width = _label_width(text) * scale_f
     if rest_on_left:
         head.attrib.pop("LabelDisplay", None)
-        tx = ax - _char_width(text[0]) / 2
+        tx = ax - _char_width(text[0]) * scale_f / 2
         t = ET.SubElement(head, "t", {
-            "id": str(ids.next()), "p": f"{tx:.2f} {ay + 3.52:.2f}",
-            "BoundingBox": f"{tx:.2f} {ay - 7.52:.2f} {tx + width:.2f} {ay:.2f}",
+            "id": str(ids.next()), "p": f"{tx:.2f} {ay + 3.52 * scale_f:.2f}",
+            "BoundingBox": f"{tx:.2f} {ay - 7.52 * scale_f:.2f} {tx + width:.2f} {ay:.2f}",
             "LabelJustification": "Left", "LabelAlignment": "Left",
         })
     else:
@@ -1715,13 +1725,13 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
         # the node and anchor <t> at the node's own x so desktop ChemDraw preserves the
         # reversed spelling and attaches the bond cleanly to the rightmost attachment atom.
         head.set("LabelDisplay", "Right")
-        bx = ax + _char_width(text[-1]) / 2 - width
+        bx = ax + _char_width(text[-1]) * scale_f / 2 - width
         t = ET.SubElement(head, "t", {
-            "id": str(ids.next()), "p": f"{ax:.2f} {ay + 3.52:.2f}",
-            "BoundingBox": f"{bx:.2f} {ay - 7.52:.2f} {bx + width:.2f} {ay:.2f}",
+            "id": str(ids.next()), "p": f"{ax:.2f} {ay + 3.52 * scale_f:.2f}",
+            "BoundingBox": f"{bx:.2f} {ay - 7.52 * scale_f:.2f} {bx + width:.2f} {ay:.2f}",
             "LabelJustification": "Right", "LabelAlignment": "Right",
         })
-    s = ET.SubElement(t, "s", {"font": ACS_LABEL_FONT, "size": str(ACS_LABEL_SIZE), "color": color or "0",
+    s = ET.SubElement(t, "s", {"font": ACS_LABEL_FONT, "size": f"{lbl_size:g}", "color": color or "0",
                                "face": ACS_LABEL_FACE})
     s.text = text
 

@@ -850,6 +850,30 @@ CELL = {
 }
 
 
+def _cell_metrics(spec):
+    if spec.get('density') == 'compact':
+        return {
+            'pad': 0.55,
+            'caption_baseline': 1.65,
+            'foot_gap': 2.0,
+            'margin': 8.0,
+            'gap': 8.0,
+            'row_gap': 6.0,
+            'min_cell_w': 56.0,
+            'compact': True,
+        }
+    return {
+        'pad': CELL['pad'],
+        'caption_baseline': CELL['caption_baseline'],
+        'foot_gap': CELL['foot_gap'],
+        'margin': 16.0,
+        'gap': 12.0,
+        'row_gap': 12.0,
+        'min_cell_w': 76.0 if spec.get('columns') else 100.0,
+        'compact': False,
+    }
+
+
 # A secondary product shares its main product's cell, "+" between them, its structure grey and
 # its number and yield black (Nature Communications PMC13594109, fig. 4: 14a + 14b).
 SECONDARY_GAP = 18.0
@@ -2064,8 +2088,9 @@ def _caption_advance(value, size):
 
 def prepare(records,spec):
     style=style_settings(spec); size=style['font_size']
+    cm=_cell_metrics(spec)
     line_join=spec.get('line_join', LINE_JOIN)
-    usable=style['width_mm']*72/25.4-32
+    usable=style['width_mm']*72/25.4-2*cm['margin']
     refs={}; global_ref=None; prepared=[]; warnings=[]
     tpl_mol=_template_mol(spec['core_template']) if spec.get('core_template') else None
     by_id={r['compound_id']:r for r in records}
@@ -2211,7 +2236,7 @@ def prepare(records,spec):
             extent = [(min(final_xs), min(final_ys)), (max(final_xs), max(final_ys))]
         else:
             extent = kept_pts + extra_pts
-        xs,ys=zip(*extent); pad=size*CELL['pad']; molecule_width=max(xs)-min(xs)+2*pad
+        xs,ys=zip(*extent); pad=size*cm['pad']; molecule_width=max(xs)-min(xs)+2*pad
         if molecule_width>usable:
             raise ValueError(f"Structure {record['compound_id']} exceeds figure width at requested bond length")
         raw={'label':record['label'],**{f['column']:field_text(record,f) for f in spec.get('fields',[])}}
@@ -2222,10 +2247,11 @@ def prepare(records,spec):
         inline=['label']+[f['column'] for f in spec.get('fields',[]) if f.get('inline') and f['column'] in raw]
         # The cell is as wide as the structure, or as the widest single value. A shared line may
         # widen it by half again; longer, it breaks after the number instead.
-        min_cell_w = 76 if spec.get('columns') else 100
+        min_cell_w = cm['min_cell_w']
         pieces=[text_width(v,style,bold=k=='label') for k,v in plain.items()]
-        width=min(max(min_cell_w,molecule_width,min(usable,max(pieces)+16)),usable)
-        shared=_line_width(inline,plain,style,first_runs,line_join=line_join)+16
+        cap_pad = 8 if cm['compact'] else 16
+        width=min(max(min_cell_w,molecule_width,min(usable,max(pieces)+cap_pad)),usable)
+        shared=_line_width(inline,plain,style,first_runs,line_join=line_join)+cap_pad
         if len(inline)>1 and shared<=min(usable,1.5*width):
             width=max(width,shared)
         elif len(inline)>1:
@@ -2237,8 +2263,8 @@ def prepare(records,spec):
         lines=((_caption_advance('',size) if joined else 0)
                +sum(_caption_advance(v,size) for k,v in texts.items() if k not in joined)
                -size*CELL['line_advance']-CELL['line_gap'])
-        height=(pad+max(ys)-min(ys)+size*CELL['caption_baseline']+lines
-                +size*CELL['foot']+CELL['foot_gap'])
+        height=(pad+max(ys)-min(ys)+size*cm['caption_baseline']+lines
+                +size*CELL['foot']+cm['foot_gap'])
         # The structure stands in the middle of its cell, over its centred caption.
         shift=pad+(width-molecule_width)/2
         coords=[[x-min(xs)+shift,y-min(ys)+pad] for x,y in xy]
@@ -2254,10 +2280,11 @@ def prepare(records,spec):
 
 def create_pages(records,spec,stage,start_index=0):
     style=style_settings(spec); prepared,warnings=prepare(records,spec)
+    cm=_cell_metrics(spec)
     line_join=spec.get('line_join', LINE_JOIN)
     first_ref=prepared[0].get('dep_skel') if prepared else None
     width=style['width_mm']*72/25.4; height=style['height_mm']*72/25.4
-    margin=16; gap=12; size=style['font_size']; pages=[]; compounds={}
+    margin=cm['margin']; gap=cm['gap']; row_gap=cm['row_gap']; size=style['font_size']; pages=[]; compounds={}
     columns_limit=spec.get('columns')
     row_align=spec.get('row_align','left')
     band_style=spec.get('band_style','rule')
@@ -2510,7 +2537,7 @@ def create_pages(records,spec,stage,start_index=0):
                 ty = y + max(size * 1.2, (cell_h - p['fam_block_h']) / 2 + size)
             else:
                 mol_bot=row_mol_bottom if row_mol_bottom is not None else p['molecule_bottom']
-                ty=y+mol_bot+size*CELL['caption_baseline']
+                ty=y+mol_bot+size*cm['caption_baseline']
         if beside_main:
             cx = x + p['beside_tx_off']
             cap_align = 'Left'
@@ -2605,7 +2632,8 @@ def create_pages(records,spec,stage,start_index=0):
         # (beside R-table families or secondary-product pairs) span 2+ columns automatically;
         # single structures that cannot fit raise an error with the exact arithmetic.
         usable = main_usable_p0
-        column_width=(usable-gap*(columns-1))/columns
+        max_col_w=(usable-gap*(columns-1))/columns
+        column_width=max_col_w
         for idx_c, (cell, cw) in enumerate(cells):
             if cw <= column_width + 0.01:
                 cell_spans[idx_c] = 1
@@ -2623,6 +2651,14 @@ def create_pages(records,spec,stage,start_index=0):
                     f"{column_width:.1f} pt a column). Set width_mm to at least {math.ceil(need_mm)}: reduced "
                     f"to {float(style['width_mm']):g} mm for print, the type would be "
                     f"{size*float(style['width_mm'])/need_mm:.1f} pt. Or ask for fewer columns.")
+        if cm['compact']:
+            # Shrink-wrap column_width to actual content so wide width_mm budgets never stretch dead air.
+            fit_col = max((cw for idx_c, (_cell, cw) in enumerate(cells) if cell_spans.get(idx_c, 1) == 1), default=56.0)
+            for idx_c, (_cell, cw) in enumerate(cells):
+                sp = cell_spans.get(idx_c, 1)
+                if sp > 1:
+                    fit_col = max(fit_col, (cw - (sp - 1) * gap) / sp)
+            column_width = min(max_col_w, max(56.0, fit_col))
 
     row_buffer = []
     row_group = None
@@ -2672,7 +2708,8 @@ def create_pages(records,spec,stage,start_index=0):
             # Short rows are centered in the fixed grid, even on a page with no full row.
             used_span = sum(sp for _, _, sp in row_buffer)
             rx += (columns - used_span) * (column_width + gap) / 2
-            current['right'] = max(current['right'], width - margin)
+            grid_right = row_left + columns * column_width + (columns - 1) * gap
+            current['right'] = max(current['right'], grid_right if cm['compact'] else (width - margin))
         placed_cells = []
         for cell, cell_width, span in row_buffer:
             slot_width = (span * column_width + (span - 1) * gap) if columns else cell_width
@@ -2699,7 +2736,7 @@ def create_pages(records,spec,stage,start_index=0):
             rx += slot_width + gap
         current['rows'].append({'cells': placed_cells, 'width': rx - gap - row_left,
                                 'top': y, 'bottom': y + row_height, 'left': row_left})
-        y += row_height + gap
+        y += row_height + row_gap
         row_buffer.clear()
     for idx_c, (cell, cell_width) in enumerate(cells):
         group = cell[0]['input']['group']
@@ -3028,7 +3065,7 @@ def _draw_as_label(fragment, smiles, named, next_id, bond_length=14.4):
     return max(int(n.get('id')) for n in fragment.iter() if n.get('id') and n.get('id').isdigit()) + 1
 
 
-def bounds(node, style):
+def bounds(node, style, pad_scale=1.2):
     if node.tag=='t':
         coords=list(map(float,node.get('p','0 0').split()))
         size=max([float(s.get('size',style['font_size'])) for s in node.findall('s')]+[style['font_size']])
@@ -3049,7 +3086,7 @@ def bounds(node, style):
     for n in node.findall('n'):   # an abbreviation's inner fragment is not drawn
         if n.get('p'): points.append(list(map(float,n.get('p').split()))[:2])
     if not points: return None
-    pad=style['font_size']*1.2
+    pad=style['font_size']*pad_scale
     return [min(p[0] for p in points)-pad,min(p[1] for p in points)-pad,
             max(p[0] for p in points)+pad,max(p[1] for p in points)+pad]
 
@@ -3059,7 +3096,7 @@ def overlap(a,b):
 
 
 def check_pages(project, roots, spec):
-    style=style_settings(spec); issues=[]; errors=[]
+    style=style_settings(spec); cm=_cell_metrics(spec); issues=[]; errors=[]
     expected=[Counter() for _ in roots]; boxes=[[] for _ in roots]
     if roots and spec.get('header'):
         expected[0].update(header_identities(spec))  # the general reaction over the first grid
@@ -3077,7 +3114,7 @@ def check_pages(project, roots, spec):
                 if node is None or node_text(node)!=record['display'][field]:
                     errors.append({'page':index+1,'compound_id':cid,'error':'label_binding_changed','field':field})
             for element in group.findall('t'):
-                box=bounds(element,style)
+                box=bounds(element,style,pad_scale=cm['pad'])
                 if box: boxes[index].append((cid,element.get('id'),box))
             continue
         fragment=group.find(f"fragment[@id='{ids['fragment']}']")
@@ -3093,7 +3130,7 @@ def check_pages(project, roots, spec):
                 errors.append({'page':index+1,'compound_id':cid,'error':'label_binding_changed','field':field})
         elements=[fragment,*group.findall('t')]
         for element in elements:
-            box=bounds(element,style)
+            box=bounds(element,style,pad_scale=cm['pad'])
             if box:
                 boxes[index].append((cid,element.get('id'),box))
         for run in group.iter('s'):

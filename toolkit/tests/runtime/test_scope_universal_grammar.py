@@ -716,3 +716,77 @@ def test_core_mirror_flag_flips_entire_table_preserving_chirality(tmp_path):
         return 0.0
 
     assert _co_dx(rep_norm) * _co_dx(rep_flip) < 0, f"Expected opposite C=O x-direction: norm={_co_dx(rep_norm)}, flip={_co_dx(rep_flip)}"
+
+
+def test_compact_density_tightens_margins_gaps_and_shrink_wraps_columns(tmp_path):
+    """density='compact' cuts dead whitespace and shrink-wraps fixed columns so structures fill the figure larger."""
+    base = {
+        "kind": "scope",
+        "title": "",
+        "width_mm": 250,
+        "columns": 4,
+        "abbreviate": ["Me3SiO", "Ph", "OMe"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "values": {"yield": "81%"}},
+            {"id": "3ag", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ag", "values": {"yield": "94%"}},
+            {"id": "3ah", "smiles": "C[C@]1(c2ccccc2)N(c2ccccc2)C(=O)[C@]1(O[Si](C)(C)C)c1ccccc1", "label": "3ah", "values": {"yield": "94%"}},
+            {"id": "3ai", "smiles": "CN(C)N1C(=O)C(O[Si](C)(C)C)(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ai", "values": {"yield": "71%"}},
+            {"id": "3aj", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C12CCCCCC2", "label": "3aj", "values": {"yield": "82%"}},
+            {"id": "3ak", "smiles": "CN1CCC2(CC1)N(c1ccccc1)C(=O)C2(O[Si](C)(C)C)c1ccccc1", "label": "3ak", "values": {"yield": "77%"}},
+            {"id": "3al", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@](C)(c3ccc(C)s3)2)cc1", "label": "3al", "values": {"yield": "78%"}},
+            {"id": "3am", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@H]2c2cn(C)c3ccccc23)cc1", "label": "3am", "values": {"yield": "89%"}},
+        ],
+    }
+    rep_std = draw_figure(base, output_path=str(tmp_path / "std"))
+    rep_cmp = draw_figure({**base, "density": "compact"}, output_path=str(tmp_path / "cmp"))
+    assert rep_std["ok"] and rep_std["checks_passed"] and rep_std["readback"]["status"] == "matched"
+    assert rep_cmp["ok"] and rep_cmp["checks_passed"] and rep_cmp["readback"]["status"] == "matched"
+    w_std, h_std = (float(v) for v in _root(rep_std).get("BoundingBox").split()[2:4])
+    w_cmp, h_cmp = (float(v) for v in _root(rep_cmp).get("BoundingBox").split()[2:4])
+    assert w_cmp <= 0.88 * w_std, f"Expected compact width <= 88% of standard, got {w_cmp:.1f} vs {w_std:.1f}"
+    assert h_cmp <= 0.88 * h_std, f"Expected compact height <= 88% of standard, got {h_cmp:.1f} vs {h_std:.1f}"
+
+
+def test_bond_length_override_and_sibling_matched_abbreviation_label_size(tmp_path):
+    """bond_length override scales drawn bonds, and contracted abbreviations match sibling LabelSize (not hardcoded 10 pt)."""
+    brief_custom = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "abbreviate": ["Me3SiO", "Ph"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "values": {"yield": "81%"}},
+        ],
+    }
+    rep = draw_figure(brief_custom, output_path=str(tmp_path / "bl_override"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    frag = _root(rep).find("./page/group/fragment")
+    pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+    blens = [math.dist(pts[b.get("B")], pts[b.get("E")]) for b in frag.findall("b") if b.get("B") in pts and b.get("E") in pts]
+    avg_bl = sum(blens) / len(blens)
+    assert 13.5 <= avg_bl <= 15.2, f"Expected ~14.4 pt bond_length, got {avg_bl:.2f} pt"
+
+    # Under stock nature_portfolio (LabelSize ~7-8 / BondLength 10.8) without bond_length override,
+    # contracted Me3SiO must match sibling atom label size rather than hardcoding 10 pt when siblings are smaller.
+    brief_nat = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "abbreviate": ["Me3SiO", "Ph"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "values": {"yield": "81%"}},
+        ],
+    }
+    rep_nat = draw_figure(brief_nat, output_path=str(tmp_path / "nat_lbl"))
+    assert rep_nat["ok"] is True
+    nfrag = _root(rep_nat).find("./page/group/fragment")
+    abbr_sizes = [float(s.get("size")) for n in nfrag.findall("n") if n.get("NodeType") == "Fragment" for s in n.iter("s") if s.get("size")]
+    other_sizes = [float(s.get("size")) for n in nfrag.findall("n") if n.get("NodeType") != "Fragment" for s in n.iter("s") if s.get("size")]
+    assert abbr_sizes and other_sizes
+    assert abs(abbr_sizes[0] - other_sizes[0]) <= 0.5, f"Abbreviation size {abbr_sizes[0]} != sibling atom size {other_sizes[0]}"
