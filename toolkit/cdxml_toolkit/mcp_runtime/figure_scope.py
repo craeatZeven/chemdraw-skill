@@ -31,15 +31,16 @@ from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manif
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
               "band_style", "border", "fragment_colors", "depiction_rotation", "rmark_in_ring", "abbreviate",
-              "core_template", "font_size",
+              "core_template", "font_size", "label_separator", "sub_schemes",
               "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale"}
+SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale"}
 HEADER_ITEM_KEYS = {
     "smiles", "name", "label", "color", "rotation", "coords", "flip_x", "flip_y",
-    "atom_labels", "atom_colors", "bond_colors",
+    "atom_labels", "atom_colors", "bond_colors", "abbreviate",
 }
 ROW_ALIGNS = ("left", "center", "justify")
-BAND_STYLES = ("rule", "pill", "boxed")
+BAND_STYLES = ("rule", "pill", "boxed", "overline")
 NOTE_POSITIONS = ("below", "above")
 FAMILY_LAYOUTS = ("below", "beside")
 BAND_DIVIDERS = ("none", "solid", "dashed")
@@ -89,18 +90,24 @@ def _fields(brief: dict) -> tuple[list[dict], list[str]]:
     return fields, errors
 
 
-def _header_errors(header) -> list[str]:
-    """Problems with a scope's header scheme (the general reaction over the grid)."""
+def _header_errors(header, *, prefix: str = "header", allowed_keys: set[str] | None = None,
+                   optional_sides: tuple[str, ...] = ()) -> list[str]:
+    """Problems with a scope's header scheme (or a bottom sub_scheme)."""
+    keys = allowed_keys or HEADER_KEYS
     if not isinstance(header, dict):
-        return ["header must be an object: {substrates, products, above?, below?}."]
+        return [f"{prefix} must be an object: {{substrates, products, above?, below?}}."]
     errors = []
-    unknown = sorted(set(header) - HEADER_KEYS)
+    unknown = sorted(set(header) - keys)
     if unknown:
-        errors.append(f"header has unknown keys {unknown}; use {sorted(HEADER_KEYS)}.")
-    for side in ("substrates", "products"):
+        errors.append(f"{prefix} has unknown keys {unknown}; use {sorted(keys)}.")
+    if "title" in keys and header.get("title") is not None and not isinstance(header["title"], str):
+        errors.append(f"{prefix}.title must be a string.")
+    for side in ("substrates", "products", *optional_sides):
         items = header.get(side)
-        if not isinstance(items, list) or not items:
-            errors.append(f"header {side}: list at least one structure, each {{smiles or name, label?, color?}}.")
+        if side in optional_sides and items is None:
+            continue
+        if not isinstance(items, list) or (side not in optional_sides and not items):
+            errors.append(f"{prefix} {side}: list at least one structure, each {{smiles or name, label?, color?}}.")
             continue
         for number, item in enumerate(items, 1):
             if not isinstance(item, dict) or not (item.get("smiles") or item.get("name")):
@@ -108,20 +115,29 @@ def _header_errors(header) -> list[str]:
                     # A reagent written as its abbreviation ("S8") rather than drawn.
                     unknown = sorted(set(item) - {'text', 'label'})
                     if unknown:
-                        errors.append(f"header {side}[{number}] text item has unknown keys {unknown}.")
+                        errors.append(f"{prefix} {side}[{number}] text item has unknown keys {unknown}.")
                     continue
-                errors.append(f"header {side}[{number}] needs a smiles, a name or a text; write R groups as [*:1], [*:2].")
+                errors.append(f"{prefix} {side}[{number}] needs a smiles, a name or a text; write R groups as [*:1], [*:2].")
                 continue
             if set(item) - HEADER_ITEM_KEYS:
-                errors.append(f"header {side}[{number}] has unknown keys {sorted(set(item) - HEADER_ITEM_KEYS)}.")
+                errors.append(f"{prefix} {side}[{number}] has unknown keys {sorted(set(item) - HEADER_ITEM_KEYS)}.")
             if item.get("color") is not None and not (
                 isinstance(item["color"], str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", item["color"])
             ):
-                errors.append(f"header {side}[{number}]: color must be a hex colour like #0B4F8A.")
+                errors.append(f"{prefix} {side}[{number}]: color must be a hex colour like #0B4F8A.")
+            if "abbreviate" in item and item["abbreviate"] is not None:
+                if not isinstance(item["abbreviate"], list):
+                    errors.append(f"{prefix} {side}[{number}]: abbreviate must be a list of group names, or [] for none.")
+                else:
+                    bad = [g for g in item["abbreviate"] if figure_house.resolve_abbreviation(str(g)) is None]
+                    if bad:
+                        errors.append(
+                            f"{prefix} {side}[{number}]: abbreviate names unknown groups {bad}."
+                        )
             coords = item.get("coords")
             if coords is not None:
                 if not (isinstance(item.get("smiles"), str) and item["smiles"].strip()):
-                    errors.append(f"header {side}[{number}]: coords requires smiles (atom order is undefined for name).")
+                    errors.append(f"{prefix} {side}[{number}]: coords requires smiles (atom order is undefined for name).")
                 else:
                     ok_coords = (
                         isinstance(coords, list)
@@ -137,16 +153,16 @@ def _header_errors(header) -> list[str]:
                         )
                     )
                     if not ok_coords:
-                        errors.append(f"header {side}[{number}]: coords must be a list of finite [x, y] numeric pairs.")
+                        errors.append(f"{prefix} {side}[{number}]: coords must be a list of finite [x, y] numeric pairs.")
                     else:
                         hmol = Chem.MolFromSmiles(item["smiles"])
                         if hmol is not None and len(coords) != hmol.GetNumAtoms():
                             errors.append(
-                                f"header {side}[{number}]: coords must hold {hmol.GetNumAtoms()} [x, y] pairs matching smiles."
+                                f"{prefix} {side}[{number}]: coords must hold {hmol.GetNumAtoms()} [x, y] pairs matching smiles."
                             )
             for fk in ("flip_x", "flip_y"):
                 if item.get(fk) is not None and not isinstance(item[fk], bool):
-                    errors.append(f"header {side}[{number}]: {fk} must be true or false.")
+                    errors.append(f"{prefix} {side}[{number}]: {fk} must be true or false.")
             atom_labels = item.get("atom_labels")
             if atom_labels is not None:
                 if not isinstance(atom_labels, dict) or not all(
@@ -154,12 +170,12 @@ def _header_errors(header) -> list[str]:
                     for k, v in atom_labels.items()
                 ):
                     errors.append(
-                        f"header {side}[{number}]: atom_labels must map 0-based atom index strings to non-empty labels."
+                        f"{prefix} {side}[{number}]: atom_labels must map 0-based atom index strings to non-empty labels."
                     )
                 elif not (isinstance(item.get("smiles"), str) and item["smiles"].strip()):
-                    errors.append(f"header {side}[{number}]: atom_labels requires smiles.")
+                    errors.append(f"{prefix} {side}[{number}]: atom_labels requires smiles.")
             if item.get("atom_colors") is not None or item.get("bond_colors") is not None:
-                pseudo = {"id": f"header {side}[{number}]"}
+                pseudo = {"id": f"{prefix} {side}[{number}]"}
                 if item.get("atom_colors") is not None:
                     pseudo["atom_colors"] = item["atom_colors"]
                 if item.get("bond_colors") is not None:
@@ -172,10 +188,21 @@ def _header_errors(header) -> list[str]:
         or not math.isfinite(float(bs))
         or not (0.5 <= float(bs) <= 2.5)
     ):
-        errors.append("header.bond_scale must be a number from 0.5 to 2.5.")
+        errors.append(f"{prefix}.bond_scale must be a number from 0.5 to 2.5.")
     for side in ("above", "below"):
         if side in header and not (isinstance(header[side], list) and all(isinstance(t, str) for t in header[side])):
-            errors.append(f"header {side} must be a list of condition lines.")
+            errors.append(f"{prefix} {side} must be a list of condition lines.")
+    return errors
+
+
+def _sub_schemes_errors(sub_schemes) -> list[str]:
+    if not isinstance(sub_schemes, list) or not (1 <= len(sub_schemes) <= 4):
+        return ["sub_schemes must be a list of 1 to 4 reaction scheme objects."]
+    errors: list[str] = []
+    for idx, sub in enumerate(sub_schemes, 1):
+        errors += _header_errors(
+            sub, prefix=f"sub_schemes[{idx}]", allowed_keys=SUB_SCHEME_KEYS, optional_sides=("alongside",)
+        )
     return errors
 
 
@@ -187,6 +214,12 @@ def _validate(brief: dict) -> list[str]:
     errors += figure_house.record_errors(brief)
     if brief.get("header") is not None:
         errors += _header_errors(brief["header"])
+    if brief.get("sub_schemes") is not None:
+        errors += _sub_schemes_errors(brief["sub_schemes"])
+    if brief.get("label_separator") is not None:
+        sep = brief["label_separator"]
+        if not isinstance(sep, str) or len(sep) > 6 or "\n" in sep:
+            errors.append("label_separator must be a single-line string of at most 6 characters (e.g. ' ' or ', ').")
     style_error = style_preset_error(brief.get("style"))
     if style_error:
         errors.append(style_error)
@@ -617,16 +650,25 @@ def _cell_fields(fields: list[dict], notes: bool, definitions: bool = False) -> 
     return cells
 
 
-def _ground_header(header: dict | None) -> tuple[dict | None, list[str]]:
-    """The header with every structure as a checked SMILES (names resolved like species)."""
+def _ground_header(header: dict | None, *, default_abbreviate: list[str] | None = None,
+                   include_alongside: bool = False) -> tuple[dict | None, list[str]]:
+    """The header (or sub_scheme) with every structure as a checked SMILES (names resolved like species)."""
     if not header:
         return None, []
     out: dict[str, Any] = {k: list(header.get(k) or []) for k in ("above", "below")}
+    if header.get("title"):
+        out["title"] = str(header["title"])
     if header.get("bond_scale") is not None:
         out["bond_scale"] = float(header["bond_scale"])
     errors: list[str] = []
-    for side in ("substrates", "products"):
-        items = [{"id": f"header {side} {n}", **item} for n, item in enumerate(header[side], 1)]
+    sides = ("substrates", "products", "alongside") if include_alongside else ("substrates", "products")
+    for side in sides:
+        raw_items = header.get(side)
+        if not raw_items:
+            if side != "alongside":
+                out[side] = []
+            continue
+        items = [{"id": f"header {side} {n}", **item} for n, item in enumerate(raw_items, 1)]
         structural = [item for item in items if not item.get("text") or item.get("smiles") or item.get("name")]
         grounded, more = _ground(structural)
         errors += more
@@ -638,6 +680,10 @@ def _ground_header(header: dict | None) -> tuple[dict | None, list[str]]:
                 for opt in ("rotation", "coords", "flip_x", "flip_y", "atom_labels", "atom_colors", "bond_colors"):
                     if item.get(opt) is not None:
                         entry[opt] = item[opt]
+                if "abbreviate" in item and item["abbreviate"] is not None:
+                    entry["abbreviate"] = [str(g) for g in item["abbreviate"]]
+                elif default_abbreviate:
+                    entry["abbreviate"] = [str(g) for g in default_abbreviate]
                 if item.get("color"):
                     entry["color"] = item["color"].upper()
             elif item not in structural:
@@ -647,6 +693,20 @@ def _ground_header(header: dict | None) -> tuple[dict | None, list[str]]:
             if item.get("label"):
                 entry["label"] = str(item["label"])
             out[side].append(entry)
+    return out, errors
+
+
+def _ground_sub_schemes(sub_schemes: list[dict] | None,
+                        default_abbreviate: list[str] | None = None) -> tuple[list[dict], list[str]]:
+    if not sub_schemes:
+        return [], []
+    out: list[dict] = []
+    errors: list[str] = []
+    for sub in sub_schemes:
+        g, errs = _ground_header(sub, default_abbreviate=default_abbreviate, include_alongside=True)
+        errors += errs
+        if g:
+            out.append(g)
     return out, errors
 
 
@@ -680,7 +740,7 @@ def _header_has_aromatic_r_mark(header: dict | None) -> bool:
 def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[dict], render: bool,
                   header: dict | None = None, header_mark_color: str | None = None,
                   group_colors: dict[str, str] | None = None,
-                  house: Any = None) -> Path:
+                  house: Any = None, sub_schemes: list[dict] | None = None) -> Path:
     columns = {f["key"]: f"v{i}" for i, f in enumerate(fields, 1)}
     notes = any(isinstance(e, dict) and e.get("note") for e in brief["species"])
     definitions = any(isinstance(e, dict) and e.get("definition") for e in brief["species"])
@@ -763,6 +823,8 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         **({"sidebar_group": brief["sidebar_group"]} if brief.get("sidebar_group") else {}),
         **({"band_subtitles": brief["band_subtitles"]} if brief.get("band_subtitles") else {}),
         **({"band_divider": brief["band_divider"]} if brief.get("band_divider") else {}),
+        **({"line_join": brief["label_separator"]} if brief.get("label_separator") is not None else {}),
+        **({"sub_schemes": sub_schemes} if sub_schemes else {}),
     }
     path = work / "spec.json"
     path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
@@ -770,7 +832,7 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
 
 
 def _readback(pages: list[Path], grounded: list[dict], header: dict | None = None,
-              drawn_with: set[str] | None = None) -> dict:
+              drawn_with: set[str] | None = None, sub_schemes: list[dict] | None = None) -> dict:
     wanted: Counter = Counter()
     for item in grounded:
         if item["id"] in (drawn_with or set()):
@@ -779,6 +841,9 @@ def _readback(pages: list[Path], grounded: list[dict], header: dict | None = Non
     if header:
         from ..publication.layout import header_identities
         wanted.update(header_identities({"header": header}))
+    if sub_schemes:
+        from ..publication.layout import sub_scheme_identities
+        wanted.update(sub_scheme_identities({"sub_schemes": sub_schemes}))
     found: Counter = Counter()
     for page in pages:
         found.update(document_inventory(page, like=wanted))
@@ -803,6 +868,14 @@ def draw_scope(brief: dict, output_path: str | None, render: bool) -> dict:
     if errors:
         return _failure(errors, kind="scope")
     header, errors = _ground_header(brief.get("header"))
+    if errors:
+        return _failure(errors, kind="scope")
+    sub_default_abbr = (
+        list(brief.get("abbreviate") or [])
+        if ("abbreviate" in brief and brief.get("abbreviate") is not None)
+        else None
+    )
+    sub_schemes, errors = _ground_sub_schemes(brief.get("sub_schemes"), default_abbreviate=sub_default_abbr)
     if errors:
         return _failure(errors, kind="scope")
     fields, _ = _fields(brief)
@@ -838,7 +911,7 @@ def draw_scope(brief: dict, output_path: str | None, render: bool) -> dict:
             # A page that is edited afterwards is rendered after the edit, not by the builder.
             spec = _write_inputs(Path(scratch), brief, grounded, fields, render and not restyle,
                                  header=header, header_mark_color=mark_color, group_colors=group_colors,
-                                 house=house)
+                                 house=house, sub_schemes=sub_schemes)
             result = publication.publication_figure("create", str(spec), str(target))
     except Exception as exc:
         return _failure([f"The scope panel could not be drawn: {exc}"], kind="scope")
@@ -893,7 +966,7 @@ def draw_scope(brief: dict, output_path: str | None, render: bool) -> dict:
             checks.setdefault("native_preview", {})["status"] = "rendered_pending_visual_review"
         except Exception as exc:
             checks.setdefault("native_preview", {})["error"] = str(exc)
-    readback = _readback([Path(p["path"]) for p in pages], grounded, header, members)
+    readback = _readback([Path(p["path"]) for p in pages], grounded, header, members, sub_schemes=sub_schemes)
 
     notes: list[str] = []
     warnings: list[str] = []

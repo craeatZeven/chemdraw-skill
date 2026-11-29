@@ -256,9 +256,16 @@ def molecule_coordinates(mol, bond_length, reference=None):
             xy = _to_points(cand_mol)
             here, there = list(mm), list(rmatch)
             if len(here) >= 2 and len(here) == len(there):
+                # Lock rigid core ring geometry first when >=3 matched atoms belong to rings so
+                # exocyclic stub angle differences never twist the core ring off-alignment.
+                ring_pairs = [(h, t) for h, t in zip(here, there) if cand_mol.GetAtomWithIdx(h).IsInRing()]
+                fit_here, fit_there = (
+                    ([p[0] for p in ring_pairs], [p[1] for p in ring_pairs])
+                    if len(ring_pairs) >= 3 else (here, there)
+                )
                 rconf = reference.GetConformer()
-                rpts = [(rconf.GetAtomPosition(k).x * scale, -rconf.GetAtomPosition(k).y * scale) for k in there]
-                xy, reflected, _rmsd = _kabsch_align_2d(xy, here, rpts, allow_reflection=True)
+                rpts = [(rconf.GetAtomPosition(k).x * scale, -rconf.GetAtomPosition(k).y * scale) for k in fit_there]
+                xy, reflected, _rmsd = _kabsch_align_2d(xy, fit_here, rpts, allow_reflection=True)
                 conf = cand_mol.GetConformer()
                 for idx, (px, py) in enumerate(xy):
                     conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
@@ -301,10 +308,77 @@ def molecule_coordinates(mol, bond_length, reference=None):
     rdDepictor.Compute2DCoords(base_mol)
     xy = _resolve_2d_rotatable_clashes(base_mol, _to_points(base_mol), float(bond_length))
     xy = _resolve_2d_crowded_terminal_leaves(base_mol, xy, float(bond_length))
+    xy = _orient_upright_four_ring(base_mol, xy)
     conf = base_mol.GetConformer()
     for idx, (px, py) in enumerate(xy):
         conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
     return base_mol, xy, None
+
+
+def _orient_upright_four_ring(mol, xy):
+    """Snap molecules whose core contains a 4-membered ring (e.g. beta-lactam, cyclobutane)
+    so the 4-ring edges sit horizontally/vertically, with any ring C=O pointing upper-right.
+
+    Uses pure 2D rotations only so 2D wedge/dash stereochemistry is 100% preserved.
+    """
+    ring_info = mol.GetRingInfo()
+    four_rings = [r for r in ring_info.AtomRings() if len(r) == 4]
+    if not four_rings:
+        return xy
+    # Prefer a 4-ring carrying an exocyclic C=O (beta-lactam / cyclobutanone)
+    chosen = four_rings[0]
+    chosen_co = None
+    for ring in four_rings:
+        rset = set(ring)
+        for idx in ring:
+            a = mol.GetAtomWithIdx(idx)
+            if a.GetAtomicNum() != 6:
+                continue
+            for b in a.GetBonds():
+                if b.GetBondType() == Chem.BondType.DOUBLE:
+                    nb = b.GetOtherAtom(a)
+                    if nb.GetAtomicNum() == 8 and nb.GetIdx() not in rset:
+                        chosen = ring
+                        chosen_co = (idx, nb.GetIdx())
+                        break
+            if chosen_co is not None:
+                break
+        if chosen_co is not None:
+            break
+    u, v = chosen[0], chosen[1]
+    ang = math.degrees(math.atan2(xy[v][1] - xy[u][1], xy[v][0] - xy[u][0]))
+    snap = (-ang) % 90.0
+    if snap > 45.0:
+        snap -= 90.0
+    pts = list(xy)
+    cx = sum(p[0] for p in pts) / len(pts)
+    cy = sum(p[1] for p in pts) / len(pts)
+
+    def _rot(points, deg):
+        if abs(deg) < 1e-6:
+            return points
+        rad = math.radians(deg)
+        c, s = math.cos(rad), math.sin(rad)
+        return [((x - cx) * c - (y - cy) * s + cx, (x - cx) * s + (y - cy) * c + cy) for x, y in points]
+
+    pts = _rot(pts, snap)
+    if chosen_co is not None:
+        c_idx, o_idx = chosen_co
+        best_pts = pts
+        best_score = -1e18
+        for k in (0.0, 90.0, 180.0, 270.0):
+            cand = _rot(pts, k)
+            rcx = sum(cand[i][0] for i in chosen) / 4.0
+            rcy = sum(cand[i][1] for i in chosen) / 4.0
+            ox, oy = cand[o_idx]
+            ccx, ccy = cand[c_idx]
+            # Screen coords (y down): upper-right maximizes (x - rcx) and -(y - rcy)
+            score = (ox - rcx) - 1.5 * (oy - rcy) + 0.5 * ((ccx - rcx) - (ccy - rcy))
+            if score > best_score:
+                best_score = score
+                best_pts = cand
+        pts = best_pts
+    return pts
 
 
 def _resolve_2d_crowded_terminal_leaves(mol, xy, bond_length):
@@ -746,12 +820,12 @@ def _runs_width(runs, style):
                           bold=bool(r.get('bold'))) for r in runs)
 
 
-def _line_width(keys, texts, style, runs=None):
-    """Width of a shared caption line: each piece as drawn (its subscripts smaller), joined by ", "."""
+def _line_width(keys, texts, style, runs=None, line_join=LINE_JOIN):
+    """Width of a shared caption line: each piece as drawn (its subscripts smaller), joined by line_join."""
     runs = runs or {}
     return (sum(_runs_width(runs[k], style) if runs.get(k) else text_width(texts[k], style, bold=k == 'label')
                 for k in keys)
-            + text_width(LINE_JOIN, style) * (len(keys) - 1))
+            + text_width(line_join, style) * (len(keys) - 1))
 
 
 def chemical_runs(text):
@@ -920,11 +994,9 @@ def label_group(mol, definition, siblings=None):
     return None
 
 
-def header_identities(spec):
-    """What the header scheme draws, as the page check counts structures (R numbers removed)."""
-    header = spec.get('header') or {}
+def _scheme_identities(scheme):
     found = []
-    for item in [*header.get('substrates', []), *header.get('products', [])]:
+    for item in [*scheme.get('substrates', []), *scheme.get('products', []), *scheme.get('alongside', [])]:
         if not item.get('smiles'):
             continue  # a reagent written as its abbreviation carries no structure
         mol = Chem.MolFromSmiles(item['smiles'])
@@ -940,6 +1012,19 @@ def header_identities(spec):
         for atom in mol.GetAtoms():
             atom.SetAtomMapNum(0)
         found += [semantic_key(m) for m in Chem.GetMolFrags(mol, asMols=True)]
+    return found
+
+
+def header_identities(spec):
+    """What the header scheme draws, as the page check counts structures (R numbers removed)."""
+    return _scheme_identities(spec.get('header') or {})
+
+
+def sub_scheme_identities(spec):
+    """What all bottom sub_schemes draw, as the page check counts structures."""
+    found = []
+    for sub in spec.get('sub_schemes') or []:
+        found += _scheme_identities(sub)
     return found
 
 
@@ -1092,28 +1177,129 @@ def _template_mol(tpl):
     return mol
 
 
-def header_objects(spec, style, left, top, *, bond_scale=1.7):
-    """The general reaction drawn over a scope grid (BJOC 22-127 scheme 2): substrates joined
-    by "+", the arrow with its conditions, and the products with their labels. Also returns
-    the bounds and the real R attachments to hide behind decorative marks."""
-    header = spec['header']; size = style['font_size']; gap = size * 1.2
+def _spread_crowded_header_labels(mol, xy, custom_labels, bond_length, style, size):
+    """Fan out colliding degree-1 custom-labeled atoms (e.g. SiO vs R' on a 4-ring header product)
+    so their label strings never overlap each other."""
+    if not custom_labels:
+        return xy
+    n = mol.GetNumAtoms()
+    points = list(xy)
+    bonds = [(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()]
+
+    def _pt_seg_dist(p, a, b):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / ((dx * dx + dy * dy) or 1.0)))
+        return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+    label_widths = {idx: text_width(lbl, style, size) for idx, lbl in custom_labels.items() if 0 <= idx < n}
+    for _pass in range(2):
+        for leaf in sorted(label_widths):
+            atom = mol.GetAtomWithIdx(leaf)
+            if atom.GetDegree() != 1:
+                continue
+            b_obj = atom.GetBonds()[0]
+            if b_obj.GetBondDir() != Chem.BondDir.NONE:
+                continue
+            hub = b_obj.GetOtherAtomIdx(leaf)
+            hx, hy = points[hub]
+            lx, ly = points[leaf]
+            # Check if leaf collides with any other custom-labeled atom
+            lw_leaf = label_widths[leaf]
+            crowded = False
+            for other, lw_other in label_widths.items():
+                if other == leaf:
+                    continue
+                need_d = max(bond_length * 0.95, 0.5 * (lw_leaf + lw_other) + 2.0)
+                if math.hypot(lx - points[other][0], ly - points[other][1]) < need_d:
+                    crowded = True
+                    break
+            if not crowded:
+                continue
+            best_score = -1e18
+            best_pt = (lx, ly)
+            for deg in range(0, 360, 10):
+                rad = math.radians(deg)
+                cx, cy = hx + bond_length * math.cos(rad), hy + bond_length * math.sin(rad)
+                d_atoms = min(
+                    (math.hypot(cx - points[k][0], cy - points[k][1]) for k in range(n) if k not in (leaf, hub)),
+                    default=bond_length * 2.0,
+                )
+                d_lbls = min(
+                    (math.hypot(cx - points[k][0], cy - points[k][1]) - 0.35 * (lw_leaf + label_widths[k])
+                     for k in label_widths if k != leaf),
+                    default=bond_length * 2.0,
+                )
+                d_bonds = min(
+                    (_pt_seg_dist((cx, cy), points[u], points[v])
+                     for u, v in bonds if leaf not in (u, v)),
+                    default=bond_length * 2.0,
+                )
+                score = min(d_atoms, d_bonds, d_lbls)
+                if score > best_score:
+                    best_score = score
+                    best_pt = (cx, cy)
+            points[leaf] = best_pt
+    return points
+
+
+def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, key_prefix='header_',
+                   ref_mol=None, contracts_out=None):
+    """The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme:
+    substrates joined by "+", the arrow with its conditions, products, and optional alongside
+    reference molecules with their labels."""
+    header = spec['header'] if header_dict is None else header_dict
+    size = style['font_size']; gap = size * 1.2
     tpl_mol = _template_mol(spec['core_template']) if spec.get('core_template') else None
     def shape(item, side='substrates'):
         lbl_text = item.get('label') or ''
-        lbl_plain, _ = caption_runs(lbl_text, bold=True) if lbl_text else ('', None)
-        lbl_w = max((text_width(ln, style, bold=True) for ln in lbl_plain.splitlines()), default=0.0)
+        lbl_lines = lbl_text.splitlines() if lbl_text else []
+        lbl_w = max(
+            (text_width(caption_runs(ln, bold=(i == 0))[0], style, bold=(i == 0))
+             for i, ln in enumerate(lbl_lines)),
+            default=0.0,
+        )
         if item.get('text') and not item.get('smiles'):
             return {'item': item, 'text': True, 'w': max(text_width(item['text'], style), lbl_w),
-                    'h': size * 1.6, 'x0': 0.0, 'y0': -size * 0.8, 'dropped': []}
+                    'h': size * 1.6, 'x0': 0.0, 'y0': -size * 0.8, 'dropped': [], 'contracted': []}
         # The general reaction is drawn larger than the grid below it unless coords/bond_scale specify otherwise.
         header_bond = float(style['bond_length']) * bond_scale
+        contracted = []
+        dropped_tail = set()
+        extra_pts = []
         if item.get('coords') is not None:
             mol = Chem.MolFromSmiles(item['smiles'])
             xy = [(float(px) * header_bond, float(py) * header_bond) for px, py in item['coords']]
         else:
-            ref = tpl_mol if (side == 'products' and tpl_mol is not None) else None
-            mol, xy, _ = molecule_coordinates(Chem.MolFromSmiles(item['smiles']), header_bond, ref)
-        if spec.get('rmark_in_ring'):
+            full_mol = Chem.MolFromSmiles(item['smiles'])
+            abbr_groups = item.get('abbreviate')
+            ref = (tpl_mol if (side == 'products' and tpl_mol is not None)
+                   else (ref_mol if (side == 'products' and ref_mol is not None) else None))
+            if abbr_groups:
+                contracted = _find_contractable_groups(full_mol, abbr_groups=abbr_groups)
+                skel_mol, _o2s, s2o = _skeletonize_for_depiction(full_mol, contracted)
+                _dep_s, skel_xy, _ = molecule_coordinates(skel_mol, header_bond, ref)
+                xy = [(0.0, 0.0)] * full_mol.GetNumAtoms()
+                for s_idx, o_idx in s2o.items():
+                    xy[o_idx] = skel_xy[s_idx]
+                for grp in contracted:
+                    match = grp['atoms']
+                    if len(match) <= 1:
+                        continue
+                    rx, ry = xy[match[0]]
+                    ox, oy = xy[grp['outside']]
+                    d = math.hypot(rx - ox, ry - oy) or 1.0
+                    ux, uy = (rx - ox) / d, (ry - oy) / d
+                    for step_n, k in enumerate(match[1:], 1):
+                        xy[k] = (rx + ux * 0.6 * step_n, ry + uy * 0.6 * step_n)
+                        dropped_tail.add(k)
+                    rest_on_left = ox <= rx
+                    lbl = grp['left_label'] if rest_on_left else grp['right_label']
+                    reach = text_width(lbl, style, size) + 2
+                    extra_pts.append((rx + (reach if rest_on_left else -reach), ry))
+                mol = full_mol
+            else:
+                mol, xy, _ = molecule_coordinates(full_mol, header_bond, ref)
+        if spec.get('rmark_in_ring') and header_dict is None:
             xy = _shorten_ring_r_bonds(xy, mol, header_bond)
         if item.get('flip_x'):
             hx = sum(x for x, _ in xy) / len(xy)
@@ -1124,7 +1310,7 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
         # A header item may ask for its own turn (a reagent drawn the other way round in the source
         # figure); otherwise products follow core_template or depiction_rotation.
         turn = item.get('rotation')
-        if turn is None and side == 'products' and tpl_mol is None and item.get('coords') is None:
+        if turn is None and side == 'products' and tpl_mol is None and ref_mol is None and item.get('coords') is None:
             turn = spec.get('depiction_rotation')
         if float(turn or 0):
             # The general reaction above the grid must face the same way as the cells below it.
@@ -1132,15 +1318,19 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
             c,sn=math.cos(angle),math.sin(angle)
             hx=sum(x for x,_ in xy)/len(xy); hy=sum(y for _,y in xy)/len(xy)
             xy=[((x-hx)*c-(y-hy)*sn+hx, (x-hx)*sn+(y-hy)*c+hy) for x,y in xy]
-        marks = _ring_edge_marks(xy, mol, header_bond, style) if spec.get('rmark_in_ring') else {}
+        custom_labels = {int(k): str(v) for k, v in (item.get('atom_labels') or {}).items() if str(k).isdigit()}
+        if custom_labels and item.get('coords') is None:
+            xy = _spread_crowded_header_labels(mol, xy, custom_labels, header_bond, style, size)
+        marks = _ring_edge_marks(xy, mol, header_bond, style) if (spec.get('rmark_in_ring') and header_dict is None) else {}
         if marks:
             xy = _upright_ring(xy, marks)
             marks = _ring_edge_marks(xy, mol, header_bond, style)
-        xs, ys = [p[0] for p in xy], [p[1] for p in xy]
-        custom_labels = {int(k): str(v) for k, v in (item.get('atom_labels') or {}).items() if str(k).isdigit()}
+        kept_pts = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
+        xs = [p[0] for p in kept_pts] + [p[0] for p in extra_pts]
+        ys = [p[1] for p in kept_pts] + [p[1] for p in extra_pts]
         for atom in mol.GetAtoms():
             idx = atom.GetIdx()
-            if idx in marks:
+            if idx in marks or idx in dropped_tail:
                 continue
             anum = atom.GetAtomicNum()
             if idx not in custom_labels and anum == 6 and not atom.GetFormalCharge():
@@ -1170,19 +1360,30 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
         slot_w = max(w_mol, lbl_w)
         pad_x = (slot_w - w_mol) / 2.0
         return {'item': item, 'mol': mol, 'xy': xy, 'marks': marks, 'w': slot_w, 'h': max(ys) - min(ys),
-                'x0': min(xs) - pad_x, 'y0': min(ys)}
+                'x0': min(xs) - pad_x, 'y0': min(ys), 'contracted': contracted}
     subs = [shape(i, 'substrates') for i in header.get('substrates', [])]
     prods = [shape(i, 'products') for i in header.get('products', [])]
+    alongs = [shape(i, 'alongside') for i in header.get('alongside', [])]
     above = [caption_runs(t) for t in header.get('above', [])]
     below = [caption_runs(t) for t in header.get('below', [])]
     line = size * 1.35
     above_h = len(above) * line + 4
-    tallest = max(s['h'] for s in subs + prods)
+    tallest = max(s['h'] for s in subs + prods + alongs)
     mid = top + max(tallest / 2 + gap, above_h + 4)
     label_y = mid + tallest / 2 + gap + size
     arrow_len = max([text_width(p, style) for p, _ in above + below] + [6 * style['bond_length']]) + 16
     objects = []; x = left; bottom = mid
     hidden_marks = {}
+
+    def _emit_label_lines(label_text, cx):
+        nonlocal bottom
+        for ln_i, ln in enumerate(label_text.splitlines()):
+            plain, runs = caption_runs(ln, bold=(ln_i == 0))
+            ly = label_y + ln_i * size * 1.28
+            objects.append({'type': 'text', 'text': plain, 'align': 'Center', 'size': size,
+                            'position': [cx, ly], **({'runs': runs} if runs else {})})
+            bottom = max(bottom, ly + size * 0.3)
+
     def molecule(s, key):
         nonlocal x, bottom
         dx = x + gap - s['x0']; dy = mid - s['y0'] - s['h'] / 2
@@ -1194,11 +1395,7 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
                             **({'runs': runs} if runs else {})})
             bottom = max(bottom, mid + size)
             if s['item'].get('label'):
-                plain, runs = caption_runs(s['item']['label'], bold=True)
-                objects.append({'type': 'text', 'text': plain, 'align': 'Center', 'size': size,
-                                'position': [x + gap + s['w'] / 2, label_y],
-                                **({'runs': runs} if runs else {})})
-                bottom = max(bottom, label_y + size * 0.3)
+                _emit_label_lines(s['item']['label'], x + gap + s['w'] / 2)
             x += s['w'] + 2 * gap
             return
         mol_obj = {'type': 'molecule', 'id': key, 'smiles': s['item']['smiles'],
@@ -1206,6 +1403,9 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
         if s['item'].get('color'):
             mol_obj['color'] = s['item']['color']
         objects.append(mol_obj)
+        if contracts_out is not None and s.get('contracted'):
+            contracts_out[key] = {'smiles': s['item']['smiles'], 'groups': s['contracted'],
+                                  'abbreviate': s['item'].get('abbreviate') or []}
         for index, (nickname, r_pos, va_pos, _pos, align, label, edge_coords, attach_indices) in s['marks'].items():
             anchor_idx = attach_indices[0]
             anchor_x, anchor_y = s['xy'][anchor_idx]
@@ -1237,18 +1437,14 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
             }
         bottom = max(bottom, mid + s['h'] / 2 + gap)
         if s['item'].get('label'):
-            plain, runs = caption_runs(s['item']['label'], bold=True)
-            objects.append({'type': 'text', 'text': plain, 'align': 'Center', 'size': size,
-                            'position': [x + gap + s['w'] / 2, label_y],
-                            **({'runs': runs} if runs else {})})
-            bottom = max(bottom, label_y + size * 0.3)
+            _emit_label_lines(s['item']['label'], x + gap + s['w'] / 2)
         x += s['w'] + 2 * gap
     for i, s in enumerate(subs):
         if i:
             objects.append({'type': 'text', 'text': '+', 'align': 'Center', 'size': size,
                             'position': [x, mid + size * 0.35]})
             x += gap
-        molecule(s, f'header_{i}')
+        molecule(s, f'{key_prefix}{i}')
     start = x; end = x + arrow_len
     objects.append({'type': 'arrow', 'start': [start, mid], 'end': [end, mid]})
     for n, (plain, runs) in enumerate(reversed(above)):
@@ -1260,7 +1456,11 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
         bottom = max(bottom, mid + 4 + size + n * line + size * 0.3)
     x = end + gap * 0.5
     for i, s in enumerate(prods):
-        molecule(s, f'header_p{i}')
+        molecule(s, f'{key_prefix}p{i}')
+    if alongs:
+        x += gap * 1.6
+        for i, s in enumerate(alongs):
+            molecule(s, f'{key_prefix}a{i}')
     return objects, bottom, x, hidden_marks
 
 
@@ -1438,18 +1638,21 @@ def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=
     return next_id
 
 
-def _apply_header_styling(page, object_ids, header, root, next_id):
-    """Apply optional atom_labels (Ar, Si, R', R'') and multi-color atom_colors/bond_colors on header structures."""
+def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix='header_', contracts=None):
+    """Apply optional color, atom_labels, atom_colors/bond_colors, and abbreviations on header/sub-scheme structures."""
     if not isinstance(header, dict):
         return next_id
     items = [
-        *((f'header_{i}', item) for i, item in enumerate(header.get('substrates') or [])),
-        *((f'header_p{i}', item) for i, item in enumerate(header.get('products') or [])),
+        *((f'{key_prefix}{i}', item) for i, item in enumerate(header.get('substrates') or [])),
+        *((f'{key_prefix}p{i}', item) for i, item in enumerate(header.get('products') or [])),
+        *((f'{key_prefix}a{i}', item) for i, item in enumerate(header.get('alongside') or [])),
     ]
+    contracts = contracts or {}
     for key, item in items:
         if not isinstance(item, dict) or key not in object_ids:
             continue
-        if not any(item.get(k) for k in ('color', 'atom_labels', 'atom_colors', 'bond_colors')):
+        has_contract = key in contracts and bool(contracts[key].get('abbreviate'))
+        if not has_contract and not any(item.get(k) for k in ('color', 'atom_labels', 'atom_colors', 'bond_colors')):
             continue
         fragment = page.find(f"fragment[@id='{object_ids[key]}']")
         if fragment is None:
@@ -1563,6 +1766,19 @@ def _apply_header_styling(page, object_ids, header, root, next_id):
                     s_attrs['color'] = node.get('color')
                 s_el = ET.SubElement(t_el, 's', s_attrs)
                 s_el.text = str(lbl_text)
+
+        if has_contract:
+            from ..mcp_runtime.figure_house import _abbreviate, _atom_nodes, _Colors, _new_ids
+            src_mol = Chem.MolFromSmiles(contracts[key]['smiles'])
+            frag_mol = fragment_mol(fragment)
+            nodes = _atom_nodes(fragment, frag_mol, src_mol)
+            if nodes is not None:
+                ids_gen = _new_ids(root)
+                _abbreviate(fragment, src_mol, nodes, contracts[key]['abbreviate'], ids_gen, colors=_Colors(root))
+                next_id = max(
+                    next_id,
+                    max((int(n.get('id')) for n in fragment.iter() if n.get('id') and n.get('id').isdigit()), default=next_id) + 1,
+                )
     return next_id
 
 
@@ -1572,8 +1788,9 @@ def _caption_advance(value, size):
 
 def prepare(records,spec):
     style=style_settings(spec); size=style['font_size']
+    line_join=spec.get('line_join', LINE_JOIN)
     usable=style['width_mm']*72/25.4-32
-    refs={}; prepared=[]; warnings=[]
+    refs={}; global_ref=None; prepared=[]; warnings=[]
     tpl_mol=_template_mol(spec['core_template']) if spec.get('core_template') else None
     by_id={r['compound_id']:r for r in records}
     siblings_by_lead={}
@@ -1621,6 +1838,18 @@ def prepare(records,spec):
             ref_skel, _, _ = _skeletonize_for_depiction(ref_full, ref_contracted)
             rdDepictor.Compute2DCoords(ref_skel)
             refs[group] = ref_skel
+        elif group not in refs and global_ref is not None:
+            # Share orientation across groups when they share a common cyclic core (e.g. Imine scope + Acylsilane scope).
+            try:
+                xmcs = rdFMCS.FindMCS([global_ref, skel_mol], timeout=2, ringMatchesRingOnly=True, completeRingsOnly=True)
+                if not xmcs.canceled and xmcs.numAtoms >= 4:
+                    xq = Chem.MolFromSmarts(xmcs.smartsString)
+                    if xq is not None:
+                        xm = skel_mol.GetSubstructMatch(xq)
+                        if any(skel_mol.GetAtomWithIdx(i).IsInRing() for i in xm):
+                            refs[group] = global_ref
+            except Exception:
+                pass
 
         dep_skel, skel_xy, warning = molecule_coordinates(skel_mol, style['bond_length'], refs.get(group))
         if group not in refs and float(spec.get('depiction_rotation') or 0):
@@ -1638,6 +1867,8 @@ def prepare(records,spec):
             for i,(x,y) in enumerate(inner):
                 conf.SetAtomPosition(i, ((x-icx)*c-(y-icy)*sn+icx, (x-icx)*sn+(y-icy)*c+icy, 0.0))
         refs.setdefault(group, dep_skel)
+        if global_ref is None:
+            global_ref = dep_skel
         if warning: warnings.append({'compound_id':record['compound_id'],'message':warning})
 
         # Map skeleton coordinates back to full_mol, placing hidden tail atoms neatly along the outward bond.
@@ -1706,9 +1937,10 @@ def prepare(records,spec):
         inline=['label']+[f['column'] for f in spec.get('fields',[]) if f.get('inline') and f['column'] in raw]
         # The cell is as wide as the structure, or as the widest single value. A shared line may
         # widen it by half again; longer, it breaks after the number instead.
+        min_cell_w = 76 if spec.get('columns') else 100
         pieces=[text_width(v,style,bold=k=='label') for k,v in plain.items()]
-        width=min(max(100,molecule_width,min(usable,max(pieces)+16)),usable)
-        shared=_line_width(inline,plain,style,first_runs)+16
+        width=min(max(min_cell_w,molecule_width,min(usable,max(pieces)+16)),usable)
+        shared=_line_width(inline,plain,style,first_runs,line_join=line_join)+16
         if len(inline)>1 and shared<=min(usable,1.5*width):
             width=max(width,shared)
         elif len(inline)>1:
@@ -1728,7 +1960,8 @@ def prepare(records,spec):
         caption=((_caption_advance('',size) if joined else 0)
                  +sum(_caption_advance(v,size) for k,v in texts.items() if k not in joined))
         prepared.append({'input':record,'coords':coords,'texts':texts,'runs':runs,'inline':joined,'named':named,
-                         'caption':caption,'caption_width':max([_line_width(joined,texts,style,runs)]+
+                         'dep_skel':dep_skel,
+                         'caption':caption,'caption_width':max([_line_width(joined,texts,style,runs,line_join=line_join)]+
                                                               [text_width(v,style) for k,v in texts.items() if k not in joined]),
                          'width':width,'height':height,'molecule_bottom':max(y for x,y in coords)})
     return prepared,warnings
@@ -1736,6 +1969,8 @@ def prepare(records,spec):
 
 def create_pages(records,spec,stage,start_index=0):
     style=style_settings(spec); prepared,warnings=prepare(records,spec)
+    line_join=spec.get('line_join', LINE_JOIN)
+    first_ref=prepared[0].get('dep_skel') if prepared else None
     width=style['width_mm']*72/25.4; height=style['height_mm']*72/25.4
     margin=16; gap=12; size=style['font_size']; pages=[]; compounds={}
     columns_limit=spec.get('columns')
@@ -1836,14 +2071,19 @@ def create_pages(records,spec,stage,start_index=0):
         rules=[]
         header_info=None
         hidden_marks={}
+        header_contracts={}
         if index==0 and spec.get('header'):
             # The general reaction stands over the first page's grid, a rule under it;
             # step down header bond scale if the default would overrun the target width.
             req_bs = spec['header'].get('bond_scale')
             scales = (float(req_bs),) if req_bs is not None else (1.7, 1.45, 1.25, 1.0)
             for bs in scales:
-                drawn,header_bottom,header_right,hidden_marks=header_objects(spec,style,margin,top,bond_scale=bs)
+                hdr_c = {}
+                drawn,header_bottom,header_right,hidden_marks=header_objects(
+                    spec,style,margin,top,bond_scale=bs,contracts_out=hdr_c
+                )
                 if header_right <= width - margin or bs == scales[-1]:
+                    header_contracts.update(hdr_c)
                     break
             objects+=drawn; right=max(right,header_right)
             header_info=(drawn,header_right)
@@ -1851,7 +2091,8 @@ def create_pages(records,spec,stage,start_index=0):
             objects.append(rule); rules.append(rule)
             top=header_bottom+4+size+4
         current={'index':index,'objects':objects,'entries':[],'top':top,'bottom':top,'rules':rules,
-                 'right':right,'header':header_info,'hidden_marks':hidden_marks,'rows':[],'group':None,
+                 'right':right,'header':header_info,'hidden_marks':hidden_marks,'header_contracts':header_contracts,
+                 'sub_schemes':[],'rows':[],'group':None,
                  'boxed_bands':[],'content_top':top}
         manifests.append(current)
         return current,margin,top
@@ -1870,6 +2111,35 @@ def create_pages(records,spec,stage,start_index=0):
             current['objects'].append(div)
             current['rules'].append(div)
             y += 10.0
+        if band_style == 'overline':
+            # Nature-portfolio style: crisp full-width horizontal rule above a flush-left bold heading.
+            # When opening the very first band right under a header, reuse the header's bottom rule.
+            is_first_under_header = (not current['rows']) and bool(current.get('header')) and (current['group'] is None)
+            if is_first_under_header:
+                rule_y = y - size - 4.0
+            else:
+                rule_y = y + 2.0
+                ov_rule = {'type': 'line', 'start': [lx, rule_y], 'end': [width - margin, rule_y],
+                           'style': 'line', **(color_opt if bcolor else {'color': '#444444'})}
+                current['objects'].append(ov_rule)
+                current['rules'].append(ov_rule)
+            heading = wrap(name, width - lx - margin, style)
+            baseline = rule_y + size + 3.5
+            runs = [{**r, 'bold': True, **color_opt} for r in heading_runs(heading)]
+            current['objects'].append({'type': 'text', 'text': heading, 'runs': runs,
+                                       'position': [lx, baseline], 'size': size})
+            subtitle = band_subtitles.get(base_name) or band_subtitles.get(name)
+            right_edge = lx + text_width(heading.split('\n')[0], style, bold=True)
+            if subtitle:
+                sub_plain, sub_runs = caption_runs(subtitle)
+                sub_x = right_edge + 8.0
+                current['objects'].append({
+                    'type': 'text', 'text': sub_plain, 'position': [sub_x, baseline], 'size': size,
+                    **({'runs': sub_runs} if sub_runs else {}),
+                })
+                right_edge = sub_x + text_width(sub_plain, style)
+            current['right'] = max(current['right'], right_edge)
+            return baseline + heading.count('\n') * size * 1.45 + size * 0.35 + 6.0
         if band_style == 'boxed':
             if current['rows']:
                 y += 8.0
@@ -1993,13 +2263,14 @@ def create_pages(records,spec,stage,start_index=0):
                 ty += _caption_advance(p['texts']['note'], size)
             if p['inline']:
                 # One line from separate objects, so each value stays bound to its column.
-                lx = start_x if cap_align == 'Left' else start_x - _line_width(p['inline'], p['texts'], style, p['runs']) / 2
+                lx = start_x if cap_align == 'Left' else start_x - _line_width(p['inline'], p['texts'], style, p['runs'], line_join=line_join) / 2
                 for i,field in enumerate(p['inline']):
                     if i:
-                        objects.append({'type':'text','id':f'{key}_join{i}','text':LINE_JOIN,'position':[lx,ty],'size':size})
-                        lx+=text_width(LINE_JOIN,style)
+                        if line_join.strip():
+                            objects.append({'type':'text','id':f'{key}_join{i}','text':line_join,'position':[lx,ty],'size':size})
+                        lx+=text_width(line_join,style)
                     objects.append(line(field,lx,'Left'))
-                    lx+=_line_width([field],p['texts'],style,p['runs'])
+                    lx+=_line_width([field],p['texts'],style,p['runs'],line_join=line_join)
                 ty+=_caption_advance('',size)
             for field,value in p['texts'].items():
                 if field in p['inline']: continue
@@ -2161,6 +2432,56 @@ def create_pages(records,spec,stage,start_index=0):
         row_buffer.append((cell, cell_width, span))
         remaining_width -= cell_width + gap
     flush_row()
+    # Bottom synthetic-application / derivatization sub_schemes (same band style & chemistry readback).
+    for si, sub in enumerate(spec.get('sub_schemes') or []):
+        if current is None:
+            current, _, y = new_page()
+        sub_y = y + 4.0
+        band_objs_n = len(current['objects'])
+        band_rules_n = len(current['rules'])
+        band_boxes_n = len(current['boxed_bands'])
+        band_right_prev = current['right']
+        if sub.get('title'):
+            sub_y = band(current, sub_y, sub['title'], left_x=margin)
+        req_bs = sub.get('bond_scale')
+        scales = (float(req_bs),) if req_bs is not None else (1.0, 0.9, 0.8)
+        sub_drawn = []
+        sub_bottom = sub_y
+        sub_right = margin
+        sub_contracts = {}
+        for bs in scales:
+            cand_c = {}
+            sub_drawn, sub_bottom, sub_right, _hm = header_objects(
+                spec, style, margin, sub_y, bond_scale=bs,
+                header_dict=sub, key_prefix=f'sub{si}_', ref_mol=first_ref, contracts_out=cand_c,
+            )
+            if sub_right <= width - margin or bs == scales[-1]:
+                sub_contracts = cand_c
+                break
+        if sub_bottom > bottom and current['rows']:
+            del current['objects'][band_objs_n:]
+            del current['rules'][band_rules_n:]
+            del current['boxed_bands'][band_boxes_n:]
+            current['right'] = band_right_prev
+            current, _, sub_y = new_page()
+            if sub.get('title'):
+                sub_y = band(current, sub_y, sub['title'], left_x=margin)
+            sub_contracts = {}
+            for bs in scales:
+                cand_c = {}
+                sub_drawn, sub_bottom, sub_right, _hm = header_objects(
+                    spec, style, margin, sub_y, bond_scale=bs,
+                    header_dict=sub, key_prefix=f'sub{si}_', ref_mol=first_ref, contracts_out=cand_c,
+                )
+                if sub_right <= width - margin or bs == scales[-1]:
+                    sub_contracts = cand_c
+                    break
+        current['objects'] += sub_drawn
+        current['header_contracts'].update(sub_contracts)
+        current['sub_schemes'].append((si, sub, sub_drawn, sub_right))
+        current['right'] = max(current['right'], sub_right)
+        current['bottom'] = max(current['bottom'], sub_bottom)
+        y = sub_bottom + gap
     sidebar_sep_line = None
     if has_sidebar and manifests:
         page0 = manifests[0]
@@ -2190,13 +2511,18 @@ def create_pages(records,spec,stage,start_index=0):
             foot_plain,foot_runs=footnote_runs(footer)
             page['right']=max(page['right'],margin+max(text_width(line,style) for line in foot_plain.splitlines()))
         content_w=page['right']-margin
-        # Center the general reaction header over the panel content width.
+        # Center the general reaction header and any bottom sub_schemes over the panel content width.
         if page.get('header'):
             drawn,header_right=page['header']
             dx=(page['right']-header_right)/2.0
             if dx>0.5:
                 for obj in drawn:
                     _shift_obj_x(obj,dx)
+        for _si, _sub, sub_drawn, sub_right in page.get('sub_schemes') or []:
+            dx = (page['right'] - sub_right) / 2.0
+            if dx > 0.5:
+                for obj in sub_drawn:
+                    _shift_obj_x(obj, dx)
         # Apply horizontal row alignment (center or justify) across rows on this page.
         if row_align in ('center','justify') and page['rows']:
             max_cols=max(len(r['cells']) for r in page['rows'])
@@ -2280,7 +2606,15 @@ def create_pages(records,spec,stage,start_index=0):
             native_page, ids, page['hidden_marks'], root=root, next_id=next_id,
             paint_bond=spec.get('highlight_attaching_bond', True) is not False,
         )
-        next_id=_apply_header_styling(native_page, ids, spec.get('header'), root, next_id)
+        next_id=_apply_header_styling(
+            native_page, ids, spec.get('header'), root, next_id,
+            key_prefix='header_', contracts=page.get('header_contracts'),
+        )
+        for si, sub, _sd, _sr in page.get('sub_schemes') or []:
+            next_id=_apply_header_styling(
+                native_page, ids, sub, root, next_id,
+                key_prefix=f'sub{si}_', contracts=page.get('header_contracts'),
+            )
         # Render superscript digits on numbered GenericNickname labels (R2 -> R²) without formula-mode subscripting.
         for gnode in native_page.iter('n'):
             if gnode.get('NodeType') != 'GenericNickname':
@@ -2444,6 +2778,8 @@ def check_pages(project, roots, spec):
     expected=[Counter() for _ in roots]; boxes=[[] for _ in roots]
     if roots and spec.get('header'):
         expected[0].update(header_identities(spec))  # the general reaction over the first grid
+    if roots and spec.get('sub_schemes'):
+        expected[-1].update(sub_scheme_identities(spec))  # synthetic application sub_schemes on the last page
     for cid,record in project['compounds'].items():
         index=record['page']; root=roots[index]; ids=record['objects']
         group=root.find(f".//group[@id='{ids['group']}']")

@@ -277,3 +277,240 @@ def test_header_generic_atom_labels_and_multicolor_product(tmp_path):
     # Product fragment must carry BOTH colors (#0B4F8A and #B22222)
     prod_colors = {el.get("color") for el in hdr_frags[-1].iter() if el.get("color") and el.get("color") != "0"}
     assert len(prod_colors) >= 2, f"Expected 2 colors on header product, got {prod_colors}"
+
+
+def test_upright_four_ring_and_cross_group_alignment_at_compact_180mm(tmp_path):
+    """4-membered rings snap upright (horizontal/vertical edges) and cross-group bands sharing the same core stay aligned at ~185 mm."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "width_mm": 185,
+        "columns": 4,
+        "abbreviate": ["Me3SiO", "Ph", "OMe", "PhMe2SiO"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {
+                "id": "3af",
+                "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1",
+                "label": "3af",
+                "group": "Imine scope",
+                "values": {"yield": "81%"},
+            },
+            {
+                "id": "3ag",
+                "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C1(c1ccccc1)c1ccccc1",
+                "label": "3ag",
+                "group": "Imine scope",
+                "values": {"yield": "94%"},
+            },
+            {
+                "id": "3gg",
+                "smiles": "Cc1cc(C)cc(C2(O[Si](C)(C)C)C(=O)N(Cc3ccccc3)C2(c2ccccc2)c2ccccc2)c1",
+                "label": "3gg",
+                "group": "Acylsilane scope",
+                "values": {"yield": "54%"},
+            },
+            {
+                "id": "3hg",
+                "smiles": "C[Si](C)(c1ccccc1)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C1(c1ccccc1)c1ccccc1",
+                "label": "3hg",
+                "group": "Acylsilane scope",
+                "values": {"yield": "93%"},
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "compact_upright"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    frags = {
+        "".join(g.findall("t")[0].itertext()).strip(): g.find("fragment")
+        for g in root.findall("./page/group")
+        if g.find("fragment") is not None and g.findall("t")
+    }
+    # Measure 4-ring C(=O) edge orientation across Group 1 (3af) and Group 2 (3gg)
+    angles = {}
+    for cid in ("3af", "3ag", "3gg", "3hg"):
+        frag = frags[cid]
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+        # Find the C=O bond (double bond to Element="8")
+        o_ids = {n.get("id") for n in frag.findall("n") if n.get("Element") == "8"}
+        co_vec = None
+        for b in frag.findall("b"):
+            if b.get("Order") == "2":
+                u, v = b.get("B"), b.get("E")
+                if v in o_ids:
+                    co_vec = (pts[v][0] - pts[u][0], pts[v][1] - pts[u][1])
+                elif u in o_ids:
+                    co_vec = (pts[u][0] - pts[v][0], pts[u][1] - pts[v][1])
+        assert co_vec is not None, f"No C=O bond found in {cid}"
+        # C=O must point upward (negative y in CDXML)
+        assert co_vec[1] < 0, f"{cid} C=O points downward ({co_vec}); expected upright 4-ring"
+        angles[cid] = math.degrees(math.atan2(co_vec[1], co_vec[0]))
+        # Check the 4-ring bonds adjacent to C=O carbon are horizontal/vertical (within 6 deg of 0/90/180/-90)
+        for b in frag.findall("b"):
+            if b.get("Order") == "2" and (b.get("B") in o_ids or b.get("E") in o_ids):
+                c_id = b.get("B") if b.get("E") in o_ids else b.get("E")
+                for rb in frag.findall("b"):
+                    if rb is b:
+                        continue
+                    if c_id in (rb.get("B"), rb.get("E")):
+                        other = rb.get("E") if rb.get("B") == c_id else rb.get("B")
+                        ang = abs(math.degrees(math.atan2(pts[other][1] - pts[c_id][1], pts[other][0] - pts[c_id][0]))) % 90.0
+                        dev = min(ang, 90.0 - ang)
+                        assert dev < 6.0, f"{cid} 4-ring edge not upright: deviation {dev:.1f} deg"
+    # Cross-group orientation lock: Group 2 (3gg) C=O angle must match Group 1 (3af) within 15 deg
+    diff = abs((angles["3gg"] - angles["3af"] + 180) % 360 - 180)
+    assert diff < 15.0, f"Cross-group orientation mismatch: 3af={angles['3af']:.1f}, 3gg={angles['3gg']:.1f}"
+
+
+def test_overline_band_style_space_separator_and_multiline_header_label(tmp_path):
+    """Nature-style overline bands, space label_separator, multiline header labels, and clash-free header atom_labels."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "band_style": "overline",
+        "label_separator": " ",
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "header": {
+            "substrates": [
+                {"smiles": "CC(=O)C", "label": "1\n(3.0 equiv.)", "color": "#0B4F8A", "atom_labels": {"0": "Ar", "3": "Si"}},
+                {"smiles": "CC(C)=NC", "label": "2", "color": "#8B1E24", "atom_labels": {"0": "R'", "2": "R", "4": "R''"}},
+            ],
+            "products": [
+                {
+                    "smiles": "O=C1N(C)C(C)(C)C1(O)C",
+                    "label": "3",
+                    "atom_labels": {"3": "R''", "5": "R'", "6": "R", "8": "SiO", "9": "Ar"},
+                    "atom_colors": [
+                        {"atoms": [0, 1, 7, 8, 9], "color": "#0B4F8A"},
+                        {"atoms": [2, 3, 4, 5, 6], "color": "#8B1E24"},
+                    ],
+                },
+            ],
+            "above": ["Pd2(dba)3 (5.0 mol%)"],
+            "below": ["Toluene, 110 °C"],
+        },
+        "species": [
+            {"id": "3a", "smiles": "O=C1N(C)C(C)(C)C1(O)C", "label": "3a", "group": "Imine scope", "values": {"yield": "81%"}},
+            {"id": "3b", "smiles": "O=C1N(CC)C(C)(C)C1(O)C", "label": "3b", "group": "Acylsilane scope", "values": {"yield": "75%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "overline_hdr"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    root = _root(rep)
+    page = root.find("page")
+    # 1) Space separator: no ", " joiner text inside compound groups
+    group_texts = ["".join(t.itertext()) for g in page.findall("group") for t in g.findall("t")]
+    assert ", " not in group_texts, f"Unexpected comma joiner with label_separator=' ': {group_texts}"
+    # 2) Overline band headings sit flush-left with NO short lead rule segment before them
+    band_texts = [t for t in page.findall("t") if "".join(t.itertext()).strip() in ("Imine scope", "Acylsilane scope")]
+    assert len(band_texts) == 2
+    for bt in band_texts:
+        bx = float(bt.get("p").split()[0])
+        assert bx < 25.0, f"Overline heading should sit flush-left near margin, got x={bx}"
+    # 3) Multiline header label renders "1" and "(3.0 equiv.)" as two stacked lines
+    hdr_texts = {("".join(t.itertext()).strip()): tuple(map(float, t.get("p").split()[:2])) for t in page.findall("t")}
+    assert "1" in hdr_texts and "(3.0 equiv.)" in hdr_texts, f"Expected stacked header lines, got {list(hdr_texts)}"
+    assert hdr_texts["(3.0 equiv.)"][1] - hdr_texts["1"][1] >= 8.0
+    # 4) Header product 3's labeled atoms (SiO vs R') must stay well separated (> 10 pt)
+    prod_frag = page.findall("fragment")[-1]
+    lbl_pos = {}
+    for n in prod_frag.findall("n"):
+        t = n.find("t")
+        if t is not None and n.get("p"):
+            lbl_pos["".join(t.itertext()).strip()] = tuple(map(float, n.get("p").split()[:2]))
+    assert "SiO" in lbl_pos and "R'" in lbl_pos
+    assert math.dist(lbl_pos["SiO"], lbl_pos["R'"]) > 10.0, f"Header product SiO and R' still collide: {lbl_pos}"
+
+
+def test_silyl_ether_abbreviations_phme2sio_wins_over_ph(tmp_path):
+    """PhMe2SiO / OSiMe2Ph is recognized and beats shorter Ph even when Ph is listed earlier in abbreviate."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "abbreviate": ["Ph", "PhMe2SiO", "SiMe3"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {
+                "id": "3hg",
+                "smiles": "C[Si](C)(c1ccccc1)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C1(c1ccccc1)c1ccccc1",
+                "label": "3hg",
+                "values": {"yield": "93%"},
+            },
+            {
+                "id": "1a",
+                "smiles": "O=C(c1ccccc1)[Si](C)(C)C",
+                "label": "1a",
+                "values": {"yield": "100%"},
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "silyl_abbr"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    cdxml_text = Path(rep["pages"][0]["path"]).read_text(encoding="utf-8")
+    assert ("PhMe2SiO" in cdxml_text) or ("OSiMe2Ph" in cdxml_text), "Expected PhMe2SiO/OSiMe2Ph abbreviation"
+    assert ("SiMe3" in cdxml_text) or ("Me3Si" in cdxml_text), "Expected SiMe3/Me3Si abbreviation"
+
+
+def test_scope_sub_schemes_renders_application_and_alongside_target_with_readback(tmp_path):
+    """kind='scope' supports bottom sub_schemes (synthetic application + alongside target molecule) with verified readback."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "band_style": "overline",
+        "label_separator": " ",
+        "abbreviate": ["Me3SiO", "Ph", "CO2Me", "SiMe3"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {
+                "id": "3a",
+                "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1",
+                "label": "3a",
+                "group": "Imine scope",
+                "values": {"yield": "81%"},
+            },
+        ],
+        "sub_schemes": [
+            {
+                "title": "Synthesis of the scaffold for β-lactam antibiotics",
+                "substrates": [
+                    {"smiles": "O=C(c1ccccc1)[Si](C)(C)C", "label": "1a\n(5.0 equiv.)", "color": "#0B4F8A"},
+                    {"smiles": "COC(=O)[C@@H]1CCC(c2ccccc2)=N1", "label": "2n", "color": "#8B1E24"},
+                ],
+                "products": [
+                    {
+                        "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N2[C@@H](C(=O)OC)CC[C@]12c1ccccc1",
+                        "label": "3an 94% (6.5:1)",
+                    },
+                ],
+                "alongside": [
+                    {
+                        "smiles": "C[C@@H](O)[C@H]1C(=O)N2C(C(=O)O)=C(SCCN)C[C@H]12",
+                        "label": "Thienamycin",
+                        "abbreviate": [],
+                    },
+                ],
+                "above": ["Pd2(dba)3 (5.0 mol%)", "IPr* (10 mol%)"],
+                "below": ["Toluene", "110 °C, 17 h"],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "scope_sub_scheme"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    # 1 grid species + 2 sub-scheme substrates + 1 sub-scheme product + 1 alongside target = 5 structures
+    assert rep["readback"]["structures_drawn"] == 5
+    root = _root(rep)
+    page_texts = " ".join("".join(t.itertext()) for t in root.findall("./page/t"))
+    assert "Synthesis of the scaffold" in page_texts
+    assert "Thienamycin" in page_texts
+    assert "3an" in page_texts
