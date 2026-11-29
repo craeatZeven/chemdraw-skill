@@ -790,3 +790,103 @@ def test_bond_length_override_and_sibling_matched_abbreviation_label_size(tmp_pa
     other_sizes = [float(s.get("size")) for n in nfrag.findall("n") if n.get("NodeType") != "Fragment" for s in n.iter("s") if s.get("size")]
     assert abbr_sizes and other_sizes
     assert abs(abbr_sizes[0] - other_sizes[0]) <= 0.5, f"Abbreviation size {abbr_sizes[0]} != sibling atom size {other_sizes[0]}"
+
+
+def test_core_row_horizontal_alignment_locks_ring_centers_across_row(tmp_path):
+    """Compounds sharing a cyclic core in the same row align their core ring centers onto one horizontal line."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "compact",
+        "width_mm": 260,
+        "columns": 4,
+        "abbreviate": ["Me3SiO", "Ph", "OMe"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "values": {"yield": "81%"}},
+            {"id": "3ag", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ag", "values": {"yield": "94%"}},
+            {"id": "3al", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@](C)(c3ccc(C)s3)2)cc1", "label": "3al", "values": {"yield": "78%"}},
+            {"id": "3am", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@H]2c2cn(C)c3ccccc23)cc1", "label": "3am", "values": {"yield": "89%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "core_row_align"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    core_ys = {}
+    for g in root.findall("./page/group"):
+        frag = g.find("fragment")
+        if frag is None or not g.findall("t"):
+            continue
+        cid = "".join(g.findall("t")[0].itertext()).strip()
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+        o_ids = {n.get("id") for n in frag.findall("n") if n.get("Element") == "8"}
+        n_ids = {n.get("id") for n in frag.findall("n") if n.get("Element") == "7"}
+        adj = {}
+        for b in frag.findall("b"):
+            adj.setdefault(b.get("B"), []).append((b.get("E"), b.get("Order")))
+            adj.setdefault(b.get("E"), []).append((b.get("B"), b.get("Order")))
+        # Locate C2 (bonded to =O and ring N) and N1
+        for nid in n_ids:
+            for nb, ord1 in adj.get(nid, []):
+                if ord1 in (None, "1") and any(o2 == "2" and nb2 in o_ids for nb2, o2 in adj.get(nb, [])):
+                    core_ys[cid] = (pts[nb][1] + pts[nid][1]) / 2.0
+                    break
+    assert len(core_ys) == 4, f"Expected 4 core_ys, got {core_ys}"
+    spread = max(core_ys.values()) - min(core_ys.values())
+    assert spread <= 1.2, f"Core ring y-centers should align across the row (<= 1.2 pt), got spread={spread:.2f} pt: {core_ys}"
+
+
+def test_achiral_geminal_big_ring_prefers_horizontal_over_vertical_antenna(tmp_path):
+    """On an achiral 4-ring geminal center (e.g. 3gg), a bulky aryl ring fans laterally outward rather than sticking straight up."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "style": "nature_portfolio",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "compact",
+        "abbreviate": ["Me3SiO", "Ph"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "values": {"yield": "81%"}},
+            {"id": "3gg", "smiles": "Cc1cc(C)cc(C2(O[Si](C)(C)C)C(=O)N(Cc3ccccc3)C2(c2ccccc2)c2ccccc2)c1", "label": "3gg", "values": {"yield": "54%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "lateral_geminal"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    frags = {
+        "".join(g.findall("t")[0].itertext()).strip(): g.find("fragment")
+        for g in root.findall("./page/group")
+        if g.find("fragment") is not None and g.findall("t")
+    }
+    frag = frags["3gg"]
+    pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+    # Find the C=O carbon (top-right of 4-ring) and the Me3SiO Fragment node (attached to C3)
+    o_ids = {n.get("id") for n in frag.findall("n") if n.get("Element") == "8"}
+    adj = {}
+    for b in frag.findall("b"):
+        adj.setdefault(b.get("B"), []).append((b.get("E"), b.get("Order")))
+        adj.setdefault(b.get("E"), []).append((b.get("B"), b.get("Order")))
+    sio_node = next(n for n in frag.findall("n") if "Si" in "".join(n.itertext()))
+    c3_id = adj[sio_node.get("id")][0][0]
+    # Find the benzene ipso carbon attached to C3 (a non-Fragment carbon bonded to two aromatic/ring carbons)
+    c3_x, c3_y = pts[c3_id]
+    # Compute centroid of all atoms strictly on the aryl substituent side (aromatic double-bonded carbons)
+    dbl_c_ids = set()
+    for b in frag.findall("b"):
+        if b.get("Order") == "2" and b.get("B") not in o_ids and b.get("E") not in o_ids:
+            dbl_c_ids.update((b.get("B"), b.get("E")))
+    assert len(dbl_c_ids) >= 6
+    ax = sum(pts[k][0] for k in dbl_c_ids) / len(dbl_c_ids)
+    ay = sum(pts[k][1] for k in dbl_c_ids) / len(dbl_c_ids)
+    assert abs(ax - c3_x) > abs(ay - c3_y), (
+        f"3gg aryl ring should extend laterally outward, not vertically upward: C3=({c3_x:.1f},{c3_y:.1f}), aryl=({ax:.1f},{ay:.1f})"
+    )

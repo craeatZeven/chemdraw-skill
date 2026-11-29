@@ -1699,7 +1699,10 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
         head.remove(child)
     head.set("NodeType", "Fragment")
     head.append(ET.fromstring(_inner_fragment(expansion, (ax, ay), (nx, ny), ids)))
-    rest_on_left = nx <= ax
+    blen_here = math.hypot(ax - nx, ay - ny) or 14.4
+    # Upward bonds within ~30° of vertical (-120°..-60°) read naturally left-to-right (e.g. OSiMe3)
+    # into the open V-gap above the core, while leftward bonds (-135°..180°) read right-to-left (Me3SiO, F3C).
+    rest_on_left = (nx <= ax) or (ay < ny and (nx - ax) <= 0.55 * blen_here)
     text = left_label if rest_on_left else right_label
     sibling_sizes = [
         float(s.get("size"))
@@ -1713,7 +1716,12 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
     scale_f = lbl_size / 10.0
     width = _label_width(text) * scale_f
     if rest_on_left:
-        head.attrib.pop("LabelDisplay", None)
+        if ax < nx:
+            # Explicit LabelDisplay="Left" prevents desktop ChemDraw from auto-reversing
+            # left-to-right labels (e.g. OSiMe3) on slightly left-leaning upward bonds (-120°..-91°).
+            head.set("LabelDisplay", "Left")
+        else:
+            head.attrib.pop("LabelDisplay", None)
         tx = ax - _char_width(text[0]) * scale_f / 2
         t = ET.SubElement(head, "t", {
             "id": str(ids.next()), "p": f"{tx:.2f} {ay + 3.52 * scale_f:.2f}",

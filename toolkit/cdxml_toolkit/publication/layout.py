@@ -550,6 +550,30 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
                     min_d = db
         return min_d
 
+    def _label_graze_penalty(pts_in, sub, rest):
+        """Gentle tie-breaker when a wide contracted label's text-flow direction grazes a nearby atom."""
+        pen = 0.0
+        for i in sub:
+            a_i = mol.GetAtomWithIdx(i)
+            slen_i = int(a_i.GetIntProp('_cdx_stub_len')) if a_i.HasProp('_cdx_stub_len') else 0
+            if slen_i < 4 or len(adj[i]) != 1:
+                continue
+            pi = pts_in[i]
+            nb_x, nb_y = pts_in[adj[i][0]]
+            bl_i = math.hypot(pi[0] - nb_x, pi[1] - nb_y) or bond_length
+            flow_dir = 1.0 if ((nb_x <= pi[0]) or (pi[1] < nb_y and (nb_x - pi[0]) <= 0.55 * bl_i)) else -1.0
+            reach_px = min(1.45 * bond_length, slen_i * 0.24 * bond_length)
+            for frac in (0.55, 1.0):
+                lx, ly = pi[0] + flow_dir * reach_px * frac, pi[1]
+                for j in rest:
+                    if (min(i, j), max(i, j)) in bonded_set:
+                        continue
+                    pj = pts_in[j]
+                    if abs(ly - pj[1]) < 0.35 * bond_length and abs(lx - pj[0]) < 0.40 * bond_length:
+                        pen += 0.14 * bond_length
+                        break
+        return pen
+
     def _ang_diff(a, b):
         d = (a - b + math.pi) % (2.0 * math.pi) - math.pi
         return abs(d)
@@ -579,29 +603,61 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
             ab_dist = math.hypot(points[a][0] - points[b][0], points[a][1] - points[b][1])
             ca_cur = _sub_clearance(points, sub_a, rest | sub_b)
             cb_cur = _sub_clearance(points, sub_b, rest | sub_a)
-            if ab_dist >= 1.15 * bond_length and min(ca_cur, cb_cur) >= 0.88 * bond_length:
-                continue
             hx, hy = points[hub]
+            cur_a = math.atan2(points[a][1] - hy, points[a][0] - hx)
+            cur_b = math.atan2(points[b][1] - hy, points[b][0] - hx)
+            achiral_hub = mol.GetAtomWithIdx(hub).GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED
+            vertical_antenna = achiral_hub and (
+                (len(sub_a) >= 4 and len(sub_b) <= 2 and abs(math.sin(cur_a)) > 0.80)
+                or (len(sub_b) >= 4 and len(sub_a) <= 2 and abs(math.sin(cur_b)) > 0.80)
+            )
+            if not vertical_antenna and ab_dist >= 1.15 * bond_length and min(ca_cur, cb_cur) >= 0.88 * bond_length:
+                continue
             rcx = sum(points[k][0] for k in ring) / 4.0
             rcy = sum(points[k][1] for k in ring) / 4.0
             bis = math.atan2(hy - rcy, hx - rcx)
             ang_r1 = math.atan2(points[ring_nbs[0]][1] - hy, points[ring_nbs[0]][0] - hx)
             ang_r2 = math.atan2(points[ring_nbs[1]][1] - hy, points[ring_nbs[1]][0] - hx)
-            cur_a = math.atan2(points[a][1] - hy, points[a][0] - hx)
-            cur_b = math.atan2(points[b][1] - hy, points[b][0] - hx)
-            # Keep original relative ordering around bisector so chirality stays natural
+            # Keep original relative ordering around bisector on chiral hubs so chirality stays natural
             rel_a = (cur_a - bis + math.pi) % (2.0 * math.pi) - math.pi
             rel_b = (cur_b - bis + math.pi) % (2.0 * math.pi) - math.pi
-            # Candidate offsets relative to bisector (degrees): exterior fan from -70 to +70
-            best_score = min(ca_cur, cb_cur) + 0.2 * ab_dist
+
+            def _gem_score(cand_pts, ca_v, cb_v, dab_v, da_d, db_d):
+                ys_sub = [cand_pts[k][1] for k in (sub_a | sub_b)]
+                y_span = (max(ys_sub) - min(ys_sub)) if ys_sub else 0.0
+                # Cap clearance reward once cleanly separated (>= 1.15 bond lengths) so balanced
+                # horizontal posture wins over tall vertical antennas.
+                clear_term = min(min(ca_v, cb_v), 1.15 * bond_length)
+                # Penalize any sub-0.88 clash heavily
+                if min(ca_v, cb_v) < 0.88 * bond_length:
+                    clear_term -= (0.88 * bond_length - min(ca_v, cb_v)) * 4.0
+                # Prefer big ring pointing horizontally (small |sin|) over vertically
+                horiz_bonus = 0.0
+                if achiral_hub:
+                    if len(sub_a) >= 4 and len(sub_b) <= 2:
+                        horiz_bonus += 0.35 * bond_length * abs(math.cos(bis + math.radians(da_d)))
+                    elif len(sub_b) >= 4 and len(sub_a) <= 2:
+                        horiz_bonus += 0.35 * bond_length * abs(math.cos(bis + math.radians(db_d)))
+                return (
+                    clear_term
+                    + 0.15 * min(dab_v, 1.45 * bond_length)
+                    + horiz_bonus
+                    - (0.12 * y_span if vertical_antenna else 0.0)
+                    - _label_graze_penalty(cand_pts, sub_a, rest | sub_b)
+                    - _label_graze_penalty(cand_pts, sub_b, rest | sub_a)
+                    - 0.008 * (abs(da_d) + abs(db_d))
+                )
+
+            best_score = _gem_score(points, ca_cur, cb_cur, ab_dist, math.degrees(rel_a), math.degrees(rel_b))
             best_pts = points
-            offsets_deg = (-70, -60, -50, -40, -30, -20, -10, 0, 10, 20, 30, 40, 50, 60, 70)
+            # Crisp 15-degree ChemDraw grid offsets relative to the 4-ring exterior bisector
+            offsets_deg = (-60, -45, -30, -15, 0, 15, 30, 45, 60)
             for da in offsets_deg:
                 for db in offsets_deg:
                     if abs(da - db) < 42:
                         continue
-                    # Preserve cyclic ordering (a on same side of b relative to bisector) when both were distinct
-                    if (rel_a - rel_b) * (da - db) < 0 and abs(rel_a - rel_b) > 0.25:
+                    # Preserve cyclic ordering on chiral hubs (and on achiral hubs unless fixing a vertical antenna)
+                    if not vertical_antenna and (rel_a - rel_b) * (da - db) < 0 and abs(rel_a - rel_b) > 0.25:
                         continue
                     ta = bis + math.radians(da)
                     tb = bis + math.radians(db)
@@ -613,9 +669,8 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
                     ca = _sub_clearance(cand, sub_a, rest | sub_b)
                     cb = _sub_clearance(cand, sub_b, rest | sub_a)
                     dab = math.hypot(cand[a][0] - cand[b][0], cand[a][1] - cand[b][1])
-                    sym_pen = 0.01 * (abs(da) + abs(db))
-                    sc = min(ca, cb) + 0.15 * min(dab, 1.5 * bond_length) - sym_pen
-                    if sc > best_score + 0.05 * bond_length:
+                    sc = _gem_score(cand, ca, cb, dab, da, db)
+                    if sc > best_score + 0.04 * bond_length:
                         best_score = sc
                         best_pts = cand
             points = best_pts
@@ -643,7 +698,7 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
             ]
             best_clear = cur_clear
             best_pts = points
-            for deg in (-60, -50, -40, -30, -20, -10, 10, 20, 30, 40, 50, 60):
+            for deg in (-60, -45, -30, -15, 15, 30, 45, 60):
                 d_rad = math.radians(deg)
                 new_ang = cur_ang + d_rad
                 if any(_ang_diff(new_ang, oa) < math.radians(32) for oa in other_angs):
@@ -2271,7 +2326,7 @@ def prepare(records,spec):
         caption=((_caption_advance('',size) if joined else 0)
                  +sum(_caption_advance(v,size) for k,v in texts.items() if k not in joined))
         prepared.append({'input':record,'coords':coords,'texts':texts,'runs':runs,'inline':joined,'named':named,
-                         'dep_skel':dep_skel,
+                         'dep_skel':dep_skel,'skel_to_orig':skel_to_orig,
                          'caption':caption,'caption_width':max([_line_width(joined,texts,style,runs,line_join=line_join)]+
                                                               [text_width(v,style) for k,v in texts.items() if k not in joined]),
                          'width':width,'height':height,'molecule_bottom':max(y for x,y in coords)})
@@ -2513,14 +2568,17 @@ def create_pages(records,spec,stage,start_index=0):
     keys=[]   # one per placed compound; a family member is placed inside its main compound's call
     note_pos = spec.get('note_position', 'below')
     note_color = spec.get('note_color')
-    def place(current,p,x,y,color=None,ty=None,cx=None,row_mol_bottom=None,row_height=None,collector=None,left_align=False,beside_spec=None):
+    def place(current,p,x,y,color=None,ty=None,cx=None,row_mol_bottom=None,row_height=None,collector=None,left_align=False,beside_spec=None,dy_override=None,core_y_override=None):
         key=f'c{len(keys)}'; keys.append(key); cid=p['input']['compound_id']
         text_only=ty is not None   # a compound drawn with another's structure: its caption alone
         dy_mol = 0.0
-        if row_mol_bottom is not None and not text_only:
-            dy_mol = row_mol_bottom - p['molecule_bottom']
-            if not columns:
-                dy_mol /= 2
+        if not text_only:
+            if dy_override is not None:
+                dy_mol = dy_override
+            elif row_mol_bottom is not None:
+                dy_mol = row_mol_bottom - p['molecule_bottom']
+                if not columns:
+                    dy_mol /= 2
         objects=[] if text_only else [{'type':'molecule','id':key+'_mol','smiles':p['input']['smiles'],
                   'coordinates':[[a+x,b+y+dy_mol] for a,b in p['coords']],**({'color':color} if color else {})}]
         cell_h=row_height if row_height is not None else p['height']
@@ -2534,7 +2592,12 @@ def create_pages(records,spec,stage,start_index=0):
         top=ty
         if ty is None:
             if beside_main:
-                ty = y + max(size * 1.2, (cell_h - p['fam_block_h']) / 2 + size)
+                if core_y_override is not None:
+                    # Center the beside R-table vertically against the row's shared core horizontal line
+                    ideal_ty = y + core_y_override - p['fam_block_h'] / 2 + size * 0.85
+                    ty = max(y + size * 1.1, min(ideal_ty, y + cell_h - p['fam_block_h'] + size))
+                else:
+                    ty = y + max(size * 1.2, (cell_h - p['fam_block_h']) / 2 + size)
             else:
                 mol_bot=row_mol_bottom if row_mol_bottom is not None else p['molecule_bottom']
                 ty=y+mol_bot+size*cm['caption_baseline']
@@ -2670,13 +2733,59 @@ def create_pages(records,spec,stage,start_index=0):
     def _row_usable_for(page_obj):
         return max(120.0, width - _row_left_for(page_obj) - margin)
 
+    def _row_core_ys(members):
+        """Return {id(m): core_center_y} when all row members share a cyclic MCS core (>= 3 ring atoms),
+        so every shared core ring across the row sits on one razor-straight horizontal line."""
+        if len(members) < 2:
+            return None
+        skels = [m.get('dep_skel') for m in members]
+        if any(s is None or m.get('skel_to_orig') is None for s, m in zip(skels, members)):
+            return None
+        try:
+            mcs = rdFMCS.FindMCS(skels, timeout=2, ringMatchesRingOnly=True, completeRingsOnly=True)
+            if mcs.canceled or mcs.numAtoms < 3:
+                return None
+            q = Chem.MolFromSmarts(mcs.smartsString)
+            if q is None:
+                return None
+            out = {}
+            for m, s in zip(members, skels):
+                match = s.GetSubstructMatch(q)
+                if not match:
+                    return None
+                ring_match = [i for i in match if s.GetAtomWithIdx(i).IsInRing()]
+                if len(ring_match) < 3:
+                    return None
+                s2o = m['skel_to_orig']
+                coords = m['coords']
+                orig_ys = [coords[s2o[i]][1] for i in ring_match if i in s2o]
+                if not orig_ys:
+                    return None
+                out[id(m)] = sum(orig_ys) / len(orig_ys)
+            return out
+        except Exception:
+            return None
+
     def flush_row():
         nonlocal current, y
         if not row_buffer:
             return
         all_members = [item for cell, _, _ in row_buffer for item in cell]
-        row_mol_bottom = max(item['molecule_bottom'] for item in all_members)
-        row_height = max(item['height'] + row_mol_bottom - item['molecule_bottom'] for item in all_members)
+        core_ys = _row_core_ys(all_members)
+        dy_by_id = None
+        target_core_y = None
+        if core_ys is not None:
+            target_core_y = max(core_ys.values())
+            dy_by_id = {id(m): target_core_y - core_ys[id(m)] for m in all_members}
+            row_mol_bottom = max(m['molecule_bottom'] + dy_by_id[id(m)] for m in all_members)
+            row_height = max(
+                (row_mol_bottom + (m['height'] - m['molecule_bottom'])) if not m.get('family_beside')
+                else max(row_mol_bottom + size * CELL['foot'] + cm['foot_gap'], m['fam_block_h'] + size * 1.2)
+                for m in all_members
+            )
+        else:
+            row_mol_bottom = max(item['molecule_bottom'] for item in all_members)
+            row_height = max(item['height'] + row_mol_bottom - item['molecule_bottom'] for item in all_members)
         group_top = y
         row_left = _row_left_for(current)
         opened_band = row_group != current['group']
@@ -2722,15 +2831,20 @@ def create_pages(records,spec,stage,start_index=0):
                     gap_mid = (previous_x + max(x for x, _ in previous['coords']) +
                                qx + min(x for x, _ in item['coords'])) / 2
                     ys = [pos[1] for pos in previous['coords']]
-                    dy = row_mol_bottom - previous['molecule_bottom']
-                    if not columns:
-                        dy /= 2
+                    if dy_by_id is not None:
+                        dy = dy_by_id[id(previous)]
+                    else:
+                        dy = row_mol_bottom - previous['molecule_bottom']
+                        if not columns:
+                            dy /= 2
                     plus = {'type': 'text', 'text': '+', 'align': 'Center', 'size': size,
                             'position': [gap_mid, y + dy + (min(ys) + max(ys)) / 2 + size * 0.35]}
                     current['objects'].append(plus)
                     collector['objects'].append(plus)
                 place(current, item, qx, y, None if index == 0 else SECONDARY_COLOR,
-                      row_mol_bottom=row_mol_bottom, row_height=row_height, collector=collector)
+                      row_mol_bottom=row_mol_bottom, row_height=row_height, collector=collector,
+                      dy_override=(dy_by_id[id(item)] if dy_by_id is not None else None),
+                      core_y_override=target_core_y)
                 qx += item['width'] + SECONDARY_GAP
             placed_cells.append(collector)
             rx += slot_width + gap
