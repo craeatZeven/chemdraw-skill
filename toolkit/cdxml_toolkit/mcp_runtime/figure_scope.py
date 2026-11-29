@@ -34,7 +34,10 @@ SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "
               "core_template", "font_size",
               "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale"}
-HEADER_ITEM_KEYS = {"smiles", "name", "label", "color", "rotation", "coords", "flip_x", "flip_y"}
+HEADER_ITEM_KEYS = {
+    "smiles", "name", "label", "color", "rotation", "coords", "flip_x", "flip_y",
+    "atom_labels", "atom_colors", "bond_colors",
+}
 ROW_ALIGNS = ("left", "center", "justify")
 BAND_STYLES = ("rule", "pill", "boxed")
 NOTE_POSITIONS = ("below", "above")
@@ -144,6 +147,24 @@ def _header_errors(header) -> list[str]:
             for fk in ("flip_x", "flip_y"):
                 if item.get(fk) is not None and not isinstance(item[fk], bool):
                     errors.append(f"header {side}[{number}]: {fk} must be true or false.")
+            atom_labels = item.get("atom_labels")
+            if atom_labels is not None:
+                if not isinstance(atom_labels, dict) or not all(
+                    str(k).isdigit() and isinstance(v, str) and v.strip()
+                    for k, v in atom_labels.items()
+                ):
+                    errors.append(
+                        f"header {side}[{number}]: atom_labels must map 0-based atom index strings to non-empty labels."
+                    )
+                elif not (isinstance(item.get("smiles"), str) and item["smiles"].strip()):
+                    errors.append(f"header {side}[{number}]: atom_labels requires smiles.")
+            if item.get("atom_colors") is not None or item.get("bond_colors") is not None:
+                pseudo = {"id": f"header {side}[{number}]"}
+                if item.get("atom_colors") is not None:
+                    pseudo["atom_colors"] = item["atom_colors"]
+                if item.get("bond_colors") is not None:
+                    pseudo["bond_colors"] = item["bond_colors"]
+                errors += figure_house.species_style_errors(pseudo)
     bs = header.get("bond_scale")
     if bs is not None and (
         isinstance(bs, bool)
@@ -614,7 +635,7 @@ def _ground_header(header: dict | None) -> tuple[dict | None, list[str]]:
         for item in items:
             if item["id"] in by_id:
                 entry = {"smiles": by_id[item["id"]]}
-                for opt in ("rotation", "coords", "flip_x", "flip_y"):
+                for opt in ("rotation", "coords", "flip_x", "flip_y", "atom_labels", "atom_colors", "bond_colors"):
                     if item.get(opt) is not None:
                         entry[opt] = item[opt]
                 if item.get("color"):

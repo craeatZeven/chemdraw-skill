@@ -95,6 +95,7 @@ cdx.py schema [scheme|scope|mechanism|panels|table|energy_profile|build]   print
 cdx.py circles IN.cdxml NEW.cdxml [--fragment ID] [--render]   Kekule aromatic rings redrawn with circles
 cdx.py draw BRIEF.json [OUTPUT] [--render] [--style PRESET] [--out NEW.json]   checked scheme, scope panel, table, panels or mechanism from a brief
 cdx.py styles [PRESET] [--json]          built-in journal style presets (ChemDraw stock style sheets)
+cdx.py templates [QUERY] [--show NAME] [--json]   list local ChemDraw .ctp/.cds templates and Nicknames
 cdx.py decimer IMAGE [--hand-drawn] [--preflight] [--timeout S] [--out NEW.json]
 cdx.py ocsr IMAGE [--engines a,b|all] [--hand-drawn] [--preflight] [--no-upload] [--timeout S] [--out NEW.json] [--accel MODE]   several OCSR engines, compared (`decimer` is `ocsr IMAGE --engines decimer-api`)
 cdx.py predict products|retro|nmr|conditions SMILES [--products P] [--engine NAME] [--json ARGS] [--args FILE] [--out FILE] [--accel MODE]   model predictions (see engines.md)

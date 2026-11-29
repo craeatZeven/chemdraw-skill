@@ -756,14 +756,27 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
                         _paint(nodes[i], index)
                     # A bond between two coloured atoms takes their colour, as in a highlighted fragment.
                     chosen = {nodes[i].get("id") for i in atoms}
+                    # Also propagate colour to any attached hydrogen-backed Markush marker (e.g. G = H).
+                    frag_nodes_by_id = {n.get("id"): n for n in frag_el.findall("n")}
                     for pair, b in bonds.items():
                         if pair <= chosen and len(pair) == 2:
                             _paint(b, index)
+                        elif len(pair) == 2 and (pair & chosen):
+                            other_id = next(iter(pair - chosen))
+                            other_node = frag_nodes_by_id.get(other_id)
+                            if other_node is not None and other_node.get("NodeType") == "Fragment":
+                                inner_n = [n for n in other_node.findall("./fragment/n")
+                                           if n.get("NodeType") != "ExternalConnectionPoint"]
+                                if len(inner_n) == 1 and inner_n[0].get("Element") == "1":
+                                    _paint(other_node, index)
+                                    _paint(b, index)
                 for item in sp.get("bond_colors") or []:
                     index = colors.index(item["color"])
                     for i, j in item["bonds"]:
                         b = None
                         if 0 <= i < n_atoms and 0 <= j < n_atoms:
+                            if nodes[i] is nodes[j]:
+                                continue  # both atoms contracted into the same Fragment node
                             b = bonds.get(frozenset((nodes[i].get("id"), nodes[j].get("id"))))
                         if b is None:
                             warnings.append(f"Species {sp_id}: atoms {i} and {j} are not bonded.")
@@ -1612,6 +1625,22 @@ def _abbreviate(
     paint_attaching_bond: bool = True,
 ) -> int:
     used: set[int] = set()
+    # Protect any ring/atom carrying an attached Markush hydrogen marker (e.g. G = H) from contraction.
+    frag_nodes_by_id = {n.get("id"): n for n in frag_el.findall("n")}
+    node_id_to_idx = {n.get("id"): idx for idx, n in enumerate(nodes)}
+    for b in frag_el.findall("b"):
+        u_id, v_id = b.get("B"), b.get("E")
+        for site_id, marker_id in ((u_id, v_id), (v_id, u_id)):
+            marker = frag_nodes_by_id.get(marker_id)
+            if site_id in node_id_to_idx and marker is not None and marker.get("NodeType") == "Fragment":
+                inner_n = [n for n in marker.findall("./fragment/n")
+                           if n.get("NodeType") != "ExternalConnectionPoint"]
+                if len(inner_n) == 1 and inner_n[0].get("Element") == "1":
+                    site_idx = node_id_to_idx[site_id]
+                    used.add(site_idx)
+                    for ring in src.GetRingInfo().AtomRings():
+                        if site_idx in ring:
+                            used.update(ring)
     count = 0
     resolved: dict[str, tuple[str, str, str, str]] = {}
     for raw in groups:

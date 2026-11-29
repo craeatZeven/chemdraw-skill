@@ -67,6 +67,145 @@ def node_text(node):
     return ''.join(s.text or '' for s in node.iter('s')) if node is not None else ''
 
 
+def _kabsch_align_2d(pts, match_indices, ref_pts, allow_reflection=True):
+    """Exact closed-form 2D Kabsch alignment of ``pts`` so ``pts[match_indices]`` lands on ``ref_pts``.
+
+    Pivots strictly on the matched core centroids (never the whole-molecule centroid), solves the
+    exact optimal rotation angle in closed form, and optionally checks reflection (det = -1) so a
+    mirrored RDKit depiction aligns to the reference orientation.
+    Returns ``(aligned_pts, reflected, rmsd)``.
+    """
+    m = len(match_indices)
+    if m < 2 or m != len(ref_pts):
+        return list(pts), False, 0.0
+    mx = sum(pts[i][0] for i in match_indices) / m
+    my = sum(pts[i][1] for i in match_indices) / m
+    rx = sum(p[0] for p in ref_pts) / m
+    ry = sum(p[1] for p in ref_pts) / m
+    centered_src = [(pts[i][0] - mx, pts[i][1] - my) for i in match_indices]
+    centered_ref = [(p[0] - rx, p[1] - ry) for p in ref_pts]
+
+    best = None
+    for reflect in ((False, True) if allow_reflection else (False,)):
+        eff = [(-px, py) if reflect else (px, py) for px, py in centered_src]
+        dot_sum = sum(px * qx + py * qy for (px, py), (qx, qy) in zip(eff, centered_ref))
+        cross_sum = sum(px * qy - py * qx for (px, py), (qx, qy) in zip(eff, centered_ref))
+        theta = math.atan2(cross_sum, dot_sum)
+        c, s = math.cos(theta), math.sin(theta)
+        moved = []
+        for x, y in pts:
+            dx = -(x - mx) if reflect else (x - mx)
+            dy = y - my
+            moved.append((dx * c - dy * s + rx, dx * s + dy * c + ry))
+        sq = sum(
+            (moved[match_indices[k]][0] - ref_pts[k][0]) ** 2
+            + (moved[match_indices[k]][1] - ref_pts[k][1]) ** 2
+            for k in range(m)
+        )
+        rmsd = math.sqrt(sq / m)
+        if best is None or rmsd < best[2] - 1e-6:
+            best = (moved, reflect, rmsd)
+    return best
+
+
+def _find_contractable_groups(mol, named=None, abbr_groups=None, protected_atoms=None):
+    """Identify non-overlapping terminal substituent groups that will be contracted to labels.
+
+    Returns a list of dicts ``{'atoms': tuple[int, ...], 'outside': int, 'left_label': str, 'right_label': str}``.
+    """
+    groups = []
+    used = set(protected_atoms or ())
+    if named and named.get('atoms'):
+        atoms = tuple(named['atoms'])
+        if not (set(atoms) & used):
+            used |= set(atoms)
+            groups.append({
+                'atoms': atoms,
+                'outside': named['outside'],
+                'left_label': named['label'],
+                'right_label': named['label'],
+            })
+    if abbr_groups:
+        from .house_styles import group_name, resolve_abbreviation
+        resolved_abbr = {}
+        for g in abbr_groups:
+            key = group_name(str(g))
+            if key not in resolved_abbr:
+                spec_def = resolve_abbreviation(str(g))
+                if spec_def is not None:
+                    resolved_abbr[key] = spec_def
+        if resolved_abbr:
+            order = sorted(resolved_abbr, key=lambda g: -Chem.MolFromSmarts(resolved_abbr[g][0]).GetNumAtoms())
+            for gname in order:
+                smarts, _exp, left_lbl, right_lbl = resolved_abbr[gname]
+                pat = Chem.MolFromSmarts(smarts)
+                if pat is None:
+                    continue
+                for match in mol.GetSubstructMatches(pat):
+                    gset = set(match)
+                    if gset & used:
+                        continue
+                    ext = [(a, nb.GetIdx()) for a in match for nb in mol.GetAtomWithIdx(a).GetNeighbors()
+                           if nb.GetIdx() not in gset]
+                    if len(ext) != 1 or ext[0][0] != match[0]:
+                        continue
+                    used |= gset
+                    groups.append({
+                        'atoms': tuple(match),
+                        'outside': ext[0][1],
+                        'left_label': left_lbl,
+                        'right_label': right_lbl,
+                    })
+    return groups
+
+
+def _skeletonize_for_depiction(mol, contracted_groups):
+    """Replace each contracted substituent's tail atoms with its single attachment stub atom.
+
+    Depicting and aligning the skeleton prevents bulky groups (Ph, OTMS, Boc, C7H15) from
+    folding onto crowded cores (e.g. 4-membered beta-lactams) before contraction.
+    Returns ``(skel_mol, orig_to_skel, skel_to_orig)``.
+    """
+    tail_atoms = set()
+    root_atoms = set()
+    for grp in contracted_groups:
+        if len(grp['atoms']) > 1:
+            root_atoms.add(grp['atoms'][0])
+            tail_atoms.update(grp['atoms'][1:])
+    if not tail_atoms:
+        identity = {i: i for i in range(mol.GetNumAtoms())}
+        return Chem.Mol(mol), identity, identity
+
+    rw = Chem.RWMol(mol)
+    stub_label_lens = {
+        grp['atoms'][0]: max(len(grp['left_label']), len(grp['right_label']))
+        for grp in contracted_groups
+        if len(grp['atoms']) > 1
+    }
+    for root in root_atoms:
+        a = rw.GetAtomWithIdx(root)
+        a.SetIsAromatic(False)
+        a.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+        if a.GetAtomicNum() == 6:
+            a.SetFormalCharge(0)
+            a.SetNoImplicit(False)
+            a.SetNumExplicitHs(0)
+        a.SetIntProp('_cdx_stub_len', stub_label_lens.get(root, 2))
+    # Remove tail atoms in descending index order while tracking original indices.
+    kept_orig = [i for i in range(mol.GetNumAtoms()) if i not in tail_atoms]
+    for idx in sorted(tail_atoms, reverse=True):
+        rw.RemoveAtom(idx)
+    skel = rw.GetMol()
+    try:
+        Chem.SanitizeMol(skel)
+    except Exception:
+        identity = {i: i for i in range(mol.GetNumAtoms())}
+        return Chem.Mol(mol), identity, identity
+    orig_to_skel = {orig: new for new, orig in enumerate(kept_orig)}
+    skel_to_orig = {new: orig for new, orig in enumerate(kept_orig)}
+    return skel, orig_to_skel, skel_to_orig
+
+
 def molecule_coordinates(mol, bond_length, reference=None):
     base_mol = Chem.Mol(mol)
     scale = float(bond_length) / 1.5
@@ -111,34 +250,20 @@ def molecule_coordinates(mol, bond_length, reference=None):
                        for i in range(n) for j in range(i + 1, n) if (i, j) not in bonded] or [floor])
         if closest < floor:
             folded = 1
-            # Independent depiction, then a rigid turn onto the reference's core: a rotation plus a
-            # translation cannot fold two atoms together, so the table keeps one orientation without
-            # the knot the alignment itself produced.
+            # Independent depiction, then exact 2D Kabsch alignment (allowing reflection) onto the
+            # reference's matched core atoms so orientation stays locked without folding atoms.
             rdDepictor.Compute2DCoords(cand_mol)
             xy = _to_points(cand_mol)
             here, there = list(mm), list(rmatch)
-            if len(here) >= 3 and len(here) == len(there):
+            if len(here) >= 2 and len(here) == len(there):
                 rconf = reference.GetConformer()
                 rpts = [(rconf.GetAtomPosition(k).x * scale, -rconf.GetAtomPosition(k).y * scale) for k in there]
-                ax, ay = xy[here[1]][0] - xy[here[0]][0], xy[here[1]][1] - xy[here[0]][1]
-                bx, by = rpts[1][0] - rpts[0][0], rpts[1][1] - rpts[0][1]
-                base_ang = math.atan2(by, bx) - math.atan2(ay, ax)
-                cx = sum(x for x, _ in xy) / len(xy)
-                cy = sum(y for _, y in xy) / len(xy)
-                rcx = sum(x for x, _ in rpts) / len(rpts)
-                rcy = sum(y for _, y in rpts) / len(rpts)
-                # The common core can be symmetric, so the first matched pair may sit a symmetry
-                # step away from the reference's; keep the turn that lands the core atoms closest.
-                best_turn = None
-                for extra in [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330]:
-                    ang = base_ang + math.radians(extra)
-                    c, s = math.cos(ang), math.sin(ang)
-                    moved = [((x - cx) * c - (y - cy) * s + rcx, (x - cx) * s + (y - cy) * c + rcy) for x, y in xy]
-                    err = sum(math.hypot(moved[here[k]][0] - rpts[k][0], moved[here[k]][1] - rpts[k][1])
-                              for k in range(len(there)))
-                    if best_turn is None or err < best_turn[0]:
-                        best_turn = (err, moved)
-                xy = best_turn[1]
+                xy, reflected, _rmsd = _kabsch_align_2d(xy, here, rpts, allow_reflection=True)
+                conf = cand_mol.GetConformer()
+                for idx, (px, py) in enumerate(xy):
+                    conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
+                if reflected:
+                    Chem.WedgeMolBonds(cand_mol, conf)
             warning = f'Alignment folded two atoms {closest:.1f} pt apart; depicted independently and turned onto the core'
         xy = _resolve_2d_rotatable_clashes(cand_mol, xy, float(bond_length))
         xy = _resolve_2d_crowded_terminal_leaves(cand_mol, xy, float(bond_length))
@@ -302,19 +427,23 @@ def _resolve_2d_rotatable_clashes(mol, xy, bond_length):
         return True
 
     def _min_clearance(pts, sub, rest, u, v):
-        # Penalize heteroatom/heavy-group collisions slightly more because printed atom labels occupy width.
+        # Penalize heteroatom/heavy-group and multi-atom contracted stub labels because printed labels occupy width.
         best = float('inf')
         for i in sub:
             if i == v:
                 continue
             xi, yi = pts[i]
-            ai_heavy = 1 if mol.GetAtomWithIdx(i).GetAtomicNum() != 6 else 0
+            ai = mol.GetAtomWithIdx(i)
+            ai_stub = ai.GetIntProp('_cdx_stub_len') if ai.HasProp('_cdx_stub_len') else 0
+            ai_heavy = max(1 if ai.GetAtomicNum() != 6 else 0, 3 if ai_stub >= 3 else 0)
             for j in rest:
                 if j == u or (min(i, j), max(i, j)) in bonded:
                     continue
                 xj, yj = pts[j]
                 d = math.hypot(xi - xj, yi - yj)
-                aj_heavy = 1 if mol.GetAtomWithIdx(j).GetAtomicNum() != 6 else 0
+                aj = mol.GetAtomWithIdx(j)
+                aj_stub = aj.GetIntProp('_cdx_stub_len') if aj.HasProp('_cdx_stub_len') else 0
+                aj_heavy = max(1 if aj.GetAtomicNum() != 6 else 0, 3 if aj_stub >= 3 else 0)
                 eff = d - 0.12 * bond_length * (ai_heavy + aj_heavy)
                 if eff < best:
                     best = eff
@@ -721,6 +850,36 @@ def label_group(mol, definition, siblings=None):
     if parsed is None or mol is None:
         return None
     label, want = parsed
+    if want == {'H': 1}:
+        # Markush lead where the varying group is H (e.g. "G = H" alongside "G = OMe", "G = CF3"):
+        # infer the exact substitution atom on mol where every sibling carries an extra heavy substituent.
+        valid_sibs = [s for s in (siblings or ()) if s is not None]
+        if not valid_sibs:
+            return None
+        candidate_sets = []
+        for sib in valid_sibs:
+            matches = sib.GetSubstructMatches(mol)
+            if not matches:
+                continue
+            sites = set()
+            for m in matches:
+                if len(m) != mol.GetNumAtoms():
+                    continue
+                extra_sites = [
+                    i for i in range(mol.GetNumAtoms())
+                    if sib.GetAtomWithIdx(m[i]).GetDegree() > mol.GetAtomWithIdx(i).GetDegree()
+                ]
+                if len(extra_sites) == 1:
+                    sites.add(extra_sites[0])
+            if sites:
+                candidate_sets.append(sites)
+        if not candidate_sets:
+            return None
+        common = set.intersection(*candidate_sets)
+        if len(common) == 1:
+            site = next(iter(common))
+            return {'label': label, 'atoms': (), 'outside': site, 'is_hydrogen': True}
+        return None
     found = []
     for bond in mol.GetBonds():
         if bond.IsInRing() or bond.GetBondType() != Chem.BondType.SINGLE:
@@ -769,6 +928,15 @@ def header_identities(spec):
         if not item.get('smiles'):
             continue  # a reagent written as its abbreviation carries no structure
         mol = Chem.MolFromSmiles(item['smiles'])
+        atom_labels = item.get('atom_labels') or {}
+        if atom_labels:
+            rw = Chem.RWMol(mol)
+            for k_str in atom_labels:
+                if str(k_str).isdigit():
+                    idx = int(k_str)
+                    if 0 <= idx < rw.GetNumAtoms():
+                        rw.ReplaceAtom(idx, Chem.Atom(0))
+            mol = rw.GetMol()
         for atom in mol.GetAtoms():
             atom.SetAtomMapNum(0)
         found += [semantic_key(m) for m in Chem.GetMolFrags(mol, asMols=True)]
@@ -969,15 +1137,18 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7):
             xy = _upright_ring(xy, marks)
             marks = _ring_edge_marks(xy, mol, header_bond, style)
         xs, ys = [p[0] for p in xy], [p[1] for p in xy]
+        custom_labels = {int(k): str(v) for k, v in (item.get('atom_labels') or {}).items() if str(k).isdigit()}
         for atom in mol.GetAtoms():
             idx = atom.GetIdx()
             if idx in marks:
                 continue
             anum = atom.GetAtomicNum()
-            if anum == 6 and not atom.GetFormalCharge():
+            if idx not in custom_labels and anum == 6 and not atom.GetFormalCharge():
                 continue
             px, py = xy[idx]
-            if anum == 0:
+            if idx in custom_labels:
+                lbl = custom_labels[idx]
+            elif anum == 0:
                 num = atom.GetAtomMapNum()
                 lbl = f'R{num}' if num else 'R'
             else:
@@ -1267,6 +1438,134 @@ def _hide_header_attachments(page, object_ids, hidden_marks, root=None, next_id=
     return next_id
 
 
+def _apply_header_styling(page, object_ids, header, root, next_id):
+    """Apply optional atom_labels (Ar, Si, R', R'') and multi-color atom_colors/bond_colors on header structures."""
+    if not isinstance(header, dict):
+        return next_id
+    items = [
+        *((f'header_{i}', item) for i, item in enumerate(header.get('substrates') or [])),
+        *((f'header_p{i}', item) for i, item in enumerate(header.get('products') or [])),
+    ]
+    for key, item in items:
+        if not isinstance(item, dict) or key not in object_ids:
+            continue
+        if not any(item.get(k) for k in ('color', 'atom_labels', 'atom_colors', 'bond_colors')):
+            continue
+        fragment = page.find(f"fragment[@id='{object_ids[key]}']")
+        if fragment is None:
+            continue
+        atoms = [n for n in fragment.findall('n') if n.get('NodeType') != 'VariableAttachment']
+        n_atoms = len(atoms)
+        bonds_by_pair = {frozenset((b.get('B'), b.get('E'))): b for b in fragment.findall('b')}
+
+        def _paint_el(el, cidx):
+            el.set('color', cidx)
+            for s in el.iter('s'):
+                s.set('color', cidx)
+
+        if item.get('color'):
+            base_cidx = _ensure_cdxml_color(root, item.get('color'))
+            if base_cidx:
+                for n in atoms:
+                    if not n.get('color') or n.get('color') == '0':
+                        _paint_el(n, base_cidx)
+                for b in fragment.findall('b'):
+                    if not b.get('color') or b.get('color') == '0':
+                        _paint_el(b, base_cidx)
+
+        for spec_col in item.get('atom_colors') or []:
+            cidx = _ensure_cdxml_color(root, spec_col.get('color'))
+            if not cidx:
+                continue
+            chosen_ids = set()
+            for idx in spec_col.get('atoms') or []:
+                if 0 <= idx < n_atoms:
+                    _paint_el(atoms[idx], cidx)
+                    chosen_ids.add(atoms[idx].get('id'))
+            for pair, b in bonds_by_pair.items():
+                if pair <= chosen_ids and len(pair) == 2:
+                    _paint_el(b, cidx)
+
+        for spec_col in item.get('bond_colors') or []:
+            cidx = _ensure_cdxml_color(root, spec_col.get('color'))
+            if not cidx:
+                continue
+            for pair_idx in spec_col.get('bonds') or []:
+                if len(pair_idx) == 2 and 0 <= pair_idx[0] < n_atoms and 0 <= pair_idx[1] < n_atoms:
+                    b = bonds_by_pair.get(frozenset((atoms[pair_idx[0]].get('id'), atoms[pair_idx[1]].get('id'))))
+                    if b is not None:
+                        _paint_el(b, cidx)
+
+        atom_labels = item.get('atom_labels') or {}
+        if atom_labels:
+            sibling_sizes = [
+                s.get('size')
+                for n in atoms
+                for t in n.findall('t')
+                for s in t.iter('s')
+                if s.get('size')
+            ]
+            size_str = max(set(sibling_sizes), key=sibling_sizes.count) if sibling_sizes else str(root.get('LabelSize') or '10')
+            size_val = float(size_str)
+            pts = {n.get('id'): tuple(map(float, n.get('p').split()[:2])) for n in atoms if n.get('p')}
+            adj = {}
+            for b in fragment.findall('b'):
+                u, v = b.get('B'), b.get('E')
+                adj.setdefault(u, []).append(v)
+                adj.setdefault(v, []).append(u)
+            for k_str, lbl_text in atom_labels.items():
+                if not str(k_str).isdigit():
+                    continue
+                idx = int(k_str)
+                if not (0 <= idx < n_atoms):
+                    continue
+                node = atoms[idx]
+                nid = node.get('id')
+                px, py = pts.get(nid, (0.0, 0.0))
+                nbs = [pts[nb] for nb in adj.get(nid, []) if nb in pts]
+                mean_nb_x = (sum(p[0] for p in nbs) / len(nbs)) if nbs else px
+                rest_on_left = mean_nb_x <= px
+                for attr in ('Element', 'NumHydrogens', 'NeedsClean', 'Charge', 'Isotope', 'Radical'):
+                    node.attrib.pop(attr, None)
+                for old_ch in list(node):
+                    node.remove(old_ch)
+                if len(nbs) == 1:
+                    node.set('NodeType', 'Fragment')
+                    node.attrib.pop('GenericNickname', None)
+                    nbx, nby = nbs[0]
+                    in_frag_id = str(next_id); next_id += 1
+                    ecp_id = str(next_id); next_id += 1
+                    dum_id = str(next_id); next_id += 1
+                    in_b_id = str(next_id); next_id += 1
+                    in_frag = ET.SubElement(node, 'fragment', {'id': in_frag_id})
+                    ET.SubElement(in_frag, 'n', {'id': ecp_id, 'p': f'{nbx:.2f} {nby:.2f}', 'NodeType': 'ExternalConnectionPoint'})
+                    ET.SubElement(in_frag, 'n', {'id': dum_id, 'p': f'{px:.2f} {py:.2f}', 'Element': '0'})
+                    ET.SubElement(in_frag, 'b', {'id': in_b_id, 'B': ecp_id, 'E': dum_id})
+                else:
+                    node.set('Element', '0')
+                    node.set('NodeType', 'GenericNickname')
+                    node.set('GenericNickname', str(lbl_text))
+                if not rest_on_left:
+                    node.set('LabelDisplay', 'Right')
+                else:
+                    node.attrib.pop('LabelDisplay', None)
+                just = 'Left' if rest_on_left else 'Right'
+                t_el = ET.SubElement(node, 't', {
+                    'id': str(next_id),
+                    'p': f'{px:.2f} {py + size_val * 0.35:.2f}',
+                    'LabelJustification': just,
+                    'LabelAlignment': just,
+                    'InterpretChemically': 'no',
+                })
+                next_id += 1
+                s_attrs = {'font': '3', 'size': size_str}
+                if node.get('color'):
+                    s_attrs['color'] = node.get('color')
+                s_el = ET.SubElement(t_el, 's', s_attrs)
+                s_el.text = str(lbl_text)
+    return next_id
+
+
 def _caption_advance(value, size):
     return value.count('\n')*size*CELL['wrapped_line']+size*CELL['line_advance']+CELL['line_gap']
 
@@ -1286,12 +1585,44 @@ def prepare(records,spec):
                 siblings_by_lead.setdefault(lead,[]).append(smol)
     for record in records:
         group=record['group']; ref_id=spec.get('core_by_group',{}).get(group)
+        full_mol = Chem.MolFromSmiles(record['smiles'])
+        # Resolve named definition group (including G = H) and abbreviated groups BEFORE 2D depiction
+        # so bulky substituents (Ph, OTMS, Boc, C7H15) are contracted to 1-atom stubs during alignment.
+        named = None
+        source = spec.get('label_groups_from')
+        if source and record['values'].get(source):
+            try:
+                named = label_group(full_mol, record['values'][source], siblings=siblings_by_lead.get(record['compound_id']))
+            except Exception:
+                named = None
+        protected_atoms = set()
+        if named and named.get('is_hydrogen'):
+            site_idx = named['outside']
+            protected_atoms.add(site_idx)
+            for ring in full_mol.GetRingInfo().AtomRings():
+                if site_idx in ring:
+                    protected_atoms.update(ring)
+        abbr_groups = (spec.get('abbreviate_by_id') or {}).get(record['compound_id'])
+        contracted = _find_contractable_groups(
+            full_mol,
+            named=(None if (named and named.get('is_hydrogen')) else named),
+            abbr_groups=abbr_groups,
+            protected_atoms=protected_atoms,
+        )
+        skel_mol, orig_to_skel, skel_to_orig = _skeletonize_for_depiction(full_mol, contracted)
+
         if group not in refs and tpl_mol is not None:
             refs[group]=tpl_mol
         elif group not in refs and ref_id:
             if ref_id not in by_id: raise ValueError(f'Unknown reference compound: {ref_id}')
-            ref=Chem.MolFromSmiles(by_id[ref_id]['smiles']); rdDepictor.Compute2DCoords(ref); refs[group]=ref
-        mol,xy,warning=molecule_coordinates(Chem.MolFromSmiles(record['smiles']),style['bond_length'],refs.get(group))
+            ref_full = Chem.MolFromSmiles(by_id[ref_id]['smiles'])
+            ref_abbr = (spec.get('abbreviate_by_id') or {}).get(ref_id)
+            ref_contracted = _find_contractable_groups(ref_full, abbr_groups=ref_abbr)
+            ref_skel, _, _ = _skeletonize_for_depiction(ref_full, ref_contracted)
+            rdDepictor.Compute2DCoords(ref_skel)
+            refs[group] = ref_skel
+
+        dep_skel, skel_xy, warning = molecule_coordinates(skel_mol, style['bond_length'], refs.get(group))
         if group not in refs and float(spec.get('depiction_rotation') or 0):
             # The first compound of a table fixes the orientation every later cell is aligned to, so
             # turning it turns the whole table: 180 puts a benzothiazole on the left where the source
@@ -1299,90 +1630,71 @@ def prepare(records,spec):
             # and the conformer are turned, each in its own units.
             angle=math.radians(float(spec.get('depiction_rotation')))
             c,sn=math.cos(angle),math.sin(angle)
-            cx=sum(x for x,_ in xy)/len(xy); cy=sum(y for _,y in xy)/len(xy)
-            xy=[((x-cx)*c-(y-cy)*sn+cx, (x-cx)*sn+(y-cy)*c+cy) for x,y in xy]
-            conf=mol.GetConformer()
-            inner=[(conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y) for i in range(mol.GetNumAtoms())]
+            cx=sum(x for x,_ in skel_xy)/len(skel_xy); cy=sum(y for _,y in skel_xy)/len(skel_xy)
+            skel_xy=[((x-cx)*c-(y-cy)*sn+cx, (x-cx)*sn+(y-cy)*c+cy) for x,y in skel_xy]
+            conf=dep_skel.GetConformer()
+            inner=[(conf.GetAtomPosition(i).x, conf.GetAtomPosition(i).y) for i in range(dep_skel.GetNumAtoms())]
             icx=sum(x for x,_ in inner)/len(inner); icy=sum(y for _,y in inner)/len(inner)
             for i,(x,y) in enumerate(inner):
                 conf.SetAtomPosition(i, ((x-icx)*c-(y-icy)*sn+icx, (x-icx)*sn+(y-icy)*c+icy, 0.0))
-        refs.setdefault(group,mol)
+        refs.setdefault(group, dep_skel)
         if warning: warnings.append({'compound_id':record['compound_id'],'message':warning})
-        # A substituent the compound's definition names ("Alk = C7H15") is drawn as its label:
-        # for the layout its atoms stand just past the attachment atom, and the label's width
-        # counts instead of the chain's.
-        named=None; extent=list(xy)
-        source=spec.get('label_groups_from')
-        if source and record['values'].get(source):
-            try:
-                named=label_group(mol,record['values'][source],siblings=siblings_by_lead.get(record['compound_id']))
-            except Exception:
-                named=None
-        if named:
-            rx,ry=xy[named['atoms'][0]]; ox,oy=xy[named['outside']]
-            d=math.hypot(rx-ox,ry-oy) or 1.0; ux,uy=(rx-ox)/d,(ry-oy)/d
-            xy=list(xy)
-            for n,k in enumerate(named['atoms'][1:],1):
-                xy[k]=(rx+ux*0.6*n,ry+uy*0.6*n)
-            reach=text_width(named['label'],style,ACS_LABEL_SIZE_FALLBACK)+2
-            extent=[p for k,p in enumerate(xy)]+[(rx+(reach if ux>=0 else -reach),ry)]
-        # Also shrink layout extent for substituent groups that will be contracted by `abbreviate`
-        # (e.g. Boc, CF3, OMe) so bulky protecting groups do not force premature row wrapping.
-        abbr_groups = (spec.get('abbreviate_by_id') or {}).get(record['compound_id'])
-        if abbr_groups:
-            from .house_styles import group_name, resolve_abbreviation
-            resolved_abbr = {}
-            for g in abbr_groups:
-                key = group_name(str(g))
-                if key not in resolved_abbr:
-                    spec_def = resolve_abbreviation(str(g))
-                    if spec_def is not None:
-                        resolved_abbr[key] = spec_def
-            if resolved_abbr:
-                order = sorted(resolved_abbr, key=lambda g: -Chem.MolFromSmarts(resolved_abbr[g][0]).GetNumAtoms())
-                used_abbr = set(named['atoms']) if named else set()
-                dropped_tail = set()
-                extra_pts = []
-                for gname in order:
-                    smarts, _exp, left_lbl, right_lbl = resolved_abbr[gname]
-                    pat = Chem.MolFromSmarts(smarts)
-                    if pat is None:
-                        continue
-                    for match in mol.GetSubstructMatches(pat):
-                        gset = set(match)
-                        if gset & used_abbr:
-                            continue
-                        ext = [(a, nb.GetIdx()) for a in match for nb in mol.GetAtomWithIdx(a).GetNeighbors()
-                               if nb.GetIdx() not in gset]
-                        if len(ext) != 1 or ext[0][0] != match[0]:
-                            continue
-                        used_abbr |= gset
-                        if len(match) <= 1:
-                            continue
-                        dropped_tail.update(match[1:])
-                        rx, ry = xy[match[0]]
-                        ox, oy = xy[ext[0][1]]
-                        d = math.hypot(rx - ox, ry - oy) or 1.0
-                        ux, uy = (rx - ox) / d, (ry - oy) / d
-                        xy = list(xy)
-                        for step_n, k in enumerate(match[1:], 1):
-                            xy[k] = (rx + ux * 0.6 * step_n, ry + uy * 0.6 * step_n)
-                        rest_on_left = ox <= rx
-                        lbl = left_lbl if rest_on_left else right_lbl
-                        reach = text_width(lbl, style, ACS_LABEL_SIZE_FALLBACK) + 2
-                        extra_pts.append((rx + (reach if rest_on_left else -reach), ry))
-                if dropped_tail:
-                    kept = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
-                    cand_extent = kept + extra_pts
-                    orig_xs = [p[0] for p in extent]
-                    orig_ys = [p[1] for p in extent]
-                    cand_xs = [p[0] for p in cand_extent]
-                    cand_ys = [p[1] for p in cand_extent]
-                    orig_w, cand_w = max(orig_xs) - min(orig_xs), max(cand_xs) - min(cand_xs)
-                    orig_h, cand_h = max(orig_ys) - min(orig_ys), max(cand_ys) - min(cand_ys)
-                    final_xs = cand_xs if cand_w < orig_w else orig_xs
-                    final_ys = cand_ys if cand_h < orig_h else orig_ys
-                    extent = [(min(final_xs), min(final_ys)), (max(final_xs), max(final_ys))]
+
+        # Map skeleton coordinates back to full_mol, placing hidden tail atoms neatly along the outward bond.
+        xy = [(0.0, 0.0)] * full_mol.GetNumAtoms()
+        for s_idx, o_idx in skel_to_orig.items():
+            xy[o_idx] = skel_xy[s_idx]
+        dropped_tail = set()
+        extra_pts = []
+        for grp in contracted:
+            match = grp['atoms']
+            if len(match) <= 1:
+                continue
+            rx, ry = xy[match[0]]
+            ox, oy = xy[grp['outside']]
+            d = math.hypot(rx - ox, ry - oy) or 1.0
+            ux, uy = (rx - ox) / d, (ry - oy) / d
+            for step_n, k in enumerate(match[1:], 1):
+                xy[k] = (rx + ux * 0.6 * step_n, ry + uy * 0.6 * step_n)
+                dropped_tail.add(k)
+            rest_on_left = ox <= rx
+            lbl = grp['left_label'] if rest_on_left else grp['right_label']
+            reach = text_width(lbl, style, ACS_LABEL_SIZE_FALLBACK) + 2
+            extra_pts.append((rx + (reach if rest_on_left else -reach), ry))
+        if named and named.get('is_hydrogen'):
+            site_idx = named['outside']
+            sx, sy = xy[site_idx]
+            nbs = [xy[nb.GetIdx()] for nb in full_mol.GetAtomWithIdx(site_idx).GetNeighbors()]
+            mx = sum(p[0] for p in nbs) / len(nbs) if nbs else sx - 1.0
+            my = sum(p[1] for p in nbs) / len(nbs) if nbs else sy
+            dx, dy = sx - mx, sy - my
+            dn = math.hypot(dx, dy) or 1.0
+            ux, uy = dx / dn, dy / dn
+            gx, gy = sx + ux * style['bond_length'], sy + uy * style['bond_length']
+            reach = text_width(named['label'], style, ACS_LABEL_SIZE_FALLBACK) + 2
+            extra_pts.extend([(gx, gy), (gx + (reach if ux >= 0 else -reach), gy)])
+        kept_pts = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
+        if dropped_tail:
+            # Cap shrunk extent to never exceed the kept skeleton + pad, while adding label width for long groups
+            cand_extent = kept_pts + extra_pts
+            kept_xs = [p[0] for p in kept_pts]
+            kept_ys = [p[1] for p in kept_pts]
+            cand_xs = [p[0] for p in cand_extent]
+            cand_ys = [p[1] for p in cand_extent]
+            # For short abbreviations (<= 3 chars like OMe/CF3), standard cell pad already accommodates the label;
+            # only widen beyond kept_pts when the label is longer than 3 chars (e.g. Me3SiO, CO2Me, Alk) or G = H.
+            long_extra = [
+                pt for pt in extra_pts
+            ]
+            has_long = any(
+                max(len(g['left_label']), len(g['right_label'])) > 3
+                for g in contracted if len(g['atoms']) > 1
+            ) or bool(named and named.get('is_hydrogen'))
+            final_xs = cand_xs if has_long else kept_xs
+            final_ys = cand_ys if has_long else kept_ys
+            extent = [(min(final_xs), min(final_ys)), (max(final_xs), max(final_ys))]
+        else:
+            extent = kept_pts + extra_pts
         xs,ys=zip(*extent); pad=size*CELL['pad']; molecule_width=max(xs)-min(xs)+2*pad
         if molecule_width>usable:
             raise ValueError(f"Structure {record['compound_id']} exceeds figure width at requested bond length")
@@ -1446,12 +1758,28 @@ def create_pages(records,spec,stage,start_index=0):
         extra=family.get(p['input']['compound_id'],[])
         if extra and family_layout == 'beside':
             fam_items = [p] + extra
-            fam_h = sum(q['caption'] for q in fam_items)
-            fam_w = max(q['caption_width'] for q in fam_items)
+            # Align beside R-table into crisp vertical columns: definition | label | value fields
+            all_keys = []
+            for candidate in ('definition', 'label', *[f['column'] for f in spec.get('fields', []) if f['column'] != 'definition']):
+                if any(candidate in q['texts'] for q in fam_items) and candidate not in all_keys:
+                    all_keys.append(candidate)
+            col_gap = size * 0.85
+            col_widths = {}
+            for col_k in all_keys:
+                col_widths[col_k] = max(
+                    (_line_width([col_k], q['texts'], style, q['runs']) if col_k in q['texts'] else 0.0)
+                    for q in fam_items
+                )
+            fam_w = sum(col_widths.values()) + col_gap * max(0, len(all_keys) - 1)
+            row_adv = _caption_advance('', size)
+            fam_h = len(fam_items) * row_adv
             mol_right_local = max(cx for cx, _ in p['coords'])
             beside_tx_off = max(p['width'], mol_right_local + size * 1.2 + 4.0) + 4.0
             p['family'] = extra
             p['family_beside'] = True
+            p['beside_cols'] = all_keys
+            p['beside_col_widths'] = col_widths
+            p['beside_col_gap'] = col_gap
             p['mol_only_width'] = p['width']
             p['beside_tx_off'] = beside_tx_off
             p['fam_block_h'] = fam_h
@@ -1603,7 +1931,7 @@ def create_pages(records,spec,stage,start_index=0):
     keys=[]   # one per placed compound; a family member is placed inside its main compound's call
     note_pos = spec.get('note_position', 'below')
     note_color = spec.get('note_color')
-    def place(current,p,x,y,color=None,ty=None,cx=None,row_mol_bottom=None,row_height=None,collector=None,left_align=False):
+    def place(current,p,x,y,color=None,ty=None,cx=None,row_mol_bottom=None,row_height=None,collector=None,left_align=False,beside_spec=None):
         key=f'c{len(keys)}'; keys.append(key); cid=p['input']['compound_id']
         text_only=ty is not None   # a compound drawn with another's structure: its caption alone
         dy_mol = 0.0
@@ -1615,6 +1943,12 @@ def create_pages(records,spec,stage,start_index=0):
                   'coordinates':[[a+x,b+y+dy_mol] for a,b in p['coords']],**({'color':color} if color else {})}]
         cell_h=row_height if row_height is not None else p['height']
         beside_main = bool(not text_only and p.get('family_beside'))
+        if beside_main and beside_spec is None:
+            beside_spec = {
+                'cols': p['beside_cols'],
+                'widths': p['beside_col_widths'],
+                'gap': p['beside_col_gap'],
+            }
         top=ty
         if ty is None:
             if beside_main:
@@ -1639,6 +1973,21 @@ def create_pages(records,spec,stage,start_index=0):
                     'align':align,**extra_color,**({'runs':runs} if runs else {})}
         def emit_captions(start_x):
             nonlocal ty
+            if beside_spec is not None:
+                lx = start_x
+                emitted = set()
+                for col_k in beside_spec['cols']:
+                    if col_k in p['texts']:
+                        objects.append(line(col_k, lx, 'Left'))
+                        emitted.add(col_k)
+                    lx += beside_spec['widths'][col_k] + beside_spec['gap']
+                ty += _caption_advance('', size)
+                for field, value in p['texts'].items():
+                    if field in emitted:
+                        continue
+                    objects.append(line(field, start_x, 'Left'))
+                    ty += _caption_advance(value, size)
+                return
             if note_pos == 'above' and 'note' in p['texts'] and 'note' not in p['inline']:
                 objects.append(line('note', start_x, cap_align))
                 ty += _caption_advance(p['texts']['note'], size)
@@ -1674,7 +2023,7 @@ def create_pages(records,spec,stage,start_index=0):
                 collector['entries'].append(entry)
             return ty
         for member in p.get('family',[]):
-            ty=place(current,member,x,y,ty=ty,cx=cx,collector=collector,left_align=beside_main)
+            ty=place(current,member,x,y,ty=ty,cx=cx,collector=collector,left_align=beside_main,beside_spec=beside_spec)
         entry={'key':key,'cid':cid,'bbox':[x,y,x+p['width'],y+cell_h],'named':p.get('named')}
         current['entries'].append(entry)
         current['bottom']=max(current['bottom'],y+cell_h); current['right']=max(current['right'],x+p['width'])
@@ -1694,23 +2043,30 @@ def create_pages(records,spec,stage,start_index=0):
     columns = columns_limit if 'row_align' not in spec else None
     column_width = None
     main_usable_p0 = max(120.0, width - main_left - margin) if has_sidebar else width - 2 * margin
+    cell_spans = {}
     if columns:
-        # A grid of equal columns (BJOC 22-127 scheme 2: four to a row). Cells that cannot fit
-        # are an error with the arithmetic, never a quiet fall back to fewer columns.
+        # A grid of equal columns (BJOC 22-127 scheme 2: four to a row). Wide composite cells
+        # (beside R-table families or secondary-product pairs) span 2+ columns automatically;
+        # single structures that cannot fit raise an error with the exact arithmetic.
         usable = main_usable_p0
         column_width=(usable-gap*(columns-1))/columns
-        widest=max(cells,key=lambda cell: cell[1]) if cells else None
-        if widest is not None and widest[1]>column_width+0.01:
-            need=widest[1]*columns+gap*(columns-1)
-            need_mm=(need+2*margin+(main_left-margin if has_sidebar else 0))/72*25.4
-            raise ValueError(
-                f"{columns} columns do not fit: the widest cell ({widest[0][0]['input']['compound_id']}) is "
-                f"{widest[1]:.1f} pt at {size:g} pt type and {style['bond_length']:g} pt bonds, so "
-                f"{columns} cells and {columns-1} gaps of {gap} pt need {need:.1f} pt; the page has "
-                f"{usable:.1f} pt ({float(style['width_mm']):g} mm less {margin} pt margins each side, "
-                f"{column_width:.1f} pt a column). Set width_mm to at least {math.ceil(need_mm)}: reduced "
-                f"to {float(style['width_mm']):g} mm for print, the type would be "
-                f"{size*float(style['width_mm'])/need_mm:.1f} pt. Or ask for fewer columns.")
+        for idx_c, (cell, cw) in enumerate(cells):
+            if cw <= column_width + 0.01:
+                cell_spans[idx_c] = 1
+            elif (cell[0].get('family_beside') or len(cell) > 1) and cw <= usable + 0.01:
+                need_span = max(2, math.ceil((cw + gap - 0.01) / (column_width + gap)))
+                cell_spans[idx_c] = min(columns, need_span)
+            else:
+                need=cw*columns+gap*(columns-1)
+                need_mm=(need+2*margin+(main_left-margin if has_sidebar else 0))/72*25.4
+                raise ValueError(
+                    f"{columns} columns do not fit: the widest cell ({cell[0]['input']['compound_id']}) is "
+                    f"{cw:.1f} pt at {size:g} pt type and {style['bond_length']:g} pt bonds, so "
+                    f"{columns} cells and {columns-1} gaps of {gap} pt need {need:.1f} pt; the page has "
+                    f"{usable:.1f} pt ({float(style['width_mm']):g} mm less {margin} pt margins each side, "
+                    f"{column_width:.1f} pt a column). Set width_mm to at least {math.ceil(need_mm)}: reduced "
+                    f"to {float(style['width_mm']):g} mm for print, the type would be "
+                    f"{size*float(style['width_mm'])/need_mm:.1f} pt. Or ask for fewer columns.")
 
     row_buffer = []
     row_group = None
@@ -1726,7 +2082,7 @@ def create_pages(records,spec,stage,start_index=0):
         nonlocal current, y
         if not row_buffer:
             return
-        all_members = [item for cell, _ in row_buffer for item in cell]
+        all_members = [item for cell, _, _ in row_buffer for item in cell]
         row_mol_bottom = max(item['molecule_bottom'] for item in all_members)
         row_height = max(item['height'] + row_mol_bottom - item['molecule_bottom'] for item in all_members)
         group_top = y
@@ -1758,11 +2114,12 @@ def create_pages(records,spec,stage,start_index=0):
         rx = row_left
         if columns:
             # Short rows are centered in the fixed grid, even on a page with no full row.
-            rx += (columns - len(row_buffer)) * (column_width + gap) / 2
+            used_span = sum(sp for _, _, sp in row_buffer)
+            rx += (columns - used_span) * (column_width + gap) / 2
             current['right'] = max(current['right'], width - margin)
         placed_cells = []
-        for cell, cell_width in row_buffer:
-            slot_width = column_width if columns else cell_width
+        for cell, cell_width, span in row_buffer:
+            slot_width = (span * column_width + (span - 1) * gap) if columns else cell_width
             collector = {'objects': [], 'entries': []}
             qx = rx + (slot_width - cell_width) / 2
             for index, item in enumerate(cell):
@@ -1788,17 +2145,20 @@ def create_pages(records,spec,stage,start_index=0):
                                 'top': y, 'bottom': y + row_height, 'left': row_left})
         y += row_height + gap
         row_buffer.clear()
-    for cell, cell_width in cells:
+    for idx_c, (cell, cell_width) in enumerate(cells):
         group = cell[0]['input']['group']
+        span = cell_spans.get(idx_c, 1)
         if current is None:
             current, _, y = new_page()
             remaining_width = _row_usable_for(current)
-        if row_buffer and (group != row_group or len(row_buffer) == columns_limit
-                           or (not columns and cell_width > remaining_width)):
+        cur_span = sum(sp for _, _, sp in row_buffer)
+        if row_buffer and (group != row_group
+                           or (columns and cur_span + span > columns)
+                           or (not columns and (len(row_buffer) == columns_limit or cell_width > remaining_width))):
             flush_row()
             remaining_width = _row_usable_for(current)
         row_group = group
-        row_buffer.append((cell, cell_width))
+        row_buffer.append((cell, cell_width, span))
         remaining_width -= cell_width + gap
     flush_row()
     sidebar_sep_line = None
@@ -1920,6 +2280,7 @@ def create_pages(records,spec,stage,start_index=0):
             native_page, ids, page['hidden_marks'], root=root, next_id=next_id,
             paint_bond=spec.get('highlight_attaching_bond', True) is not False,
         )
+        next_id=_apply_header_styling(native_page, ids, spec.get('header'), root, next_id)
         # Render superscript digits on numbered GenericNickname labels (R2 -> R²) without formula-mode subscripting.
         for gnode in native_page.iter('n'):
             if gnode.get('NodeType') != 'GenericNickname':
@@ -1945,7 +2306,10 @@ def create_pages(records,spec,stage,start_index=0):
                 node=next(n for n in native_page if n.get('id')==oid)
                 native_page.remove(node);group.append(node)
             if entry.get('named'):
-                next_id=_draw_as_label(group.find('fragment'),record['input']['smiles'],entry['named'],next_id)
+                next_id=_draw_as_label(
+                    group.find('fragment'), record['input']['smiles'], entry['named'], next_id,
+                    bond_length=float(style['bond_length']),
+                )
             record['objects']=object_ids
             # A compound drawn with another's structure has none of its own to read back.
             record['displayed_identity']=None if entry.get('text_only') else semantic_key(fragment_mol(group.find('fragment')))
@@ -1958,18 +2322,89 @@ def create_pages(records,spec,stage,start_index=0):
 ACS_LABEL_SIZE_FALLBACK = 10.0
 
 
-def _draw_as_label(fragment, smiles, named, next_id):
+def _draw_as_label(fragment, smiles, named, next_id, bond_length=14.4):
     """Contract a named substituent into one labelled node that keeps it whole (ChemDraw's
-    NodeType="Fragment" abbreviation), as house-style abbreviations are drawn."""
-    from ..mcp_runtime.figure_house import _atom_nodes, _contract
+    NodeType="Fragment" abbreviation), as house-style abbreviations are drawn.
+
+    When ``named['is_hydrogen']`` is True (e.g. ``G = H`` on a Markush family lead), appends a
+    visible ``NodeType="Fragment"`` marker bonded to the inferred substitution site whose hidden
+    inner fragment is a single hydrogen so semantic readback stays identical to the parent molecule.
+    """
+    from ..mcp_runtime.figure_house import _atom_nodes, _contract, _char_width, _label_width
+    from ..constants import ACS_LABEL_FACE, ACS_LABEL_FONT, ACS_LABEL_SIZE
     from ..render.renderer import _IDGen
     src = Chem.MolFromSmiles(smiles)
     nodes = _atom_nodes(fragment, fragment_mol(fragment), src)
     if nodes is None:
         return next_id
+    ids = _IDGen(next_id)
+    if named.get('is_hydrogen'):
+        site_node = nodes[named['outside']]
+        site_id = site_node.get('id')
+        sx, sy = map(float, site_node.get('p').split()[:2])
+        pts = {n.get('id'): tuple(map(float, n.get('p').split()[:2])) for n in fragment.findall('n') if n.get('p')}
+        nbs = []
+        for b in fragment.findall('b'):
+            if b.get('B') == site_id and b.get('E') in pts:
+                nbs.append(pts[b.get('E')])
+            elif b.get('E') == site_id and b.get('B') in pts:
+                nbs.append(pts[b.get('B')])
+        mx = sum(p[0] for p in nbs) / len(nbs) if nbs else sx - 1.0
+        my = sum(p[1] for p in nbs) / len(nbs) if nbs else sy
+        dx, dy = sx - mx, sy - my
+        dn = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / dn, dy / dn
+        gx, gy = sx + ux * bond_length, sy + uy * bond_length
+        max_z = max((int(el.get('Z', '0')) for el in fragment.iter() if str(el.get('Z', '')).isdigit()), default=0)
+        g_id = str(ids.next())
+        ecp_id = str(ids.next())
+        h_id = str(ids.next())
+        in_frag_id = str(ids.next())
+        in_bond_id = str(ids.next())
+        t_id = str(ids.next())
+        out_bond_id = str(ids.next())
+        label_text = str(named['label'])
+        rest_on_left = sx <= gx
+        g_attrs = {'id': g_id, 'p': f'{gx:.2f} {gy:.2f}', 'Z': str(max_z + 1), 'NodeType': 'Fragment'}
+        if site_node.get('color'):
+            g_attrs['color'] = site_node.get('color')
+        if not rest_on_left:
+            g_attrs['LabelDisplay'] = 'Right'
+        g_node = ET.Element('n', g_attrs)
+        in_frag = ET.SubElement(g_node, 'fragment', {'id': in_frag_id})
+        ET.SubElement(in_frag, 'n', {'id': ecp_id, 'p': f'{sx:.2f} {sy:.2f}', 'NodeType': 'ExternalConnectionPoint'})
+        ET.SubElement(in_frag, 'n', {'id': h_id, 'p': f'{gx:.2f} {gy:.2f}', 'Element': '1', 'NumHydrogens': '0'})
+        ET.SubElement(in_frag, 'b', {'id': in_bond_id, 'B': ecp_id, 'E': h_id})
+        w = _label_width(label_text)
+        if rest_on_left:
+            tx = gx - _char_width(label_text[0]) / 2
+            t_attrs = {
+                'id': t_id, 'p': f'{tx:.2f} {gy + 3.52:.2f}',
+                'BoundingBox': f'{tx:.2f} {gy - 7.52:.2f} {tx + w:.2f} {gy:.2f}',
+                'LabelJustification': 'Left', 'LabelAlignment': 'Left',
+                'InterpretChemically': 'no',
+            }
+        else:
+            bx = gx + _char_width(label_text[-1]) / 2 - w
+            t_attrs = {
+                'id': t_id, 'p': f'{gx:.2f} {gy + 3.52:.2f}',
+                'BoundingBox': f'{bx:.2f} {gy - 7.52:.2f} {bx + w:.2f} {gy:.2f}',
+                'LabelJustification': 'Right', 'LabelAlignment': 'Right',
+                'InterpretChemically': 'no',
+            }
+        t_el = ET.SubElement(g_node, 't', t_attrs)
+        s_attrs = {'font': ACS_LABEL_FONT, 'size': str(ACS_LABEL_SIZE), 'color': site_node.get('color') or '0'}
+        ET.SubElement(t_el, 's', s_attrs).text = label_text
+        first_bond_pos = next((i for i, ch in enumerate(list(fragment)) if ch.tag == 'b'), len(fragment))
+        fragment.insert(first_bond_pos, g_node)
+        b_attrs = {'id': out_bond_id, 'Z': str(max_z + 2), 'B': site_id, 'E': g_id}
+        if site_node.get('color'):
+            b_attrs['color'] = site_node.get('color')
+        fragment.append(ET.Element('b', b_attrs))
+        return max(int(n.get('id')) for n in fragment.iter() if n.get('id') and n.get('id').isdigit()) + 1
+
     root = named['atoms'][0]
     expansion = Chem.MolFragmentToSmiles(src, atomsToUse=list(named['atoms']), rootedAtAtom=root, canonical=False)
-    ids = _IDGen(next_id)
     _contract(fragment, nodes, named['atoms'], named['outside'], expansion, named['label'], named['label'], ids)
     return max(int(n.get('id')) for n in fragment.iter() if n.get('id') and n.get('id').isdigit()) + 1
 
