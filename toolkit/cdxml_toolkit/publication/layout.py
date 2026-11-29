@@ -640,12 +640,12 @@ def _resolve_2d_geminal_and_pendant_clashes(mol, xy, bond_length):
                         horiz_bonus += 0.35 * bond_length * abs(math.cos(bis + math.radians(db_d)))
                 return (
                     clear_term
-                    + 0.15 * min(dab_v, 1.45 * bond_length)
+                    + 0.15 * min(dab_v, 1.22 * bond_length)
                     + horiz_bonus
                     - (0.12 * y_span if vertical_antenna else 0.0)
                     - _label_graze_penalty(cand_pts, sub_a, rest | sub_b)
                     - _label_graze_penalty(cand_pts, sub_b, rest | sub_a)
-                    - 0.008 * (abs(da_d) + abs(db_d))
+                    - 0.012 * (abs(da_d) + abs(db_d))
                 )
 
             best_score = _gem_score(points, ca_cur, cb_cur, ab_dist, math.degrees(rel_a), math.degrees(rel_b))
@@ -908,12 +908,12 @@ CELL = {
 def _cell_metrics(spec):
     if spec.get('density') == 'compact':
         return {
-            'pad': 0.55,
-            'caption_baseline': 1.65,
-            'foot_gap': 2.0,
-            'margin': 8.0,
-            'gap': 8.0,
-            'row_gap': 6.0,
+            'pad': 0.72,
+            'caption_baseline': 1.85,
+            'foot_gap': 3.0,
+            'margin': 10.0,
+            'gap': 11.0,
+            'row_gap': 10.0,
             'min_cell_w': 56.0,
             'compact': True,
         }
@@ -1721,25 +1721,27 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
     alongs = [shape(i, 'alongside') for i in header.get('alongside', [])]
     above = [caption_runs(t) for t in header.get('above', [])]
     below = [caption_runs(t) for t in header.get('below', [])]
-    line = size * 1.35
-    above_h = len(above) * line + 4
+    line = size * 1.48
+    above_h = len(above) * line + 6
     tallest = max(s['h'] for s in subs + prods + alongs)
-    mid = top + max(tallest / 2 + gap, above_h + 4)
-    label_y = mid + tallest / 2 + gap + size
-    arrow_len = max([text_width(p, style) for p, _ in above + below] + [6 * style['bond_length']]) + 16
+    rxn_tallest = max((s['h'] for s in subs + prods), default=tallest)
+    mid = top + max(tallest / 2 + gap, above_h + 6)
+    rxn_label_y = mid + rxn_tallest / 2 + gap * 0.95 + size
+    arrow_len = max([text_width(p, style) for p, _ in above + below] + [6 * style['bond_length']]) + 18
     objects = []; x = left; bottom = mid
     hidden_marks = {}
 
-    def _emit_label_lines(label_text, cx):
+    def _emit_label_lines(label_text, cx, lbl_y=None):
         nonlocal bottom
+        base_y = rxn_label_y if lbl_y is None else lbl_y
         for ln_i, ln in enumerate(label_text.splitlines()):
             plain, runs = caption_runs(ln, bold=(ln_i == 0))
-            ly = label_y + ln_i * size * 1.28
+            ly = base_y + ln_i * size * 1.38
             objects.append({'type': 'text', 'text': plain, 'align': 'Center', 'size': size,
                             'position': [cx, ly], **({'runs': runs} if runs else {})})
-            bottom = max(bottom, ly + size * 0.3)
+            bottom = max(bottom, ly + size * 0.35)
 
-    def molecule(s, key):
+    def molecule(s, key, lbl_y=None):
         nonlocal x, bottom
         dx = x + gap - s['x0']; dy = mid - s['y0'] - s['h'] / 2
         if s.get('text'):
@@ -1750,7 +1752,7 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
                             **({'runs': runs} if runs else {})})
             bottom = max(bottom, mid + size)
             if s['item'].get('label'):
-                _emit_label_lines(s['item']['label'], x + gap + s['w'] / 2)
+                _emit_label_lines(s['item']['label'], x + gap + s['w'] / 2, lbl_y=lbl_y)
             x += s['w'] + 2 * gap
             return
         mol_obj = {'type': 'molecule', 'id': key, 'smiles': s['item']['smiles'],
@@ -1792,7 +1794,7 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
             }
         bottom = max(bottom, mid + s['h'] / 2 + gap)
         if s['item'].get('label'):
-            _emit_label_lines(s['item']['label'], x + gap + s['w'] / 2)
+            _emit_label_lines(s['item']['label'], x + gap + s['w'] / 2, lbl_y=lbl_y)
         x += s['w'] + 2 * gap
     for i, s in enumerate(subs):
         if i:
@@ -1804,18 +1806,20 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
     objects.append({'type': 'arrow', 'start': [start, mid], 'end': [end, mid]})
     for n, (plain, runs) in enumerate(reversed(above)):
         objects.append({'type': 'text', 'text': plain, 'align': 'Center', 'size': size,
-                        'position': [(start + end) / 2, mid - 4 - n * line - size * 0.3], **({'runs': runs} if runs else {})})
+                        'position': [(start + end) / 2, mid - 6 - n * line - size * 0.25], **({'runs': runs} if runs else {})})
     for n, (plain, runs) in enumerate(below):
+        by_pos = mid + 6 + size * 0.90 + n * line
         objects.append({'type': 'text', 'text': plain, 'align': 'Center', 'size': size,
-                        'position': [(start + end) / 2, mid + 4 + size * 0.84 + n * line], **({'runs': runs} if runs else {})})
-        bottom = max(bottom, mid + 4 + size + n * line + size * 0.3)
+                        'position': [(start + end) / 2, by_pos], **({'runs': runs} if runs else {})})
+        bottom = max(bottom, by_pos + size * 0.35)
     x = end + gap * 0.5
     for i, s in enumerate(prods):
         molecule(s, f'{key_prefix}p{i}')
     if alongs:
-        x += gap * 1.6
+        x += gap * 1.8
         for i, s in enumerate(alongs):
-            molecule(s, f'{key_prefix}a{i}')
+            along_lbl_y = max(rxn_label_y, mid + s['h'] / 2 + gap * 0.75 + size)
+            molecule(s, f'{key_prefix}a{i}', lbl_y=along_lbl_y)
     return objects, bottom, x, hidden_marks
 
 
@@ -2365,7 +2369,7 @@ def create_pages(records,spec,stage,start_index=0):
             for candidate in ('definition', 'label', *[f['column'] for f in spec.get('fields', []) if f['column'] != 'definition']):
                 if any(candidate in q['texts'] for q in fam_items) and candidate not in all_keys:
                     all_keys.append(candidate)
-            col_gap = size * 0.85
+            col_gap = size * 0.95
             col_widths = {}
             for col_k in all_keys:
                 col_widths[col_k] = max(
@@ -2373,10 +2377,10 @@ def create_pages(records,spec,stage,start_index=0):
                     for q in fam_items
                 )
             fam_w = sum(col_widths.values()) + col_gap * max(0, len(all_keys) - 1)
-            row_adv = _caption_advance('', size)
+            row_adv = max(_caption_advance('', size), size * 1.48)
             fam_h = len(fam_items) * row_adv
             mol_right_local = max(cx for cx, _ in p['coords'])
-            beside_tx_off = max(p['width'], mol_right_local + size * 1.2 + 4.0) + 4.0
+            beside_tx_off = max(p['width'], mol_right_local + size * 1.35 + 6.0) + 6.0
             p['family'] = extra
             p['family_beside'] = True
             p['beside_cols'] = all_keys
@@ -2416,7 +2420,7 @@ def create_pages(records,spec,stage,start_index=0):
     manifests=[]; current=None; y=0
     footer='\n'.join(spec.get('footnotes',[]))
     footer=wrap(footer,width-2*margin,style) if footer else ''
-    bottom=height-margin-((footer.count('\n')+1)*size*1.5+8 if footer else 0)
+    bottom=height-margin-((footer.count('\n')+1)*size*1.50+14 if footer else 0)
     def new_page():
         index=start_index+len(manifests)
         raw_title=spec['title'] if 'title' in spec else ('Substrate scope' if spec.get('mode','scope')=='scope' else 'Structure–activity relationships')
@@ -2485,13 +2489,13 @@ def create_pages(records,spec,stage,start_index=0):
             if is_first_under_header:
                 rule_y = y - size - 4.0
             else:
-                rule_y = y + 2.0
+                rule_y = y + 6.0
                 ov_rule = {'type': 'line', 'start': [lx, rule_y], 'end': [width - margin, rule_y],
                            'style': 'line', **(color_opt if bcolor else {'color': '#444444'})}
                 current['objects'].append(ov_rule)
                 current['rules'].append(ov_rule)
             heading = wrap(name, width - lx - margin, style)
-            baseline = rule_y + size + 3.5
+            baseline = rule_y + size + 4.5
             runs = [{**r, 'bold': True, **color_opt} for r in heading_runs(heading)]
             current['objects'].append({'type': 'text', 'text': heading, 'runs': runs,
                                        'position': [lx, baseline], 'size': size})
@@ -2506,7 +2510,7 @@ def create_pages(records,spec,stage,start_index=0):
                 })
                 right_edge = sub_x + text_width(sub_plain, style)
             current['right'] = max(current['right'], right_edge)
-            return baseline + heading.count('\n') * size * 1.45 + size * 0.35 + 6.0
+            return baseline + heading.count('\n') * size * 1.45 + size * 0.40 + 8.0
         if band_style == 'boxed':
             if current['rows']:
                 y += 8.0
@@ -2626,7 +2630,7 @@ def create_pages(records,spec,stage,start_index=0):
                         objects.append(line(col_k, lx, 'Left'))
                         emitted.add(col_k)
                     lx += beside_spec['widths'][col_k] + beside_spec['gap']
-                ty += _caption_advance('', size)
+                ty += max(_caption_advance('', size), size * 1.48)
                 for field, value in p['texts'].items():
                     if field in emitted:
                         continue
@@ -2942,10 +2946,12 @@ def create_pages(records,spec,stage,start_index=0):
             page['grid']={'columns':columns,'cell_width':round(column_width,2),'gap':gap,
                           'row_pitch':[round(b['top']-a['top'],2) for a,b in zip(page['rows'],page['rows'][1:])]}
         page_bottom=page['bottom']
-        foot_plain = foot_runs = None
+        foot_lines = []
         if footer:
-            foot_plain,foot_runs=footnote_runs(footer)
-            page['right']=max(page['right'],margin+max(text_width(line,style) for line in foot_plain.splitlines()))
+            for fline in footer.splitlines():
+                fp, fr = footnote_runs(fline)
+                foot_lines.append((fp, fr))
+            page['right']=max(page['right'],margin+max((text_width(fp,style) for fp,_ in foot_lines),default=0))
         content_w=page['right']-margin
         # Center the general reaction header and any bottom sub_schemes over the panel content width.
         if page.get('header'):
@@ -3014,11 +3020,18 @@ def create_pages(records,spec,stage,start_index=0):
                 page_bottom = max(page_bottom, by2 + 2.0)
         if page['index'] == 0 and sidebar_sep_line is not None:
             sidebar_sep_line['end'][1] = page_bottom
-        if footer:
-            page['objects'].append({'type':'text','id':'footnotes','text':foot_plain,
-                                    'position':[margin,page_bottom+8+size],'size':size,
-                                    **({'runs':foot_runs} if foot_runs else {})})
-            page_bottom+=8+(footer.count('\n')+1)*size*1.5
+        if foot_lines:
+            foot_top = page_bottom + 14 + size
+            for fi, (fp, fr) in enumerate(foot_lines):
+                page['objects'].append({
+                    'type': 'text',
+                    'id': ('footnotes' if fi == 0 else f'footnotes_{fi}'),
+                    'text': fp,
+                    'position': [margin, foot_top + fi * size * 1.50],
+                    'size': size,
+                    **({'runs': fr} if fr else {}),
+                })
+            page_bottom += 14 + len(foot_lines) * size * 1.50
         page['height']=math.ceil(page_bottom+margin)
         if spec.get('border'):
             bcol=spec['border'] if isinstance(spec['border'],str) else '#CCCCCC'

@@ -685,11 +685,11 @@
 
 ## `publication.layout`
 
-- **function**, line 3182: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
+- **function**, line 3195: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
 - **function**, line 1065: `caption_runs(text, bold = False)` - (the text as it reads, runs or None) for a caption line.
-- **function**, line 3212: `check_pages(project, roots, spec)` - No public docstring in the audited version.
+- **function**, line 3225: `check_pages(project, roots, spec)` - No public docstring in the audited version.
 - **function**, line 1186: `chemical_runs(text)` - Runs for a caption or conditions line whose formula digits are subscripts.
-- **function**, line 2336: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
+- **function**, line 2340: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
 - **function**, line 29: `font_for(style, size = None, bold = False)` - No public docstring in the audited version.
 - **function**, line 1130: `footnote_runs(footer)` - Format multi-line footnotes with italic superscript leading markers and chemical subscripts.
 - **function**, line 59: `fragment_mol(fragment)` - No public docstring in the audited version.
@@ -699,9 +699,9 @@
 - **function**, line 1269: `label_group(mol, definition, siblings = None)` - The substituent a definition names, to be drawn as its label: {label, atoms, outside}.
 - **function**, line 209: `molecule_coordinates(mol, bond_length, reference = None)` - No public docstring in the audited version.
 - **function**, line 66: `node_text(node)` - No public docstring in the audited version.
-- **function**, line 3208: `overlap(a, b)` - No public docstring in the audited version.
+- **function**, line 3221: `overlap(a, b)` - No public docstring in the audited version.
 - **function**, line 1224: `parse_definition(text)` - (label, {element: count}) for a definition such as "Alk = C7H15", else None.
-- **function**, line 2144: `prepare(records, spec)` - No public docstring in the audited version.
+- **function**, line 2148: `prepare(records, spec)` - No public docstring in the audited version.
 - **function**, line 17: `style_settings(spec)` - No public docstring in the audited version.
 - **function**, line 1378: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
 - **function**, line 42: `text_width(value, style, size = None, bold = False)` - No public docstring in the audited version.

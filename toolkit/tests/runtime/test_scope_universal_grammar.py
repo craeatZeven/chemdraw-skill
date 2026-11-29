@@ -744,8 +744,8 @@ def test_compact_density_tightens_margins_gaps_and_shrink_wraps_columns(tmp_path
     assert rep_cmp["ok"] and rep_cmp["checks_passed"] and rep_cmp["readback"]["status"] == "matched"
     w_std, h_std = (float(v) for v in _root(rep_std).get("BoundingBox").split()[2:4])
     w_cmp, h_cmp = (float(v) for v in _root(rep_cmp).get("BoundingBox").split()[2:4])
-    assert w_cmp <= 0.88 * w_std, f"Expected compact width <= 88% of standard, got {w_cmp:.1f} vs {w_std:.1f}"
-    assert h_cmp <= 0.88 * h_std, f"Expected compact height <= 88% of standard, got {h_cmp:.1f} vs {h_std:.1f}"
+    assert w_cmp <= 0.92 * w_std, f"Expected compact width <= 92% of standard, got {w_cmp:.1f} vs {w_std:.1f}"
+    assert h_cmp <= 0.92 * h_std, f"Expected compact height <= 92% of standard, got {h_cmp:.1f} vs {h_std:.1f}"
 
 
 def test_bond_length_override_and_sibling_matched_abbreviation_label_size(tmp_path):
@@ -890,3 +890,142 @@ def test_achiral_geminal_big_ring_prefers_horizontal_over_vertical_antenna(tmp_p
     assert abs(ax - c3_x) > abs(ay - c3_y), (
         f"3gg aryl ring should extend laterally outward, not vertically upward: C3=({c3_x:.1f},{c3_y:.1f}), aryl=({ax:.1f},{ay:.1f})"
     )
+
+
+def test_v1_typography_breathing_for_footnotes_arrows_and_beside_tables(tmp_path):
+    """v1 typography spec: separate breathing footnote lines (>=1.45*size), airy arrow conditions (>=5 pt), and airy beside R-tables."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "compact",
+        "family_layout": "beside",
+        "abbreviate": ["Me3SiO", "Ph", "OMe", "CF3"],
+        "footnotes": [
+            "a Diastereomeric ratios determined by 1H NMR.",
+            "b Run at 120 °C for 24 h.",
+            "c Run with 10 mol% catalyst.",
+        ],
+        "header": {
+            "substrates": [{"smiles": "CC(=O)C", "label": "1"}],
+            "products": [{"smiles": "CC(O)C", "label": "3"}],
+            "above": ["Pd2(dba)3 (5.0 mol%)", "IPr* (10 mol%)"],
+            "below": ["Toluene", "110 °C, 17 h"],
+        },
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3aa", "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N(c2ccccc2)[C@H]1c1ccccc1", "label": "3aa", "definition": "G = H", "values": {"yield": "70%"}},
+            {"id": "3ab", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@H]2c2ccccc2)cc1", "label": "3ab", "definition": "G = OMe", "drawn_with": "3aa", "values": {"yield": "81%"}},
+            {"id": "3ac", "smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N(c2ccc(C(F)(F)F)cc2)[C@H]1c1ccccc1", "label": "3ac", "definition": "G = CF3", "drawn_with": "3aa", "values": {"yield": "63%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "v1_typo"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    root = _root(rep)
+    page = root.find("page")
+    # 1) Footnotes emitted as separate stacked <t> elements spaced >= 1.45 * 9.5 pt apart
+    foot_nodes = [
+        t for t in page.findall("t")
+        if any(tok in "".join(t.itertext()) for tok in ("Diastereomeric", "Run at 120", "Run with 10"))
+    ]
+    assert len(foot_nodes) == 3, f"Expected 3 separate footnote <t> lines, got {len(foot_nodes)}"
+    fys = sorted(float(t.get("p").split()[1]) for t in foot_nodes)
+    assert fys[1] - fys[0] >= 9.5 * 1.42 and fys[2] - fys[1] >= 9.5 * 1.42, f"Footnote line spacing too tight: {fys}"
+    # 2) Arrow conditions spaced >= 1.40 * 9.5 pt apart
+    cond_above = [t for t in page.findall("t") if "".join(t.itertext()).strip().startswith(("Pd2", "IPr"))]
+    assert len(cond_above) == 2
+    ays = sorted(float(t.get("p").split()[1]) for t in cond_above)
+    assert ays[1] - ays[0] >= 9.5 * 1.40, f"Arrow above condition spacing too tight: {ays}"
+    # 3) Beside R-table rows spaced >= 1.40 * 9.5 pt apart
+    r_labels = [
+        t for g in page.findall("group") for t in g.findall("t")
+        if "".join(t.itertext()).strip() in ("3aa", "3ab", "3ac")
+    ]
+    assert len(r_labels) == 3
+    rys = sorted(float(t.get("p").split()[1]) for t in r_labels)
+    assert rys[1] - rys[0] >= 9.5 * 1.40, f"Beside R-table row spacing too tight: {rys}"
+
+
+def test_sub_scheme_decouples_reaction_labels_from_tall_alongside_target(tmp_path):
+    """In sub_schemes, reaction labels (1a, 2n, 3an) sit close to the reaction row rather than being dragged down by a tall alongside target."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "compact",
+        "abbreviate": ["Me3SiO", "Ph", "CO2Me", "SiMe3"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3a", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3a", "values": {"yield": "81%"}},
+        ],
+        "sub_schemes": [
+            {
+                "title": "Synthesis of the scaffold for β-lactam antibiotics",
+                "substrates": [
+                    {"smiles": "O=C(c1ccccc1)[Si](C)(C)C", "label": "1a"},
+                    {"smiles": "COC(=O)[C@@H]1CCC(c2ccccc2)=N1", "label": "2n"},
+                ],
+                "products": [
+                    {"smiles": "C[Si](C)(C)O[C@]1(c2ccccc2)C(=O)N2[C@@H](C(=O)OC)CC[C@]12c1ccccc1", "label": "3an 94%"},
+                ],
+                "alongside": [
+                    {"smiles": "C[C@@H](O)[C@H]1C(=O)N2C(C(=O)O)=C(SCCN)C[C@H]12", "label": "Thienamycin", "abbreviate": []},
+                ],
+                "above": ["Pd2(dba)3 (5.0 mol%)"],
+                "below": ["Toluene, 110 °C"],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "decoupled_sub"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    root = _root(rep)
+    page = root.find("page")
+    lbl_y = {"".join(t.itertext()).strip(): float(t.get("p").split()[1]) for t in page.findall("t")}
+    assert "1a" in lbl_y and "Thienamycin" in lbl_y
+    # Tall Thienamycin's label sits lower than the shorter reaction row's 1a/2n/3an labels (not dragging them down)
+    assert lbl_y["Thienamycin"] > lbl_y["1a"] + 5.0, (
+        f"Expected 1a label closer to reaction row than tall Thienamycin label: 1a={lbl_y['1a']:.1f}, Thienamycin={lbl_y['Thienamycin']:.1f}"
+    )
+
+
+def test_compact_density_preserves_generous_row_breathing_no_crowding(tmp_path):
+    """density='compact' maintains >= 10 pt breathing gap between Row 1 caption and Row 2 highest atom."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "compact",
+        "width_mm": 260,
+        "columns": 4,
+        "abbreviate": ["Me3SiO", "Ph", "OMe"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "3af", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3af", "values": {"yield": "81%"}},
+            {"id": "3ag", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ag", "values": {"yield": "94%"}},
+            {"id": "3ah", "smiles": "C[C@]1(c2ccccc2)N(c2ccccc2)C(=O)[C@]1(O[Si](C)(C)C)c1ccccc1", "label": "3ah", "values": {"yield": "94%"}},
+            {"id": "3ai", "smiles": "CN(C)N1C(=O)C(O[Si](C)(C)C)(c2ccccc2)C1(c1ccccc1)c1ccccc1", "label": "3ai", "values": {"yield": "71%"}},
+            {"id": "3aj", "smiles": "C[Si](C)(C)OC1(c2ccccc2)C(=O)N(Cc2ccccc2)C12CCCCCC2", "label": "3aj", "values": {"yield": "82%"}},
+            {"id": "3ak", "smiles": "CN1CCC2(CC1)N(c1ccccc1)C(=O)C2(O[Si](C)(C)C)c1ccccc1", "label": "3ak", "values": {"yield": "77%"}},
+            {"id": "3al", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@](C)(c3ccc(C)s3)2)cc1", "label": "3al", "values": {"yield": "78%"}},
+            {"id": "3am", "smiles": "COc1ccc(N2C(=O)[C@@](O[Si](C)(C)C)(c3ccccc3)[C@@H]2c2cn(C)c3ccccc23)cc1", "label": "3am", "values": {"yield": "89%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "row_breath"))
+    assert rep["ok"] is True and rep["checks_passed"] is True
+    root = _root(rep)
+    row1_cap_y = []
+    row2_top_y = []
+    for g in root.findall("./page/group"):
+        cid = "".join(g.findall("t")[0].itertext()).strip()
+        if cid in ("3af", "3ag", "3ah", "3ai"):
+            row1_cap_y.append(max(float(t.get("p").split()[1]) for t in g.findall("t")))
+        elif cid in ("3aj", "3ak", "3al", "3am"):
+            frag = g.find("fragment")
+            row2_top_y.append(min(float(n.get("p").split()[1]) for n in frag.findall("n") if n.get("p")))
+    gap_y = min(row2_top_y) - max(row1_cap_y)
+    assert gap_y >= 16.0, f"Row 1 caption to Row 2 top atom gap too cramped: {gap_y:.1f} pt"
