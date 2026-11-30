@@ -1630,3 +1630,102 @@ def test_boxed_pill_band_and_wide_bioactive_auto_span(tmp_path):
     assert rep_err["ok"] is False
     assert any("columns do not fit" in e for e in rep_err.get("errors", [])), rep_err.get("errors")
 
+
+def test_tiled_boxed_bands_share_rows_balance_bioactive_rows_and_endocyclic_x_markush(tmp_path):
+    """Universal tiled boxed partitioning + balanced multi-row bioactive distribution + endocyclic X=S/O Markush:
+    1) band_layout='tiled' packs trailing band cells beside the next band on shared rows with stepped L-shaped borders;
+    2) Multi-row bands with wide outliers balance rows evenly so no single-item orphan row is left at the bottom;
+    3) Endocyclic ring heteroatom family (X = S lead with X = O drawn_with sibling) displays 'X' on the ring atom
+       while preserving Sulfur readback identity (missing=0, unexpected=0);
+    4) height_mm accepts up to 650 mm so readable bond_length >= 14.4 pt never needs to be shrunk."""
+    CORE = "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)"
+    species = [
+        # Band 1: 8 single cells -> Row 0 (6) + Row 1 cols 0..1 (2)
+        {"id": "1", "group": "Aryl", "label": "1", "smiles": f"{CORE}c1ccc(C#N)cc1", "values": {"y": "80%"}},
+        {"id": "2", "group": "Aryl", "label": "2", "smiles": f"{CORE}c1ccc(F)cc1", "values": {"y": "70%"}},
+        {"id": "3", "group": "Aryl", "label": "3", "smiles": f"{CORE}c1ccc(Cl)cc1", "values": {"y": "72%"}},
+        {"id": "4", "group": "Aryl", "label": "4", "smiles": f"{CORE}c1ccc(C)cc1", "values": {"y": "75%"}},
+        {"id": "5", "group": "Aryl", "label": "5", "smiles": f"{CORE}c1ccc(OC)cc1", "values": {"y": "68%"}},
+        {"id": "6", "group": "Aryl", "label": "6", "smiles": f"{CORE}c1ccc(C(F)(F)F)cc1", "values": {"y": "74%"}},
+        {"id": "7", "group": "Aryl", "label": "7", "smiles": f"{CORE}c1ccc2ccccc2c1", "values": {"y": "61%"}},
+        {"id": "8", "group": "Aryl", "label": "8", "smiles": f"{CORE}c1ccc(-c2ccccc2)c(F)c1", "values": {"y": "69%"}},
+        # Band 2: 8 drawn cells (incl. 30/31 X=S/O endocyclic Markush) -> Row 1 cols 2..5 (4) + Row 2 cols 0..3 (4)
+        {"id": "29", "group": "Heteroaryl", "label": "29", "smiles": f"{CORE}c1csc(C(=O)OC)c1", "values": {"y": "63%"}},
+        {"id": "30", "group": "Heteroaryl", "label": "30", "smiles": f"{CORE}c1ccc2sccc2c1", "definition": "X = S", "values": {"y": "60%"}},
+        {"id": "31", "group": "Heteroaryl", "label": "31", "smiles": f"{CORE}c1ccc2occc2c1", "definition": "X = O", "drawn_with": "30", "values": {"y": "51%"}},
+        {"id": "32", "group": "Heteroaryl", "label": "32", "smiles": f"{CORE}c1ccc2ccsc2c1", "definition": "X = S", "values": {"y": "65%"}},
+        {"id": "33", "group": "Heteroaryl", "label": "33", "smiles": f"{CORE}c1ccc2ccoc2c1", "definition": "X = O", "drawn_with": "32", "values": {"y": "53%"}},
+        {"id": "34", "group": "Heteroaryl", "label": "34", "smiles": f"{CORE}c1ccc2ncsc2c1", "values": {"y": "61%"}},
+        {"id": "35", "group": "Heteroaryl", "label": "35", "smiles": f"{CORE}c1ccnc(Cl)c1", "values": {"y": "73%"}},
+        {"id": "36", "group": "Heteroaryl", "label": "36", "smiles": f"{CORE}c1cnc(C)nc1", "values": {"y": "72%"}},
+        {"id": "37", "group": "Heteroaryl", "label": "37", "smiles": f"{CORE}c1ccc2cccnc2c1", "values": {"y": "65%"}},
+        {"id": "38", "group": "Heteroaryl", "label": "38", "smiles": f"{CORE}c1cnc2ccccc2c1", "values": {"y": "62%"}},
+        # Band 3: 2 cells -> Row 2 cols 4..5 (2)
+        {"id": "39", "group": "Alkenyl", "label": "39", "smiles": f"{CORE}C1=Cc2ccccc2C1", "values": {"y": "40%"}},
+        {"id": "40", "group": "Alkenyl", "label": "40", "smiles": f"{CORE}/C=C/c1ccccc1", "values": {"y": "50%"}},
+        # Band 4: 5 bioactive derivatives -> balanced into Row 3 (3 items) + Row 4 (2 items), no 1-item orphan row
+        {"id": "41", "group": "Bioactive", "label": "41", "smiles": f"{CORE}c1ccc(C(=O)O[C@@H]2[C@H]3OC(C)(C)O[C@H]3O[C@@H]2[C@H]2COC(C)(C)O2)cc1", "values": {"y": "73%"}},
+        {"id": "42", "group": "Bioactive", "label": "42", "smiles": f"{CORE}c1ccc(C(=O)Oc2ccc3c(c2)CC[C@@H]2[C@@H]3CC[C@]3(C)C(=O)CC[C@@H]23)cc1", "values": {"y": "68%"}},
+        {"id": "43", "group": "Bioactive", "label": "43", "smiles": f"{CORE}c1ccc(C(=O)O[C@@H]2C[C@H](C)CC[C@H]2C(C)C)cc1", "values": {"y": "70%"}},
+        {"id": "44", "group": "Bioactive", "label": "44", "smiles": f"{CORE}c1ccc(C(=O)O[C@H]2CC[C@@]3(C)C(=CC[C@H]4[C@@H]5CC[C@H]([C@H](C)CCCC(C)C)[C@@]5(C)CC[C@@H]43)C2)cc1", "values": {"y": "41%"}},
+        {"id": "45", "group": "Bioactive", "label": "45", "smiles": f"{CORE}c1ccc(C(=O)Oc2c(C)c(C)c3c(c2C)CC[C@@](C)(CCC[C@H](C)CCC[C@H](C)CCCC(C)C)O3)cc1", "values": {"y": "42%"}},
+    ]
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 8.8,
+        "bond_length": 14.4,
+        "density": "balanced",
+        "band_style": "boxed",
+        "band_layout": "tiled",
+        "columns": 6,
+        "width_mm": 360,
+        "height_mm": 600,
+        "highlight_varying": "#2B4C8C",
+        "abbreviate": ["OtBu", "CO2Me", "OMe", "CF3", "Ph"],
+        "fields": [{"key": "y", "label": "", "show_label": False}],
+        "species": species,
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "tiled_boxed_s03"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    assert len(rep["pages"]) == 1, f"Expected all 5 tiled rows on 1 page, got {len(rep['pages'])} pages"
+
+    # Exactly 5 rows (4 row_pitches): Aryl+Heteroaryl share Row 1, Heteroaryl+Alkenyl share Row 2, Bioactive balanced 3+2
+    pitches = rep["pages"][0]["grid"]["row_pitch"]
+    assert len(pitches) == 4, f"Expected 5 tiled rows (4 pitches), got {len(pitches) + 1} rows: {pitches}"
+
+    root = _root(rep)
+    page = root.find("page")
+    # 4 filled rounded pills for the 4 tiled bands
+    pills = [
+        g for g in page.findall("graphic")
+        if g.get("GraphicType") == "Rectangle"
+        and "RoundEdge" in (g.get("RectangleType") or "")
+        and "Filled" in (g.get("RectangleType") or "")
+    ]
+    assert len(pills) == 4, f"Expected 4 filled pill rectangles for 4 tiled bands, found {len(pills)}"
+
+    # Verify 27/28 (id 7,8) and 29 share the same horizontal row, and 35..38 and 39..40 share the same row
+    def _frag_y(cid_lbl):
+        for g in page.findall("group"):
+            if g.find("fragment") is not None and cid_lbl in ["".join(t.itertext()).strip() for t in g.findall("t")]:
+                ys = [float(n.get("p").split()[1]) for n in g.find("fragment").findall("n") if n.get("p")]
+                return sum(ys) / len(ys)
+        raise AssertionError(f"Fragment for {cid_lbl} not found")
+
+    assert abs(_frag_y("8") - _frag_y("29")) < 20.0, f"Aryl tail (8) and Heteroaryl start (29) must share Row 1: {_frag_y('8'):.1f} vs {_frag_y('29'):.1f}"
+    assert abs(_frag_y("38") - _frag_y("39")) < 20.0, f"Heteroaryl tail (38) and Alkenyl (39) must share Row 2: {_frag_y('38'):.1f} vs {_frag_y('39'):.1f}"
+    # Verify Bioactive balanced 3+2 (44 and 45 share the bottom row, not 45 alone!)
+    assert abs(_frag_y("44") - _frag_y("45")) < 40.0, f"Bioactive 44 and 45 must share the last row: {_frag_y('44'):.1f} vs {_frag_y('45'):.1f}"
+
+    # Verify compound 30 displays 'X' on its ring sulfur atom while preserving Element="16"
+    f30 = next(
+        g.find("fragment") for g in page.findall("group")
+        if g.find("fragment") is not None and "30" in ["".join(t.itertext()).strip() for t in g.findall("t")]
+    )
+    x_nodes = [n for n in f30.findall("n") if n.get("Element") == "16" and "".join(n.itertext()).strip() == "X"]
+    assert len(x_nodes) == 1, f"Expected ring S node displaying 'X' in compound 30, got {[(n.get('Element'), ''.join(n.itertext()).strip()) for n in f30.findall('n') if n.get('Element')]}"
+
+

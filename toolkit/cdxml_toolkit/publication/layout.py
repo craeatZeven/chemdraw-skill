@@ -19,8 +19,8 @@ def style_settings(spec):
     # paginates, it never shrinks the type.
     style = {'width_mm':180, 'height_mm':240, 'font_size':10, 'bond_length':14.4,
              'font':'Arial', **spec.get('style',{})}
-    if not 60 <= float(style['width_mm']) <= 400 or not 60 <= float(style['height_mm']) <= 500:
-        raise ValueError('Figure width/height must be 60..400 / 60..500 mm')
+    if not 60 <= float(style['width_mm']) <= 400 or not 60 <= float(style['height_mm']) <= 650:
+        raise ValueError('Figure width/height must be 60..400 / 60..650 mm')
     if not 6 <= float(style['font_size']) <= 24 or not 10 <= float(style['bond_length']) <= 40:
         raise ValueError('Use 6..24 pt text and 10..40 pt bonds')
     return style
@@ -1746,6 +1746,43 @@ def label_group(mol, definition, siblings=None):
                 ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False))
                 if len({ranks[c['outside']] for c in compatible}) == 1:
                     return compatible[0]
+    if not found and siblings:
+        # Endocyclic single-heteroatom Markush (e.g. "X = S" lead with "X = O" sibling on a fused ring):
+        # match a single ring atom whose symbol+H matches `want` and whose wildcard graph matches every sibling.
+        heavy_syms = [k for k, v in want.items() if k != 'H' and v == 1]
+        want_h = want.get('H', 0)
+        if len(heavy_syms) == 1 and sum(v for k, v in want.items() if k != 'H') == 1:
+            target_sym = heavy_syms[0]
+            valid_sibs = [s for s in siblings if s is not None and s.GetNumAtoms() == mol.GetNumAtoms()]
+            if valid_sibs:
+                ring_cands = []
+                for atom in mol.GetAtoms():
+                    if not atom.IsInRing():
+                        continue
+                    if atom.GetSymbol() != target_sym or atom.GetTotalNumHs() != want_h:
+                        continue
+                    k = atom.GetIdx()
+                    rw = Chem.RWMol(mol)
+                    rw.ReplaceAtom(k, Chem.AtomFromSmarts('*'))
+                    for b_obj in list(rw.GetAtomWithIdx(k).GetBonds()):
+                        rw.ReplaceBond(b_obj.GetIdx(), Chem.BondFromSmarts('~'))
+                    q = rw.GetMol()
+                    if q is None:
+                        continue
+                    ok_all = True
+                    diff_any = False
+                    for sib in valid_sibs:
+                        ms = sib.GetSubstructMatches(q)
+                        if not ms:
+                            ok_all = False
+                            break
+                        if any(sib.GetAtomWithIdx(m[k]).GetSymbol() != target_sym for m in ms):
+                            diff_any = True
+                    if ok_all and diff_any:
+                        ring_cands.append(k)
+                if len(ring_cands) == 1:
+                    k = ring_cands[0]
+                    return {'label': label, 'atoms': (k,), 'outside': k, 'is_ring_atom': True}
     return None
 
 
@@ -2811,7 +2848,7 @@ def prepare(records,spec):
             except Exception:
                 named = None
         protected_atoms = set()
-        if named and named.get('is_hydrogen'):
+        if named and (named.get('is_hydrogen') or named.get('is_ring_atom')):
             site_idx = named['outside']
             protected_atoms.add(site_idx)
             for ring in full_mol.GetRingInfo().AtomRings():
@@ -2820,7 +2857,7 @@ def prepare(records,spec):
         abbr_groups = (spec.get('abbreviate_by_id') or {}).get(record['compound_id'])
         contracted = _find_contractable_groups(
             full_mol,
-            named=(None if (named and named.get('is_hydrogen')) else named),
+            named=(None if (named and (named.get('is_hydrogen') or named.get('is_ring_atom'))) else named),
             abbr_groups=abbr_groups,
             protected_atoms=protected_atoms,
         )
@@ -3405,12 +3442,14 @@ def create_pages(records,spec,stage,start_index=0):
         column_width=max_col_w
         single_cws = sorted(cw for cell, cw in cells if len(cell) == 1 and not cell[0].get('family_beside'))
         median_cw = single_cws[len(single_cws) // 2] if single_cws else column_width
+        fit_ratio = (sum(1 for w in single_cws if w <= column_width + 0.01) / len(single_cws)) if single_cws else 0.0
         for idx_c, (cell, cw) in enumerate(cells):
             is_wide_outlier = (
                 columns >= 2
                 and len(single_cws) >= 3
                 and median_cw <= column_width + 0.01
-                and cw > 1.45 * median_cw
+                and fit_ratio >= 0.6
+                and cw > 1.25 * median_cw
             )
             if cw <= column_width + 0.01:
                 cell_spans[idx_c] = 1
@@ -3566,22 +3605,216 @@ def create_pages(records,spec,stage,start_index=0):
                                 'top': y, 'bottom': y + row_height, 'left': row_left})
         y += row_height + row_gap
         row_buffer.clear()
-    for idx_c, (cell, cell_width) in enumerate(cells):
-        group = cell[0]['input']['group']
-        span = cell_spans.get(idx_c, 1)
-        if current is None:
-            current, _, y = new_page()
-            remaining_width = _row_usable_for(current)
-        cur_span = sum(sp for _, _, sp in row_buffer)
-        if row_buffer and (group != row_group
-                           or (columns and cur_span + span > columns)
-                           or (not columns and (len(row_buffer) == columns_limit or cell_width > remaining_width))):
-            flush_row()
-            remaining_width = _row_usable_for(current)
-        row_group = group
-        row_buffer.append((cell, cell_width, span))
-        remaining_width -= cell_width + gap
-    flush_row()
+    band_layout = spec.get('band_layout', 'stacked')
+    use_tiled_boxes = bool(columns and band_style == 'boxed' and band_layout == 'tiled' and not has_sidebar)
+
+    def _balance_band_rows(row_list, max_cols):
+        """Eliminate single-item orphan bottom rows inside a multi-row band when shifting 1 cell down fits."""
+        while len(row_list) >= 2 and len(row_list[-1]) == 1 and len(row_list[-2]) >= 2:
+            cand = row_list[-2][-1]
+            if sum(x[2] for x in row_list[-1]) + cand[2] <= max_cols:
+                row_list[-1].insert(0, row_list[-2].pop())
+            else:
+                break
+        return row_list
+
+    if use_tiled_boxes:
+        # Group cells into contiguous bands and pack into shared-row tiled grid segments
+        # (Nature Catalysis 2024 Fig. 3 style: trailing columns of Band A share a row with Band B's start).
+        band_runs = []
+        for idx_c, (cell, cw) in enumerate(cells):
+            grp = cell[0]['input']['group']
+            sp = cell_spans.get(idx_c, 1)
+            if band_runs and band_runs[-1][0] == grp:
+                band_runs[-1][1].append((cell, cw, sp))
+            else:
+                band_runs.append((grp, [(cell, cw, sp)]))
+
+        def _pack_greedy(items_in):
+            out = []
+            buf = []
+            s_cur = 0
+            for it in items_in:
+                if buf and s_cur + it[2] > columns:
+                    out.append(buf)
+                    buf = []
+                    s_cur = 0
+                buf.append(it)
+                s_cur += it[2]
+            if buf:
+                out.append(buf)
+            return _balance_band_rows(out, columns)
+
+        grid_rows = []  # list of lists of segments: {'group','band_id','col_start','col_end','items','band_opens'}
+        for b_id, (grp, grp_items) in enumerate(band_runs):
+            has_wide_single = any(sp >= 2 and not cell[0].get('family_beside') for cell, _cw, sp in grp_items)
+            shared_placed = False
+            if grid_rows and not has_wide_single:
+                prev_row = grid_rows[-1]
+                used_cols = prev_row[-1]['col_end']
+                rem_cols = columns - used_cols
+                if rem_cols >= 2:
+                    # Check if at least min(len(grp_items), 2) leading cells fit in rem_cols
+                    seg_items = []
+                    seg_span = 0
+                    for it in grp_items:
+                        if seg_span + it[2] <= rem_cols:
+                            seg_items.append(it)
+                            seg_span += it[2]
+                        else:
+                            break
+                    if len(seg_items) >= min(len(grp_items), 2):
+                        prev_row.append({
+                            'group': grp, 'band_id': b_id,
+                            'col_start': used_cols, 'col_end': used_cols + seg_span,
+                            'items': seg_items, 'band_opens': True,
+                        })
+                        rest = grp_items[len(seg_items):]
+                        for r_items in _pack_greedy(rest):
+                            r_span = sum(x[2] for x in r_items)
+                            grid_rows.append([{
+                                'group': grp, 'band_id': b_id,
+                                'col_start': 0, 'col_end': r_span,
+                                'items': r_items, 'band_opens': False,
+                            }])
+                        shared_placed = True
+            if not shared_placed:
+                packed_rows = _pack_greedy(grp_items)
+                for ri, r_items in enumerate(packed_rows):
+                    r_span = sum(x[2] for x in r_items)
+                    # Full-width single-band rows containing wide outliers expand evenly across all columns.
+                    expand_full = (r_span < columns) and (has_wide_single or (len(packed_rows) == 1 and b_id == len(band_runs) - 1 and r_span > columns // 2))
+                    grid_rows.append([{
+                        'group': grp, 'band_id': b_id,
+                        'col_start': 0, 'col_end': (columns if expand_full else r_span),
+                        'items': r_items, 'band_opens': (ri == 0),
+                        'expand_full': expand_full,
+                    }])
+
+        seen_band_ids = set()
+        for g_row in grid_rows:
+            if current is None:
+                current, _, y = new_page()
+            all_members = [item for seg in g_row for cell, _, _ in seg['items'] for item in cell]
+            core_ys = _row_core_ys(all_members)
+            dy_by_id = None
+            target_core_y = None
+            if core_ys is not None:
+                target_core_y = max(core_ys.values())
+                dy_by_id = {id(m): target_core_y - core_ys[id(m)] for m in all_members}
+                row_mol_bottom = max(m['molecule_bottom'] + dy_by_id[id(m)] for m in all_members)
+                row_height = max(
+                    (row_mol_bottom + (m['height'] - m['molecule_bottom'])) if not m.get('family_beside')
+                    else max(row_mol_bottom + size * CELL['foot'] + cm['foot_gap'], m['fam_block_h'] + size * 1.2)
+                    for m in all_members
+                )
+            else:
+                row_mol_bottom = max(item['molecule_bottom'] for item in all_members)
+                row_height = max(item['height'] + row_mol_bottom - item['molecule_bottom'] for item in all_members)
+
+            opens_full = g_row[0]['band_opens']
+            opens_mid = any(seg['band_opens'] for seg in g_row[1:])
+            if not current['rows']:
+                row_top = y + size * 1.1 + 8.0
+            elif opens_full:
+                row_top = y + size * 1.2 + 16.0
+            elif opens_mid:
+                row_top = y + size * 1.2 + 10.0
+            else:
+                row_top = y
+
+            if row_top + row_height > bottom and current['rows']:
+                current, _, y = new_page()
+                row_top = y + size * 1.1 + 8.0
+                for seg in g_row:
+                    if seg['band_id'] in seen_band_ids:
+                        seg['continued'] = True
+                    seg['band_opens'] = True
+
+            if row_top + row_height > bottom:
+                raise ValueError(f"Compound {all_members[0]['input']['compound_id']} exceeds page height")
+
+            row_left = _row_left_for(current)
+            grid_right = row_left + columns * column_width + (columns - 1) * gap
+            current['right'] = max(current['right'], grid_right if cm['compact'] else (width - margin))
+            y = row_top
+            placed_cells = []
+            seg_records = []
+            for seg in g_row:
+                seen_band_ids.add(seg['band_id'])
+                seg_items = seg['items']
+                col_cursor = seg['col_start']
+                seg_col_span = seg['col_end'] - seg['col_start']
+                seg_used_span = sum(sp for _, _, sp in seg_items)
+                if seg.get('expand_full') and seg_used_span < seg_col_span and len(seg_items) >= 1:
+                    seg_total_w = seg_col_span * column_width + (seg_col_span - 1) * gap
+                    raw_slots = [sp * column_width + (sp - 1) * gap for _, _, sp in seg_items]
+                    extra_w = seg_total_w - sum(raw_slots) - gap * (len(seg_items) - 1)
+                    slot_widths = [rs + extra_w / len(seg_items) for rs in raw_slots]
+                    rx = row_left + seg['col_start'] * (column_width + gap)
+                else:
+                    slot_widths = [sp * column_width + (sp - 1) * gap for _, _, sp in seg_items]
+                    rx = row_left + col_cursor * (column_width + gap)
+                    # Center a lone partial full-width non-shared band row
+                    if len(g_row) == 1 and seg['col_start'] == 0 and seg['col_end'] < columns and not any(
+                        seg['band_id'] == s2['band_id'] for r2 in grid_rows for s2 in r2 if r2 is not g_row
+                    ):
+                        rx += (columns - seg_used_span) * (column_width + gap) / 2.0
+                        seg['col_end'] = columns
+                for (cell, cell_width, span), slot_width in zip(seg_items, slot_widths):
+                    collector = {'objects': [], 'entries': []}
+                    qx = rx + (slot_width - cell_width) / 2.0
+                    for index, item in enumerate(cell):
+                        if index:
+                            previous = cell[index - 1]
+                            previous_x = qx - SECONDARY_GAP - previous['width']
+                            gap_mid = (previous_x + max(x for x, _ in previous['coords']) +
+                                       qx + min(x for x, _ in item['coords'])) / 2
+                            ys = [pos[1] for pos in previous['coords']]
+                            dy = dy_by_id[id(previous)] if dy_by_id is not None else (row_mol_bottom - previous['molecule_bottom'])
+                            plus = {'type': 'text', 'text': '+', 'align': 'Center', 'size': size,
+                                    'position': [gap_mid, y + dy + (min(ys) + max(ys)) / 2 + size * 0.35]}
+                            current['objects'].append(plus)
+                            collector['objects'].append(plus)
+                        place(current, item, qx, y, None if index == 0 else SECONDARY_COLOR,
+                              row_mol_bottom=row_mol_bottom, row_height=row_height, collector=collector,
+                              dy_override=(dy_by_id[id(item)] if dy_by_id is not None else None),
+                              core_y_override=target_core_y)
+                        qx += item['width'] + SECONDARY_GAP
+                    placed_cells.append(collector)
+                    rx += slot_width + gap
+                seg_records.append({
+                    'group': seg['group'],
+                    'band_id': seg['band_id'],
+                    'col_start': seg['col_start'],
+                    'col_end': seg['col_end'],
+                    'band_opens': seg['band_opens'],
+                    'continued': seg.get('continued', False),
+                })
+            current['rows'].append({
+                'cells': placed_cells, 'width': grid_right - row_left,
+                'top': y, 'bottom': y + row_height, 'left': row_left,
+                'tiled_segments': seg_records,
+            })
+            current['tiled_boxed'] = True
+            y += row_height + row_gap
+    else:
+        for idx_c, (cell, cell_width) in enumerate(cells):
+            group = cell[0]['input']['group']
+            span = cell_spans.get(idx_c, 1)
+            if current is None:
+                current, _, y = new_page()
+                remaining_width = _row_usable_for(current)
+            cur_span = sum(sp for _, _, sp in row_buffer)
+            if row_buffer and (group != row_group
+                               or (columns and cur_span + span > columns)
+                               or (not columns and (len(row_buffer) == columns_limit or cell_width > remaining_width))):
+                flush_row()
+                remaining_width = _row_usable_for(current)
+            row_group = group
+            row_buffer.append((cell, cell_width, span))
+            remaining_width -= cell_width + gap
+        flush_row()
     # Bottom synthetic-application / derivatization sub_schemes (same band style & chemistry readback).
     for si, sub in enumerate(spec.get('sub_schemes') or []):
         if current is None:
@@ -3703,7 +3936,145 @@ def create_pages(records,spec,stage,start_index=0):
         for rule in page['rules']:
             rule['end'][0]=page['right']  # each band's rule spans the panel as laid out
         boxed = page.get('boxed_bands') or []
-        if boxed:
+        if page.get('tiled_boxed') and page['rows'] and columns:
+            # Draw exact orthogonal stepped/tiled box perimeters and centered soft-grey rounded pills.
+            t_rows = page['rows']
+            n_rows = len(t_rows)
+            row_left = t_rows[0]['left']
+            bx_left = max(margin / 2.0, row_left - margin / 2.0)
+            bx_right = page['width'] - margin / 2.0
+            col_x = [bx_left] + [row_left + c * (column_width + gap) - gap / 2.0 for c in range(1, columns)] + [bx_right]
+
+            # Build per-cell band ownership matrix owner[r][c] = (band_id, group_name, continued)
+            owner = [[None] * columns for _ in range(n_rows)]
+            band_meta = {}
+            for r_idx, row_obj in enumerate(t_rows):
+                for seg in row_obj.get('tiled_segments') or []:
+                    bid = seg['band_id']
+                    if bid not in band_meta:
+                        gname = seg['group']
+                        disp = (gname + ' (continued)') if seg.get('continued') else gname
+                        band_meta[bid] = {
+                            'name': disp, 'base_name': gname,
+                            'color': group_colors.get(gname) or group_colors.get(disp),
+                            'cells': set(),
+                        }
+                    for c_idx in range(seg['col_start'], min(columns, seg['col_end'])):
+                        owner[r_idx][c_idx] = bid
+                        band_meta[bid]['cells'].add((r_idx, c_idx))
+
+            # Vertical row boundary y coordinates: shared mid-line when a band spans across r-1 -> r,
+            # separate clean gap when a full-width box boundary lies between r-1 and r.
+            y_top = [0.0] * n_rows
+            y_bot = [0.0] * n_rows
+            y_top[0] = t_rows[0]['top'] - size * 1.0 - 6.0
+            for r_idx in range(1, n_rows):
+                spans_across = any(
+                    owner[r_idx - 1][c] is not None and owner[r_idx - 1][c] == owner[r_idx][c]
+                    for c in range(columns)
+                )
+                if spans_across:
+                    y_mid = (t_rows[r_idx - 1]['bottom'] + t_rows[r_idx]['top']) / 2.0
+                    y_bot[r_idx - 1] = y_mid
+                    y_top[r_idx] = y_mid
+                else:
+                    y_bot[r_idx - 1] = t_rows[r_idx - 1]['bottom'] + 6.0
+                    y_top[r_idx] = t_rows[r_idx]['top'] - size * 1.0 - 6.0
+            y_bot[n_rows - 1] = t_rows[n_rows - 1]['bottom'] + 6.0
+            page_bottom = max(page_bottom, y_bot[n_rows - 1] + 2.0)
+
+            bcol = '#CCCCCC'
+            # Collect horizontal and vertical boundary segments; deduplicate shared internal walls.
+            h_edges = set()  # (round_y, c_start, c_end)
+            v_edges = set()  # (c_line, r_idx)
+            pill_cuts = []   # (y_val, pill_x1, pill_x2, cx, baseline, meta)
+
+            for bid, meta in band_meta.items():
+                bcells = meta['cells']
+                if not bcells:
+                    continue
+                min_r = min(r for r, _ in bcells)
+                top_cols = sorted(c for r, c in bcells if r == min_r)
+                # Pill sits centered on the band's topmost horizontal run
+                px_start = col_x[top_cols[0]]
+                px_end = col_x[top_cols[-1] + 1]
+                py = y_top[min_r]
+                cx = (px_start + px_end) / 2.0
+                heading = wrap(meta['name'], max(80.0, px_end - px_start - 20.0), style).splitlines()[0]
+                tw = text_width(heading, style, bold=True)
+                pill_pad_x = 10.0
+                pill_x1 = max(px_start + 6.0, cx - tw / 2.0 - pill_pad_x)
+                pill_x2 = min(px_end - 6.0, cx + tw / 2.0 + pill_pad_x)
+                baseline = py + size * 0.35
+                pill_cuts.append((py, pill_x1, pill_x2, cx, baseline, heading, meta['color']))
+
+                for r, c in bcells:
+                    if (r - 1, c) not in bcells:
+                        h_edges.add((round(y_top[r], 2), c))
+                    if (r + 1, c) not in bcells:
+                        h_edges.add((round(y_bot[r], 2), c))
+                    if (r, c - 1) not in bcells:
+                        v_edges.add((c, r))
+                    if (r, c + 1) not in bcells:
+                        v_edges.add((c + 1, r))
+
+            # Merge collinear horizontal edges and split around any pill on the same y line.
+            h_by_y = {}
+            for y_r, c in h_edges:
+                h_by_y.setdefault(y_r, set()).add(c)
+            for y_r, cset in h_by_y.items():
+                cols_sorted = sorted(cset)
+                runs_c = []
+                for c in cols_sorted:
+                    if runs_c and runs_c[-1][1] == c:
+                        runs_c[-1][1] = c + 1
+                    else:
+                        runs_c.append([c, c + 1])
+                pills_here = [(px1, px2) for py, px1, px2, *_ in pill_cuts if abs(round(py, 2) - y_r) <= 0.1]
+                for c0, c1 in runs_c:
+                    segs_x = [(col_x[c0], col_x[c1])]
+                    for px1, px2 in sorted(pills_here):
+                        nxt = []
+                        for sx1, sx2 in segs_x:
+                            if px2 <= sx1 + 0.5 or px1 >= sx2 - 0.5:
+                                nxt.append((sx1, sx2))
+                            else:
+                                if px1 > sx1 + 0.5:
+                                    nxt.append((sx1, px1))
+                                if px2 < sx2 - 0.5:
+                                    nxt.append((px2, sx2))
+                        segs_x = nxt
+                    for sx1, sx2 in segs_x:
+                        page['objects'].append({'type': 'line', 'start': [sx1, y_r], 'end': [sx2, y_r], 'style': 'line', 'color': bcol})
+
+            # Merge collinear vertical edges along each column divider c_line
+            v_by_c = {}
+            for c_line, r in v_edges:
+                v_by_c.setdefault(c_line, []).append((y_top[r], y_bot[r]))
+            for c_line, segs_y in v_by_c.items():
+                segs_y.sort()
+                merged_y = []
+                for sy1, sy2 in segs_y:
+                    if merged_y and abs(merged_y[-1][1] - sy1) <= 0.5:
+                        merged_y[-1][1] = sy2
+                    else:
+                        merged_y.append([sy1, sy2])
+                vx = col_x[c_line]
+                for sy1, sy2 in merged_y:
+                    page['objects'].append({'type': 'line', 'start': [vx, sy1], 'end': [vx, sy2], 'style': 'line', 'color': bcol})
+
+            # Emit soft-grey rounded pills + bold headings
+            for py, pill_x1, pill_x2, cx, baseline, heading, bcolor in pill_cuts:
+                pill_y1 = baseline - size * 1.05
+                pill_y2 = baseline + size * 0.38
+                t_runs = [{**r, 'bold': True, **({'color': bcolor} if bcolor else {})} for r in heading_runs(heading)]
+                page['objects'].extend([
+                    {'type': 'rectangle', 'start': [pill_x1, pill_y1], 'end': [pill_x2, pill_y2],
+                     'color': '#E6E8EC', 'fill_type': 'solid', 'round_edge': True, 'background': True},
+                    {'type': 'text', 'text': heading, 'runs': t_runs,
+                     'position': [cx, baseline], 'size': size, 'align': 'Center'},
+                ])
+        elif boxed:
             for bi, bb in enumerate(boxed):
                 next_idx = boxed[bi + 1]['first_row_idx'] if bi + 1 < len(boxed) else len(page['rows'])
                 band_rows = page['rows'][bb['first_row_idx']:next_idx]
@@ -3847,6 +4218,36 @@ def _draw_as_label(fragment, smiles, named, next_id, bond_length=14.4):
     if nodes is None:
         return next_id
     ids = _IDGen(next_id)
+    if named.get('is_ring_atom'):
+        site_node = nodes[named['outside']]
+        sx, sy = map(float, site_node.get('p').split()[:2])
+        sibling_sizes = [
+            s.get('size')
+            for n in fragment.findall('n')
+            if n is not site_node and n.get('NodeType') not in ('Fragment', 'GenericNickname')
+            for t in n.findall('t')
+            for s in t.iter('s')
+            if s.get('size')
+        ]
+        size_str = max(set(sibling_sizes), key=sibling_sizes.count) if sibling_sizes else str(ACS_LABEL_SIZE)
+        size_val = float(size_str)
+        for old_t in list(site_node.findall('t')):
+            site_node.remove(old_t)
+        site_node.attrib.pop('LabelDisplay', None)
+        label_text = str(named['label'])
+        w = _label_width(label_text) * (size_val / 10.0)
+        t_el = ET.SubElement(site_node, 't', {
+            'id': str(ids.next()),
+            'p': f'{sx:.2f} {sy + 0.352 * size_val:.2f}',
+            'BoundingBox': f'{sx - w / 2:.2f} {sy - 0.752 * size_val:.2f} {sx + w / 2:.2f} {sy:.2f}',
+            'LabelJustification': 'Center',
+            'LabelAlignment': 'Center',
+            'InterpretChemically': 'no',
+        })
+        s_attrs = {'font': ACS_LABEL_FONT, 'size': size_str, 'color': site_node.get('color') or '0', 'face': ACS_LABEL_FACE}
+        ET.SubElement(t_el, 's', s_attrs).text = label_text
+        return max(int(n.get('id')) for n in fragment.iter() if n.get('id') and n.get('id').isdigit()) + 1
+
     if named.get('is_hydrogen'):
         site_node = nodes[named['outside']]
         site_id = site_node.get('id')

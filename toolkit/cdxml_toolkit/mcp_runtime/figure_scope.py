@@ -30,7 +30,7 @@ from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manif
 
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
-              "band_style", "border", "fragment_colors", "depiction_rotation", "core_mirror", "rmark_in_ring",
+              "band_style", "band_layout", "border", "fragment_colors", "depiction_rotation", "core_mirror", "rmark_in_ring",
               "abbreviate", "core_template", "font_size", "bond_length", "density", "label_separator", "sub_schemes",
               "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale"}
@@ -41,6 +41,7 @@ HEADER_ITEM_KEYS = {
 }
 ROW_ALIGNS = ("left", "center", "justify")
 BAND_STYLES = ("rule", "pill", "boxed", "overline")
+BAND_LAYOUTS = ("stacked", "tiled")
 DENSITIES = ("standard", "compact", "balanced")
 NOTE_POSITIONS = ("below", "above")
 FAMILY_LAYOUTS = ("below", "beside", "auto")
@@ -251,7 +252,7 @@ def _validate(brief: dict) -> list[str]:
             errors += figure_house.species_style_errors(entry)
     for key, low, high, unit in (
         ("width_mm", 60, 400, "millimetres"),
-        ("height_mm", 60, 500, "millimetres"),
+        ("height_mm", 60, 650, "millimetres"),
         ("depiction_rotation", -360, 360, "degrees"),
     ):
         value = brief.get(key)
@@ -273,6 +274,9 @@ def _validate(brief: dict) -> list[str]:
     band_style = brief.get("band_style")
     if band_style is not None and band_style not in BAND_STYLES:
         errors.append(f"band_style must be one of {list(BAND_STYLES)}.")
+    band_layout = brief.get("band_layout")
+    if band_layout is not None and band_layout not in BAND_LAYOUTS:
+        errors.append(f"band_layout must be one of {list(BAND_LAYOUTS)}.")
     note_pos = brief.get("note_position")
     if note_pos is not None and note_pos not in NOTE_POSITIONS:
         errors.append(f"note_position must be one of {list(NOTE_POSITIONS)}.")
@@ -840,6 +844,7 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         **({"columns": brief["columns"]} if brief.get("columns") is not None else {}),
         **({"row_align": brief["row_align"]} if brief.get("row_align") is not None else {}),
         **({"band_style": brief["band_style"]} if brief.get("band_style") is not None else {}),
+        **({"band_layout": brief["band_layout"]} if brief.get("band_layout") is not None else {}),
         **({"border": brief["border"]} if brief.get("border") else {}),
         **({"note_position": brief["note_position"]} if brief.get("note_position") else {}),
         **({"note_color": brief["note_color"]} if brief.get("note_color") else {}),
