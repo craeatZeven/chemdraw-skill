@@ -193,7 +193,11 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "Tf": ("[SX4](=[OX1])(=[OX1])[CX4](F)(F)F", "S(=O)(=O)C(F)(F)F", "Tf", "Tf"),
     "OTs": ("[OX2][SX4](=[OX1])(=[OX1])c1[cH][cH]c([CH3])[cH][cH]1", "OS(=O)(=O)c1ccc(C)cc1", "OTs", "TsO"),
     "Ms": ("[SX4](=[OX1])(=[OX1])[CH3]", "S(C)(=O)=O", "Ms", "Ms"),
+    "SO2Me": ("[SX4](=[OX1])(=[OX1])[CH3]", "S(C)(=O)=O", "SO2Me", "MeO2S"),
     "OMs": ("[OX2][SX4](=[OX1])(=[OX1])[CH3]", "OS(C)(=O)=O", "OMs", "MsO"),
+    "COMe": ("[CX3](=[OX1])[CH3]", "C(C)=O", "COMe", "MeCO"),
+    "OCOPh": ("[OX2][CX3](=[OX1])c1[cH][cH][cH][cH][cH]1", "OC(=O)c1ccccc1", "OCOPh", "PhCO2"),
+    "OPh": ("[OX2]c1[cH][cH][cH][cH][cH]1", "Oc1ccccc1", "OPh", "PhO"),
     "Bpin": ("[BX3]1[OX2][CX4]([CH3])([CH3])[CX4]([CH3])([CH3])[OX2]1", "B1OC(C)(C)C(C)(C)O1", "Bpin", "Bpin"),
     "TIPS": ("[Si]([CH1]([CH3])[CH3])([CH1]([CH3])[CH3])[CH1]([CH3])[CH3]",
              "[Si](C(C)C)(C(C)C)C(C)C", "TIPS", "TIPS"),
@@ -216,7 +220,7 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
 
 # Other spellings accepted in cards.
 GROUP_ALIASES: Mapping[str, str] = {"t-Bu": "tBu", "NPhth": "PhthN", "CO2tBu": "Boc", "n-Bu": "nBu",
-                                     "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin", "SO2Me": "Ms"}
+                                     "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin"}
 
 
 def group_name(name: str) -> str:

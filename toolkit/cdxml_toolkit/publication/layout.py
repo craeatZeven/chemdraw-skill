@@ -313,7 +313,18 @@ def molecule_coordinates(mol, bond_length, reference=None, any_bond_order=False)
                                         break
                         fit_here, fit_there = [p[0] for p in core_pairs], [p[1] for p in core_pairs]
                     else:
-                        fit_here, fit_there = [p[0] for p in ring_pairs], [p[1] for p in ring_pairs]
+                        # If the single matched ring is only a terminal 1-exo-bond ring (e.g. cyclohexane on an
+                        # acyclic backbone), fit the entire matched core so the acyclic chain orientation is preserved.
+                        c0 = set(comps[0])
+                        c0_exo = sum(
+                            1 for idx in c0
+                            for nb in cand_mol.GetAtomWithIdx(idx).GetNeighbors()
+                            if nb.GetIdx() not in c0 and nb.GetIdx() in here_set
+                        )
+                        if c0_exo <= 1 and len(here) > len(ring_pairs) + 2:
+                            fit_here, fit_there = here, there
+                        else:
+                            fit_here, fit_there = [p[0] for p in ring_pairs], [p[1] for p in ring_pairs]
                 else:
                     fit_here, fit_there = here, there
                 rconf = reference.GetConformer()
@@ -1731,6 +1742,10 @@ def label_group(mol, definition, siblings=None):
                     compatible.append(cand)
             if len(compatible) == 1:
                 return compatible[0]
+            if len(compatible) > 1:
+                ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False))
+                if len({ranks[c['outside']] for c in compatible}) == 1:
+                    return compatible[0]
     return None
 
 
@@ -2014,7 +2029,8 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
             full_mol = Chem.MolFromSmiles(item['smiles'])
             abbr_groups = item.get('abbreviate')
             ref = (tpl_mol if (side == 'products' and tpl_mol is not None)
-                   else (ref_mol if (side == 'products' and ref_mol is not None) else None))
+                   else (ref_mol if (side == 'products' and ref_mol is not None
+                                     and item.get('rotation') is None and not item.get('atom_labels')) else None))
             if abbr_groups:
                 contracted = _find_contractable_groups(full_mol, abbr_groups=abbr_groups)
                 skel_mol, _o2s, s2o = _skeletonize_for_depiction(full_mol, contracted)
@@ -2573,6 +2589,200 @@ def _caption_advance(value, size):
     return value.count('\n')*size*CELL['wrapped_line']+size*CELL['line_advance']+CELL['line_gap']
 
 
+def _orient_by_varying_site(dep_skel, skel_xy, records, record, spec, bond_length):
+    """For an acyclic conserved-core scope with a single varying attachment bond (e.g. Cy-CH2-CH(Ar)-CO2tBu),
+    orient the first reference compound canonically:
+    1) Varying substituent rises straight UP (-90 deg) from its acyclic branching anchor;
+    2) Cyclic / carbon-rich conserved flank sits LEFT and carbonyl / heteroatom flank sits RIGHT;
+    3) Right-flank ester/carbonyl C=O points straight DOWN (+90 deg) so -OR/-OtBu points up-RIGHT;
+    4) Left-flank achiral -CH2-R zigzag folds up-LEFT rather than hanging straight down.
+    Always synchronizes dep_skel's conformer and recomputes Chem.WedgeMolBonds."""
+    if any(len(r) == 4 for r in dep_skel.GetRingInfo().AtomRings()):
+        return skel_xy
+    # Sample up to 8 diverse primary compounds across ALL groups (round-robin first/last per group)
+    # so a multi-band scope whose first band shares a benzene ring still finds the true global conserved core.
+    primaries = [
+        r for r in records
+        if r.get('smiles') and not r.get('secondary_of') and not r.get('drawn_with')
+        and r['compound_id'] != record['compound_id']
+    ]
+    by_grp = {}
+    for r in primaries:
+        by_grp.setdefault(r.get('group') or '', []).append(r)
+    pool = []
+    # Prefer other groups first (most informative for distinguishing global core vs varying substituent),
+    # then diverse entries (last, middle, first) from the same group.
+    cur_grp = record.get('group') or ''
+    other_grps = [g for g in by_grp if g != cur_grp]
+    for g in other_grps:
+        lst = by_grp[g]
+        pool.append(lst[0])
+        if len(lst) > 1:
+            pool.append(lst[-1])
+    if cur_grp in by_grp:
+        lst = by_grp[cur_grp]
+        for idx_pick in (len(lst) - 1, len(lst) // 2, 0):
+            if 0 <= idx_pick < len(lst) and lst[idx_pick] not in pool:
+                pool.append(lst[idx_pick])
+        for r in lst:
+            if r not in pool:
+                pool.append(r)
+    sample_skels = [dep_skel]
+    seen_smi = {record.get('smiles')}
+    for r in pool:
+        if len(sample_skels) >= 8:
+            break
+        smi = r.get('smiles')
+        if smi in seen_smi:
+            continue
+        seen_smi.add(smi)
+        m = Chem.MolFromSmiles(smi)
+        if m is None:
+            continue
+        abbr_g = (spec.get('abbreviate_by_id') or {}).get(r['compound_id'])
+        c_grps = _find_contractable_groups(m, abbr_groups=abbr_g)
+        sm, _, _ = _skeletonize_for_depiction(m, c_grps)
+        sample_skels.append(sm)
+    if len(sample_skels) < 2:
+        return skel_xy
+    try:
+        mcs = rdFMCS.FindMCS(sample_skels, timeout=2, ringMatchesRingOnly=True, completeRingsOnly=True)
+        if mcs.canceled or mcs.numAtoms < 4:
+            return skel_xy
+        q = Chem.MolFromSmarts(mcs.smartsString)
+        if q is None:
+            return skel_xy
+        match = dep_skel.GetSubstructMatch(q)
+        if not match:
+            return skel_xy
+    except Exception:
+        return skel_xy
+
+    core_set = set(match)
+    n = dep_skel.GetNumAtoms()
+    adj = [[] for _ in range(n)]
+    for b in dep_skel.GetBonds():
+        u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        adj[u].append(v)
+        adj[v].append(u)
+
+    attach_bonds = []
+    for u in core_set:
+        for v in adj[u]:
+            if v not in core_set and dep_skel.GetAtomWithIdx(v).GetAtomicNum() > 0:
+                attach_bonds.append((u, v))
+    if len(attach_bonds) != 1:
+        return skel_xy
+    anchor, var_root = attach_bonds[0]
+    if dep_skel.GetAtomWithIdx(anchor).IsInRing():
+        return skel_xy
+    ab = dep_skel.GetBondBetweenAtoms(anchor, var_root)
+    if ab is None or ab.GetBondType() != Chem.BondType.SINGLE:
+        return skel_xy
+
+    def _comp_in(start, allowed):
+        seen = {start}
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            for nb in adj[cur]:
+                if nb in allowed and nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+        return seen
+
+    core_nbs = [nb for nb in adj[anchor] if nb in core_set]
+    if len(core_nbs) < 2:
+        return skel_xy
+    flanks = [(nb, _comp_in(nb, core_set - {anchor})) for nb in core_nbs]
+    pts = list(skel_xy)
+
+    # 1) Rotate around anchor so anchor -> var_root points straight UP (-90 deg in y-down coords)
+    ax, ay = pts[anchor]
+    vx, vy = pts[var_root]
+    cur_a = math.atan2(vy - ay, vx - ax)
+    delta = -math.pi / 2.0 - cur_a
+    ca, sa = math.cos(delta), math.sin(delta)
+    pts = [(ax + (px - ax) * ca - (py - ay) * sa, ay + (px - ax) * sa + (py - ay) * ca) for px, py in pts]
+
+    # 2) Place cyclic/carbon-rich flank LEFT and carbonyl/heteroatom flank RIGHT
+    def _has_carbonyl(comp):
+        for k in comp:
+            a = dep_skel.GetAtomWithIdx(k)
+            if a.GetAtomicNum() == 6:
+                for b in a.GetBonds():
+                    if b.GetBondType() == Chem.BondType.DOUBLE and b.GetOtherAtom(a).GetAtomicNum() == 8:
+                        return True
+        return False
+
+    def _left_score(flank):
+        nb, comp = flank
+        has_ring = any(dep_skel.GetAtomWithIdx(k).IsInRing() for k in comp)
+        has_carb = _has_carbonyl(comp)
+        is_c_root = dep_skel.GetAtomWithIdx(nb).GetAtomicNum() == 6
+        return (1 if has_ring else 0, 0 if has_carb else 1, 1 if is_c_root else 0, len(comp))
+
+    left_flank = max(flanks, key=_left_score)
+    right_candidates = [f for f in flanks if f[0] != left_flank[0]]
+    right_flank = min(right_candidates, key=_left_score)
+    ax, ay = pts[anchor]
+    lx = sum(pts[k][0] for k in left_flank[1]) / len(left_flank[1])
+    rx = sum(pts[k][0] for k in right_flank[1]) / len(right_flank[1])
+    if lx > rx:
+        pts = [(2.0 * ax - px, py) for px, py in pts]
+
+    def _reflect_across_ray(points, p0, p1, indices):
+        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+        d2 = dx * dx + dy * dy
+        if d2 < 1e-6:
+            return points
+        out = list(points)
+        for k in indices:
+            px, py = points[k]
+            t = ((px - p0[0]) * dx + (py - p0[1]) * dy) / d2
+            qx, qy = p0[0] + t * dx, p0[1] + t * dy
+            out[k] = (2.0 * qx - px, 2.0 * qy - py)
+        return out
+
+    # 3) Canonical right-flank ester/carbonyl posing: C=O straight DOWN (+90 deg), -X up-RIGHT
+    r_root, r_comp = right_flank
+    r_atom = dep_skel.GetAtomWithIdx(r_root)
+    if r_atom.GetAtomicNum() == 6 and not r_atom.IsInRing() and len(adj[r_root]) == 3:
+        o_dbl = None
+        x_sub = None
+        for nb in adj[r_root]:
+            if nb == anchor:
+                continue
+            bo = dep_skel.GetBondBetweenAtoms(r_root, nb)
+            if bo is not None and bo.GetBondType() == Chem.BondType.DOUBLE and dep_skel.GetAtomWithIdx(nb).GetAtomicNum() == 8:
+                o_dbl = nb
+            elif bo is not None and bo.GetBondType() == Chem.BondType.SINGLE:
+                x_sub = nb
+        if o_dbl is not None and x_sub is not None and pts[o_dbl][1] < pts[r_root][1]:
+            cand = _reflect_across_ray(pts, pts[anchor], pts[r_root], r_comp - {r_root})
+            if cand[o_dbl][1] > pts[r_root][1] and cand[x_sub][0] > cand[r_root][0] + 0.25 * float(bond_length):
+                pts = cand
+
+    # 4) Canonical left-flank achiral -CH2-R horizontal zigzag (lift up-LEFT instead of hanging straight down)
+    l_root, l_comp = left_flank
+    l_atom = dep_skel.GetAtomWithIdx(l_root)
+    if (l_atom.GetAtomicNum() == 6 and not l_atom.IsInRing() and len(adj[l_root]) == 2
+            and l_atom.GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED):
+        next_l = next((nb for nb in adj[l_root] if nb != anchor), None)
+        if next_l is not None and dep_skel.GetAtomWithIdx(next_l).GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED:
+            if pts[next_l][1] > pts[l_root][1] + 0.25 * float(bond_length):
+                cand = _reflect_across_ray(pts, pts[anchor], pts[l_root], l_comp - {l_root})
+                if cand[next_l][1] < pts[next_l][1] and cand[next_l][0] < cand[l_root][0]:
+                    pts = cand
+
+    scale = float(bond_length) / 1.5
+    conf = dep_skel.GetConformer()
+    for idx, (px, py) in enumerate(pts):
+        conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
+    Chem.WedgeMolBonds(dep_skel, conf)
+    return pts
+
+
 def prepare(records,spec):
     style=style_settings(spec); size=style['font_size']
     cm=_cell_metrics(spec)
@@ -2635,11 +2845,59 @@ def prepare(records,spec):
                     if xq is not None:
                         xm = skel_mol.GetSubstructMatch(xq)
                         if any(skel_mol.GetAtomWithIdx(i).IsInRing() for i in xm):
-                            refs[group] = global_ref
+                            cand_ref = global_ref
+                            # If a secondary band's elongated derivatives (e.g. bioactive steroids/sugars) stand
+                            # upright as tall vertical skyscrapers under global_ref, rotate this band's core copy
+                            # +60 deg clockwise so the bulky varying substituent extends horizontally to the right.
+                            grp_prim = [
+                                r for r in records
+                                if r['group'] == group and r.get('smiles')
+                                and not r.get('secondary_of') and not r.get('drawn_with')
+                            ][:5]
+                            if grp_prim and not spec.get('depiction_rotation'):
+                                bl_f = float(style['bond_length'])
+                                def _grp_max_dims(ref_try):
+                                    max_h, max_w, tall_cnt = 0.0, 0.0, 0
+                                    for gr in grp_prim:
+                                        gm = Chem.MolFromSmiles(gr['smiles'])
+                                        if gm is None:
+                                            continue
+                                        ga = (spec.get('abbreviate_by_id') or {}).get(gr['compound_id'])
+                                        gc = _find_contractable_groups(gm, abbr_groups=ga)
+                                        gs, _, _ = _skeletonize_for_depiction(gm, gc)
+                                        _, gxy, _ = molecule_coordinates(gs, bl_f, ref_try)
+                                        gxs = [p[0] for p in gxy]; gys = [p[1] for p in gxy]
+                                        gw = max(gxs) - min(gxs); gh = max(gys) - min(gys)
+                                        max_w = max(max_w, gw); max_h = max(max_h, gh)
+                                        if gh > 1.25 * max(gw, 1.0) and gh > 9.0 * bl_f:
+                                            tall_cnt += 1
+                                    return max_w, max_h, tall_cnt
+                                orig_w, orig_h, orig_tall = _grp_max_dims(global_ref)
+                                if orig_tall >= 1 and orig_h > 9.0 * bl_f:
+                                    rot_ref = Chem.Mol(global_ref)
+                                    rconf = rot_ref.GetConformer()
+                                    # +60 deg clockwise in y-down screen coords = -60 deg in y-up RDKit coords
+                                    ang = math.radians(-60.0)
+                                    ca, sa = math.cos(ang), math.sin(ang)
+                                    rpts = [(rconf.GetAtomPosition(i).x, rconf.GetAtomPosition(i).y)
+                                            for i in range(rot_ref.GetNumAtoms())]
+                                    rcx = sum(x for x, _ in rpts) / len(rpts)
+                                    rcy = sum(y for _, y in rpts) / len(rpts)
+                                    for i, (px, py) in enumerate(rpts):
+                                        rconf.SetAtomPosition(i, (rcx + (px - rcx) * ca - (py - rcy) * sa,
+                                                                  rcy + (px - rcx) * sa + (py - rcy) * ca, 0.0))
+                                    Chem.WedgeMolBonds(rot_ref, rconf)
+                                    rot_w, rot_h, _ = _grp_max_dims(rot_ref)
+                                    if rot_h < 0.85 * orig_h and rot_w <= usable - 2.0 * size * cm['pad']:
+                                        cand_ref = rot_ref
+                            refs[group] = cand_ref
             except Exception:
                 pass
 
         dep_skel, skel_xy, warning = molecule_coordinates(skel_mol, style['bond_length'], refs.get(group))
+        if (group not in refs and tpl_mol is None and not ref_id
+                and not spec.get('core_mirror') and not float(spec.get('depiction_rotation') or 0)):
+            skel_xy = _orient_by_varying_site(dep_skel, skel_xy, records, record, spec, style['bond_length'])
         if group not in refs and spec.get('core_mirror'):
             cx = sum(x for x, _ in skel_xy) / len(skel_xy)
             skel_xy = [(2.0 * cx - x, y) for x, y in skel_xy]
@@ -2788,9 +3046,13 @@ def create_pages(records,spec,stage,start_index=0):
     for p in prepared:
         if p['input'].get('drawn_with'): family.setdefault(p['input']['drawn_with'],[]).append(p)
     family_layout = spec.get('family_layout', 'below')
+    family_layout_by_id = spec.get('family_layout_by_id') or {}
     for p in prepared:
-        extra=family.get(p['input']['compound_id'],[])
-        if extra and family_layout == 'beside':
+        cid_p = p['input']['compound_id']
+        extra = family.get(cid_p, [])
+        eff_fl = family_layout_by_id.get(cid_p, family_layout)
+        use_beside = bool(extra) and (eff_fl == 'beside' or (eff_fl == 'auto' and (len(extra) + 1) >= 4))
+        if use_beside:
             fam_items = [p] + extra
             # Align beside R-table into crisp vertical columns: definition | label | value fields
             all_keys = []
@@ -2806,7 +3068,7 @@ def create_pages(records,spec,stage,start_index=0):
                     for q in fam_items
                 )
             fam_w = sum(col_widths.values()) + col_gap * max(0, len(all_keys) - 1)
-            row_adv = max(_caption_advance('', size), size * (1.85 if is_bal else 1.48))
+            row_adv = max(_caption_advance('', size), size * (1.45 if len(fam_items) >= 7 else (1.85 if is_bal else 1.48)))
             fam_h = len(fam_items) * row_adv
             mol_right_local = max(cx for cx, _ in p['coords'])
             beside_pad = 14.0 if is_bal else 6.0
@@ -2816,6 +3078,7 @@ def create_pages(records,spec,stage,start_index=0):
             p['beside_cols'] = all_keys
             p['beside_col_widths'] = col_widths
             p['beside_col_gap'] = col_gap
+            p['beside_row_adv'] = row_adv
             p['mol_only_width'] = p['width']
             p['beside_tx_off'] = beside_tx_off
             p['fam_block_h'] = fam_h
@@ -2879,19 +3142,23 @@ def create_pages(records,spec,stage,start_index=0):
             # step down header bond scale if the default would overrun the target width.
             req_bs = spec['header'].get('bond_scale')
             scales = (float(req_bs),) if req_bs is not None else (1.7, 1.45, 1.25, 1.0)
+            hdr_ref = first_ref if (not spec.get('depiction_rotation') and not spec.get('core_template')) else None
             for bs in scales:
                 hdr_c = {}
                 drawn,header_bottom,header_right,hidden_marks=header_objects(
-                    spec,style,margin,top,bond_scale=bs,contracts_out=hdr_c
+                    spec,style,margin,top,bond_scale=bs,ref_mol=hdr_ref,contracts_out=hdr_c
                 )
                 if header_right <= width - margin or bs == scales[-1]:
                     header_contracts.update(hdr_c)
                     break
             objects+=drawn; right=max(right,header_right)
             header_info=(drawn,header_right)
-            rule={'type':'line','start':[margin,header_bottom+4],'end':[width-margin,header_bottom+4],'style':'line'}
-            objects.append(rule); rules.append(rule)
-            top=header_bottom+4+size+4
+            if band_style == 'boxed' and any(p['input']['group'] for p in prepared):
+                top = header_bottom + size * 0.9 + 4
+            else:
+                rule={'type':'line','start':[margin,header_bottom+4],'end':[width-margin,header_bottom+4],'style':'line'}
+                objects.append(rule); rules.append(rule)
+                top=header_bottom+4+size+4
         current={'index':index,'objects':objects,'entries':[],'top':top,'bottom':top,'rules':rules,
                  'right':right,'header':header_info,'hidden_marks':hidden_marks,'header_contracts':header_contracts,
                  'sub_schemes':[],'rows':[],'group':None,
@@ -3026,6 +3293,7 @@ def create_pages(records,spec,stage,start_index=0):
                 'cols': p['beside_cols'],
                 'widths': p['beside_col_widths'],
                 'gap': p['beside_col_gap'],
+                'row_adv': p.get('beside_row_adv', max(_caption_advance('', size), size * (1.85 if spec.get('density') == 'balanced' else 1.48))),
             }
         top=ty
         if ty is None:
@@ -3064,7 +3332,7 @@ def create_pages(records,spec,stage,start_index=0):
                         objects.append(line(col_k, lx, 'Left'))
                         emitted.add(col_k)
                     lx += beside_spec['widths'][col_k] + beside_spec['gap']
-                ty += max(_caption_advance('', size), size * (1.85 if spec.get('density') == 'balanced' else 1.48))
+                ty += beside_spec['row_adv']
                 for field, value in p['texts'].items():
                     if field in emitted:
                         continue
@@ -3135,10 +3403,18 @@ def create_pages(records,spec,stage,start_index=0):
         usable = main_usable_p0
         max_col_w=(usable-gap*(columns-1))/columns
         column_width=max_col_w
+        single_cws = sorted(cw for cell, cw in cells if len(cell) == 1 and not cell[0].get('family_beside'))
+        median_cw = single_cws[len(single_cws) // 2] if single_cws else column_width
         for idx_c, (cell, cw) in enumerate(cells):
+            is_wide_outlier = (
+                columns >= 2
+                and len(single_cws) >= 3
+                and median_cw <= column_width + 0.01
+                and cw > 1.45 * median_cw
+            )
             if cw <= column_width + 0.01:
                 cell_spans[idx_c] = 1
-            elif (cell[0].get('family_beside') or len(cell) > 1) and cw <= usable + 0.01:
+            elif (cell[0].get('family_beside') or len(cell) > 1 or is_wide_outlier) and cw <= usable + 0.01:
                 need_span = max(2, math.ceil((cw + gap - 0.01) / (column_width + gap)))
                 cell_spans[idx_c] = min(columns, need_span)
             else:
@@ -3437,9 +3713,14 @@ def create_pages(records,spec,stage,start_index=0):
                 by2 = max((r['bottom'] for r in band_rows), default=bb['baseline'] + size * 1.2) + 6.0
                 cx = (bx1 + bx2) / 2.0
                 tw = text_width(bb['name'], style, bold=True)
-                gap_l = max(bx1 + 6.0, cx - tw / 2.0 - 8.0)
-                gap_r = min(bx2 - 6.0, cx + tw / 2.0 + 8.0)
-                bcol = '#BBBBBB'
+                pill_pad_x = 10.0
+                pill_x1 = max(bx1 + 6.0, cx - tw / 2.0 - pill_pad_x)
+                pill_x2 = min(bx2 - 6.0, cx + tw / 2.0 + pill_pad_x)
+                pill_y1 = bb['baseline'] - size * 1.05
+                pill_y2 = bb['baseline'] + size * 0.38
+                gap_l = pill_x1
+                gap_r = pill_x2
+                bcol = '#CCCCCC'
                 t_runs = [{**r, 'bold': True, **({'color': bb['color']} if bb.get('color') else {})}
                           for r in heading_runs(bb['name'])]
                 page['objects'].extend([
@@ -3448,6 +3729,8 @@ def create_pages(records,spec,stage,start_index=0):
                     {'type': 'line', 'start': [bx1, by1], 'end': [bx1, by2], 'style': 'line', 'color': bcol},
                     {'type': 'line', 'start': [bx2, by1], 'end': [bx2, by2], 'style': 'line', 'color': bcol},
                     {'type': 'line', 'start': [bx1, by2], 'end': [bx2, by2], 'style': 'line', 'color': bcol},
+                    {'type': 'rectangle', 'start': [pill_x1, pill_y1], 'end': [pill_x2, pill_y2],
+                     'color': '#E6E8EC', 'fill_type': 'solid', 'round_edge': True, 'background': True},
                     {'type': 'text', 'text': bb['name'], 'runs': t_runs,
                      'position': [cx, bb['baseline']], 'size': size, 'align': 'Center'},
                 ])

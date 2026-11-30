@@ -1381,3 +1381,252 @@ def test_flat_orthogonal_4ring_bonds_symmetric_320_pentagon_and_grand_balanced_s
     assert abs(lbl_y["Thienamycin"] - lbl_y["1a"]) < 1.5, (
         f"Expected bottom row labels aligned: 1a={lbl_y['1a']:.1f}, Thienamycin={lbl_y['Thienamycin']:.1f}"
     )
+
+
+def test_single_site_varying_scope_orients_core_horizontal_and_varying_upward(tmp_path):
+    """Acyclic conserved-core scope (e.g. Cy-CH2-CH(Ar)-CO2tBu):
+    1) Conserved backbone lies horizontally with cyclic flank LEFT and ester flank RIGHT (C=O down, OtBu right -> always 'OtBu');
+    2) Varying substituent rises straight UPWARD from the branching atom;
+    3) 'SO2Me' prints 'SO2Me'/'MeO2S' (not 'Ms') and 'COMe'/'OCOPh'/'OPh' contract cleanly;
+    4) Header structures inherit brief 'abbreviate' when they define no atom_labels."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 9.5,
+        "bond_length": 15.0,
+        "density": "balanced",
+        "columns": 3,
+        "width_mm": 220,
+        "highlight_varying": "#2B4C8C",
+        "abbreviate": ["OtBu", "SO2Me", "COMe", "OCOPh", "OPh"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "header": {
+            "substrates": [
+                {"smiles": "C1CCCCC1"},
+                {"smiles": "C=CC(=O)OC(C)(C)C"},
+                {"smiles": "Brc1ccc([*:1])cc1", "label": "Ar-Br"},
+            ],
+            "products": [
+                {"smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc([*:1])cc1", "label": "1-45"},
+            ],
+            "above": ["TBADT, NiBr2·DME"],
+            "below": ["390 nm LED"],
+        },
+        "species": [
+            {"id": "1", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)c1ccc(C#N)cc1", "label": "1", "values": {"yield": "80%"}},
+            {"id": "3", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)c1ccc(S(C)(=O)=O)cc1", "label": "3", "values": {"yield": "92%"}},
+            {"id": "4", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)c1ccc(C(C)=O)cc1", "label": "4", "values": {"yield": "70%"}},
+            {"id": "5", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)c1ccc(F)cc1", "label": "5", "values": {"yield": "70%"}},
+            {"id": "6", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)c1ccc(Cl)cc1", "label": "6", "values": {"yield": "72%"}},
+            {"id": "7", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)c1ccc(OC)cc1", "label": "7", "values": {"yield": "59%"}},
+            {"id": "29", "group": "Heteroaryl bromides", "smiles": "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)c1cccnc1", "label": "29", "values": {"yield": "72%"}},
+            {"id": "39", "group": "Alkenyl bromides", "smiles": "CC(C)(C)OC(=O)[C@H](CC1CCCCC1)/C=C/c1ccccc1", "label": "39", "values": {"yield": "66%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "s03_core_pose"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    page = root.find("page")
+
+    # Header structures must inherit OtBu abbreviation
+    hdr_frags = page.findall("fragment")
+    hdr_frag_labels = [
+        "".join(n.itertext()).strip()
+        for f in hdr_frags
+        for n in f.findall("n")
+        if n.get("NodeType") == "Fragment"
+    ]
+    assert any("OtBu" in lbl for lbl in hdr_frag_labels), f"Expected header to inherit OtBu abbreviation, got {hdr_frag_labels}"
+
+    # Inspect cells 1, 3, 4
+    by_lbl = {}
+    for g in page.findall("group"):
+        frag = g.find("fragment")
+        if frag is not None and g.findall("t"):
+            by_lbl["".join(g.findall("t")[0].itertext()).strip()] = frag
+
+    for cid in ("1", "3", "4"):
+        frag = by_lbl[cid]
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in frag.findall("n") if n.get("p")}
+        adj = {}
+        for b in frag.findall("b"):
+            adj.setdefault(b.get("B"), []).append((b.get("E"), b.get("Order")))
+            adj.setdefault(b.get("E"), []).append((b.get("B"), b.get("Order")))
+        frag_nodes = {n.get("id"): "".join(n.itertext()).strip() for n in frag.findall("n") if n.get("NodeType") == "Fragment"}
+        otbu_ids = [nid for nid, txt in frag_nodes.items() if "OtBu" in txt or "tBuO" in txt]
+        assert otbu_ids, f"{cid}: expected OtBu fragment node, got {frag_nodes}"
+        otbu_id = otbu_ids[0]
+        assert frag_nodes[otbu_id] == "OtBu", f"{cid}: expected 'OtBu' (ester pointing right), got {frag_nodes[otbu_id]!r}"
+        # Trace ester C(=O)-OtBu -> alpha-C -> Cy flank & varying aryl flank
+        co_c = adj[otbu_id][0][0]
+        o_ids = {n.get("id") for n in frag.findall("n") if n.get("Element") == "8"}
+        co_o = [nb for nb, order in adj[co_c] if order == "2" and nb in o_ids][0]
+        alpha_c = [nb for nb, order in adj[co_c] if nb not in (otbu_id, co_o)][0]
+        # 1) Ester on RIGHT, C=O pointing DOWN
+        assert pts[otbu_id][0] > pts[alpha_c][0] + 5.0, f"{cid}: OtBu should sit right of alpha-C: {pts[otbu_id]} vs {pts[alpha_c]}"
+        assert pts[co_o][1] > pts[co_c][1] + 5.0, f"{cid}: ester C=O should point downward: C={pts[co_c]}, O={pts[co_o]}"
+        # 2) Varying (colored) atoms sit UPWARD above alpha-C
+        colored_pts = [pts[n.get("id")] for n in frag.findall("n") if n.get("color") and n.get("color") != "0" and n.get("id") in pts]
+        assert colored_pts, f"{cid}: expected colored varying substituent"
+        var_y = sum(p[1] for p in colored_pts) / len(colored_pts)
+        assert var_y < pts[alpha_c][1] - 5.0, f"{cid}: varying aryl should point UPWARD above alpha-C: var_y={var_y:.1f} vs alpha_y={pts[alpha_c][1]:.1f}"
+        # 3) Uncolored non-ester atoms (cyclohexane flank) sit LEFT of alpha-C
+        ester_set = {otbu_id, co_c, co_o, alpha_c}
+        cy_pts = [pts[n.get("id")] for n in frag.findall("n") if (not n.get("color") or n.get("color") == "0") and n.get("id") not in ester_set and n.get("id") in pts]
+        assert cy_pts
+        cy_x = sum(p[0] for p in cy_pts) / len(cy_pts)
+        assert cy_x < pts[alpha_c][0] - 5.0, f"{cid}: conserved cyclohexane flank should sit LEFT of alpha-C: cy_x={cy_x:.1f} vs alpha_x={pts[alpha_c][0]:.1f}"
+
+    # Check SO2Me prints SO2Me / MeO2S (not Ms) and COMe contracts
+    f3_labels = {"".join(n.itertext()).strip() for n in by_lbl["3"].findall("n") if n.get("NodeType") == "Fragment"}
+    assert f3_labels & {"SO2Me", "MeO2S"}, f"Expected SO2Me/MeO2S label, got {f3_labels}"
+    assert "Ms" not in f3_labels, f"SO2Me should not collapse to 'Ms': {f3_labels}"
+    f4_labels = {"".join(n.itertext()).strip() for n in by_lbl["4"].findall("n") if n.get("NodeType") == "Fragment"}
+    assert f4_labels & {"COMe", "MeOC", "MeCO"}, f"Expected COMe label, got {f4_labels}"
+
+
+def test_family_layout_auto_and_per_species_mixes_beside_and_below(tmp_path):
+    """family_layout='auto' puts >=4-member families beside (with adaptive compact row pitch for >=7 rows)
+    and <=3-member families below, while per-species family_layout overrides individual lead cells."""
+    subs = [
+        ("5", "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccccc1", "R = H", "83%"),
+        ("6", "CC(=O)c1ccc([C@H](CC2CCCCC2)C(=O)OC(C)(C)C)cc1", "R = COMe", "74%"),
+        ("7", "COC(=O)c1ccc([C@H](CC2CCCCC2)C(=O)OC(C)(C)C)cc1", "R = CO2Me", "77%"),
+        ("8", "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(C(F)(F)F)cc1", "R = CF3", "81%"),
+        ("9", "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(F)cc1", "R = F", "79%"),
+        ("10", "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(Cl)cc1", "R = Cl", "76%"),
+        ("11", "COc1ccc([C@H](CC2CCCCC2)C(=O)OC(C)(C)C)cc1", "R = OMe", "72%"),
+        ("12", "CSc1ccc([C@H](CC2CCCCC2)C(=O)OC(C)(C)C)cc1", "R = SMe", "68%"),
+    ]
+    species = []
+    for idx, (cid, smi, defn, yld) in enumerate(subs):
+        entry = {"id": cid, "smiles": smi, "label": cid, "definition": defn, "values": {"yield": yld}}
+        if idx > 0:
+            entry["drawn_with"] = "5"
+        species.append(entry)
+    # 2-member family (auto -> below)
+    species.extend([
+        {"id": "18", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1cccc(F)c1", "label": "18", "definition": "R = F", "values": {"yield": "78%"}},
+        {"id": "19", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1cccc(C(F)(F)F)c1", "label": "19", "definition": "R = CF3", "drawn_with": "18", "values": {"yield": "73%"}},
+        # 2-member family explicitly overridden to beside
+        {"id": "20", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(OC)c(F)c1", "label": "20", "definition": "R = OMe", "family_layout": "beside", "values": {"yield": "71%"}},
+        {"id": "21", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(C)c(F)c1", "label": "21", "definition": "R = Me", "drawn_with": "20", "values": {"yield": "75%"}},
+    ])
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 10.0,
+        "bond_length": 15.0,
+        "density": "balanced",
+        "family_layout": "auto",
+        "width_mm": 240,
+        "abbreviate": ["OtBu"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": species,
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "family_auto_mix"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    page = root.find("page")
+
+    all_t_pos = {
+        "".join(t.itertext()).strip(): tuple(map(float, t.get("p").split()[:2]))
+        for g in page.findall("group") for t in g.findall("t") if t.get("p")
+    }
+
+    def _frag_box(lead_lbl):
+        for g in page.findall("group"):
+            ts = g.findall("t")
+            texts = ["".join(t.itertext()).strip() for t in ts]
+            if lead_lbl in texts and g.find("fragment") is not None:
+                frag = g.find("fragment")
+                fxs = [float(n.get("p").split()[0]) for n in frag.findall("n") if n.get("p")]
+                fys = [float(n.get("p").split()[1]) for n in frag.findall("n") if n.get("p")]
+                return min(fxs), max(fxs), min(fys), max(fys)
+        raise AssertionError(f"Fragment group for {lead_lbl} not found")
+
+    # Family 5-12: placed BESIDE (to the right of fragment) with compact adaptive pitch (13.0..16.5 pt)
+    _, fx_max5, _, _ = _frag_box("5")
+    assert all_t_pos["5"][0] > fx_max5, f"Expected 5-12 table beside structure (x > {fx_max5:.1f}), got {all_t_pos['5']}"
+    pitch_56 = all_t_pos["6"][1] - all_t_pos["5"][1]
+    assert 13.0 <= pitch_56 <= 16.5, f"Expected adaptive compact pitch for 8-row beside table (13-16.5 pt), got {pitch_56:.2f}"
+
+    # Family 18-19: auto -> BELOW (below fragment bottom, horizontally within fragment span)
+    fx_min18, fx_max18, _, fy_max18 = _frag_box("18")
+    assert all_t_pos["18"][1] > fy_max18 and fx_min18 - 30.0 <= all_t_pos["18"][0] <= fx_max18 + 30.0, (
+        f"Expected 18/19 below structure (y > {fy_max18:.1f}), got {all_t_pos['18']}"
+    )
+
+    # Family 20-21: per-species override -> BESIDE
+    _, fx_max20, _, _ = _frag_box("20")
+    assert all_t_pos["20"][0] > fx_max20, f"Expected 20/21 beside structure via per-species override (x > {fx_max20:.1f}), got {all_t_pos['20']}"
+
+
+def test_boxed_pill_band_and_wide_bioactive_auto_span(tmp_path):
+    """band_style='boxed' draws a soft rounded pill behind each centered band heading on the top border,
+    and wide bioactive outlier structures auto-span 2+ columns in a fixed grid while uniform overflow still errors."""
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 9.5,
+        "bond_length": 14.4,
+        "density": "balanced",
+        "band_style": "boxed",
+        "columns": 4,
+        "width_mm": 230,
+        "abbreviate": ["OtBu"],
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "1", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccccc1", "label": "1", "values": {"yield": "83%"}},
+            {"id": "2", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(F)cc1", "label": "2", "values": {"yield": "79%"}},
+            {"id": "3", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(Cl)cc1", "label": "3", "values": {"yield": "76%"}},
+            {"id": "4", "group": "Aryl bromides", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(C)cc1", "label": "4", "values": {"yield": "80%"}},
+            # Wide bioactive outliers (Cholesterol & Tocopherol esters) in second boxed band
+            {
+                "id": "44", "group": "Compatibility with bioactive motifs",
+                "smiles": "CC(C)CCC[C@@H](C)[C@H]1CC[C@H]2[C@@H]3CC=C4C[C@@H](OC(=O)c5ccc([C@H](CC6CCCCC6)C(=O)OC(C)(C)C)cc5)CC[C@]4(C)[C@H]3CC[C@]12C",
+                "label": "44 (Cholesterol)", "values": {"yield": "64%"},
+            },
+            {
+                "id": "45", "group": "Compatibility with bioactive motifs",
+                "smiles": "CC(C)CCC[C@@H](C)CCC[C@@H](C)CCC[C@]1(C)CCc2c(C)c(OC(=O)c3ccc([C@H](CC4CCCCC4)C(=O)OC(C)(C)C)cc3)c(C)c(C)c2O1",
+                "label": "45 (Tocopherol)", "values": {"yield": "59%"},
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "boxed_bioactive"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+    root = _root(rep)
+    page = root.find("page")
+
+    # Verify soft rounded filled pill rectangle behind each boxed band title
+    pill_graphics = [
+        g for g in page.findall("graphic")
+        if g.get("GraphicType") == "Rectangle"
+        and "RoundEdge" in (g.get("RectangleType") or "")
+        and "Filled" in (g.get("RectangleType") or "")
+    ]
+    assert len(pill_graphics) >= 2, f"Expected >=2 rounded filled pill rectangles for boxed bands, found {len(pill_graphics)}"
+
+    # Verify uniform cells that ALL exceed column_width STILL raise 'columns do not fit'
+    narrow = {
+        "kind": "scope",
+        "title": "",
+        "columns": 4,
+        "width_mm": 90,
+        "fields": [{"key": "yield", "label": "Yield"}],
+        "species": [
+            {"id": "a", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccccc1", "label": "a", "values": {"yield": "80%"}},
+            {"id": "b", "smiles": "CC(C)(C)OC(=O)[C@@H](CC1CCCCC1)c1ccc(F)cc1", "label": "b", "values": {"yield": "75%"}},
+        ],
+    }
+    rep_err = draw_figure(narrow, output_path=str(tmp_path / "uniform_overflow"))
+    assert rep_err["ok"] is False
+    assert any("columns do not fit" in e for e in rep_err.get("errors", [])), rep_err.get("errors")
+

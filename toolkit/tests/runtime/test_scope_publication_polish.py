@@ -536,7 +536,7 @@ def test_new_scope_abbreviations_contract_and_roundtrip(tmp_path):
     assert report["readback"]["status"] == "matched", report["readback"]
     root = _root(report)
     frag_labels = {"".join(t.itertext()) for n in root.iter("n") if n.get("NodeType") == "Fragment" for t in n.findall("t")}
-    for expected in ({"OEt", "EtO"}, {"OtBu", "tBuO"}, {"NHAc", "AcHN"}, {"NHTs", "TsHN"}, {"SMe", "MeS"}, {"Ms"}):
+    for expected in ({"OEt", "EtO"}, {"OtBu", "tBuO"}, {"NHAc", "AcHN"}, {"NHTs", "TsHN"}, {"SMe", "MeS"}, {"Ms", "SO2Me", "MeO2S"}):
         assert frag_labels & expected, f"Expected one of {expected} in contracted labels, got {frag_labels}"
 
 

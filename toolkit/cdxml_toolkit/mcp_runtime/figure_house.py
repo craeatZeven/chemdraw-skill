@@ -1730,7 +1730,7 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
         elif right_blocked:
             rest_on_left = False
         else:
-            rest_on_left = (ax > nx + 0.15 * blen_here)
+            rest_on_left = (ax >= nx - 0.15 * blen_here)
     else:
         rest_on_left = (nx <= ax)
     text = left_label if rest_on_left else right_label

@@ -1312,6 +1312,9 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                     node.set('Center3D', f'{cx} {cy} 0')
                     node.set('MajorAxisEnd3D', f'{x2} {cy} 0')
                     node.set('MinorAxisEnd3D', f'{cx} {y2} 0')
+                rect_flags = []
+                if item.get('round_edge') and kind == 'rectangle':
+                    rect_flags.append('RoundEdge')
                 if 'fill_type' in item and item['fill_type'] is not None:
                     ft = str(item['fill_type']).strip().lower()
                     fill_map = {'solid': 'Solid', 'shaded': 'Shaded', 'faded': 'Faded', 'none': 'None'}
@@ -1320,9 +1323,12 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                     node.set('FillType', fill_map[ft])
                     if kind == 'ellipse' and ft == 'solid':
                         node.set('OvalType', 'Circle Filled')
-                if item.get('round_edge'):
-                    if kind == 'rectangle':
-                        node.set('RectangleType', 'RoundEdge')
+                    elif kind == 'rectangle' and ft == 'solid':
+                        rect_flags.append('Filled')
+                    elif kind == 'rectangle' and ft == 'shaded':
+                        rect_flags.append('Shaded')
+                if rect_flags:
+                    node.set('RectangleType', ' '.join(rect_flags))
                 if item.get('dashed'):
                     node.set('LineType', 'Dashed')
                 if item.get('background'):
@@ -1444,6 +1450,11 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
         apply_crossings(page, pending_crossings)
         for bg_el in bg_z_elements:
             bg_el.set('Z', '1')
+    elif bg_z_elements:
+        # Ensure every page child carries explicit ascending Z so background fills/pills (inserted at index 0)
+        # always render strictly behind foreground text, lines, and structures in desktop ChemDraw.
+        for z_idx, child in enumerate(list(page), 1):
+            child.set('Z', str(z_idx))
 
     if data.get('steps'):
         scheme = ET.SubElement(page, 'scheme', {'id': uid()})

@@ -43,12 +43,12 @@ ROW_ALIGNS = ("left", "center", "justify")
 BAND_STYLES = ("rule", "pill", "boxed", "overline")
 DENSITIES = ("standard", "compact", "balanced")
 NOTE_POSITIONS = ("below", "above")
-FAMILY_LAYOUTS = ("below", "beside")
+FAMILY_LAYOUTS = ("below", "beside", "auto")
 BAND_DIVIDERS = ("none", "solid", "dashed")
 HIGHLIGHT = "#FF6600"  # the house orange, already in the default check palette
 SPECIES_STYLE = ("color", "atom_colors", "bond_colors", "abbreviate")
 SPECIES_KEYS = {"id", "smiles", "name", "label", "group", "values", "note", "definition", "secondary_of",
-                "drawn_with", *SPECIES_STYLE}
+                "drawn_with", "family_layout", *SPECIES_STYLE}
 NOTE_COLUMN = "note"
 # A line naming what a structure stands for ("Alk = C7H15"), drawn under its number.
 DEFINITION_COLUMN = "definition"
@@ -405,6 +405,8 @@ def _validate(brief: dict) -> list[str]:
             errors.append(f'Species {ident}: definition must be text (a line such as "Alk = C7H15").')
         if entry.get("note") is not None and not isinstance(entry["note"], str):
             errors.append(f"Species {ident}: note must be text (a line under the compound, e.g. 'not formed').")
+        if entry.get("family_layout") is not None and entry["family_layout"] not in ("below", "beside"):
+            errors.append(f"Species {ident}: family_layout must be 'below' or 'beside'.")
 
     fields, field_errors = _fields(brief)
     errors += field_errors
@@ -695,7 +697,7 @@ def _ground_header(header: dict | None, *, default_abbreviate: list[str] | None 
                         entry[opt] = item[opt]
                 if "abbreviate" in item and item["abbreviate"] is not None:
                     entry["abbreviate"] = [str(g) for g in item["abbreviate"]]
-                elif default_abbreviate:
+                elif default_abbreviate and not item.get("atom_labels"):
                     entry["abbreviate"] = [str(g) for g in default_abbreviate]
                 if item.get("color"):
                     entry["color"] = item["color"].upper()
@@ -802,6 +804,11 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
             eff = list(card_groups)
         if eff:
             abbreviate_by_id[ident] = [str(g) for g in eff]
+    family_layout_by_id = {
+        str(e["id"]): str(e["family_layout"])
+        for e in brief["species"]
+        if isinstance(e, dict) and e.get("family_layout")
+    }
     title = brief["title"] if "title" in brief and brief["title"] is not None else "Substrate scope"
     spec = {
         "mode": "scope", "table": "table.csv", "label_column": "label", "group_column": "group",
@@ -810,6 +817,7 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         # A definition such as "Alk = C7H15" also draws that group as its label.
         **({"label_groups_from": DEFINITION_COLUMN} if definitions else {}),
         **({"abbreviate_by_id": abbreviate_by_id} if abbreviate_by_id else {}),
+        **({"family_layout_by_id": family_layout_by_id} if family_layout_by_id else {}),
         "fields": _cell_fields(fields, notes, definitions),
         "title": title,
         "conditions": brief.get("conditions") or "",
@@ -884,14 +892,14 @@ def draw_scope(brief: dict, output_path: str | None, render: bool) -> dict:
     grounded, errors = _ground(brief["species"])
     if errors:
         return _failure(errors, kind="scope")
-    header, errors = _ground_header(brief.get("header"))
-    if errors:
-        return _failure(errors, kind="scope")
     sub_default_abbr = (
         list(brief.get("abbreviate") or [])
         if ("abbreviate" in brief and brief.get("abbreviate") is not None)
         else None
     )
+    header, errors = _ground_header(brief.get("header"), default_abbreviate=sub_default_abbr)
+    if errors:
+        return _failure(errors, kind="scope")
     sub_schemes, errors = _ground_sub_schemes(brief.get("sub_schemes"), default_abbreviate=sub_default_abbr)
     if errors:
         return _failure(errors, kind="scope")
