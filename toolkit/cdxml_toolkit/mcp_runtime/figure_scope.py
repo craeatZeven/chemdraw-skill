@@ -33,12 +33,13 @@ SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "
               "band_style", "band_layout", "border", "fragment_colors", "depiction_rotation", "core_mirror", "rmark_in_ring",
               "abbreviate", "core_template", "font_size", "bond_length", "density", "label_separator", "sub_schemes",
               "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
-HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale"}
-SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale"}
+HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale", "placeholder_style"}
+SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale", "placeholder_style"}
 HEADER_ITEM_KEYS = {
     "smiles", "name", "label", "color", "rotation", "coords", "flip_x", "flip_y",
-    "atom_labels", "atom_colors", "bond_colors", "abbreviate",
+    "atom_labels", "atom_colors", "bond_colors", "abbreviate", "placeholder_style",
 }
+PLACEHOLDER_STYLES = ("label", "dot")
 ROW_ALIGNS = ("left", "center", "justify")
 BAND_STYLES = ("rule", "pill", "boxed", "overline")
 BAND_LAYOUTS = ("stacked", "tiled")
@@ -104,6 +105,8 @@ def _header_errors(header, *, prefix: str = "header", allowed_keys: set[str] | N
         errors.append(f"{prefix} has unknown keys {unknown}; use {sorted(keys)}.")
     if "title" in keys and header.get("title") is not None and not isinstance(header["title"], str):
         errors.append(f"{prefix}.title must be a string.")
+    if header.get("placeholder_style") is not None and header.get("placeholder_style") not in PLACEHOLDER_STYLES:
+        errors.append(f"{prefix}.placeholder_style must be one of {list(PLACEHOLDER_STYLES)}.")
     for side in ("substrates", "products", *optional_sides):
         items = header.get(side)
         if side in optional_sides and items is None:
@@ -123,6 +126,8 @@ def _header_errors(header, *, prefix: str = "header", allowed_keys: set[str] | N
                 continue
             if set(item) - HEADER_ITEM_KEYS:
                 errors.append(f"{prefix} {side}[{number}] has unknown keys {sorted(set(item) - HEADER_ITEM_KEYS)}.")
+            if item.get("placeholder_style") is not None and item.get("placeholder_style") not in PLACEHOLDER_STYLES:
+                errors.append(f"{prefix} {side}[{number}]: placeholder_style must be one of {list(PLACEHOLDER_STYLES)}.")
             if item.get("color") is not None and not (
                 isinstance(item["color"], str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", item["color"])
             ):
@@ -785,6 +790,8 @@ def _ground_header(header: dict | None, *, default_abbreviate: list[str] | None 
         out["title"] = str(header["title"])
     if header.get("bond_scale") is not None:
         out["bond_scale"] = float(header["bond_scale"])
+    if header.get("placeholder_style") is not None:
+        out["placeholder_style"] = str(header["placeholder_style"])
     errors: list[str] = []
     sides = ("substrates", "products", "alongside") if include_alongside else ("substrates", "products")
     for side in sides:
@@ -802,7 +809,7 @@ def _ground_header(header: dict | None, *, default_abbreviate: list[str] | None 
         for item in items:
             if item["id"] in by_id:
                 entry = {"smiles": by_id[item["id"]]}
-                for opt in ("rotation", "coords", "flip_x", "flip_y", "atom_labels", "atom_colors", "bond_colors"):
+                for opt in ("rotation", "coords", "flip_x", "flip_y", "atom_labels", "atom_colors", "bond_colors", "placeholder_style"):
                     if item.get(opt) is not None:
                         entry[opt] = item[opt]
                 if "abbreviate" in item and item["abbreviate"] is not None:

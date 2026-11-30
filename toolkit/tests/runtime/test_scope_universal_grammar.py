@@ -2063,5 +2063,109 @@ def test_acyclic_quaternary_tetrahedral_clean_up_pose_and_me_labels(tmp_path):
     assert ortho_no2[0] > p25[q25][0] + 5.0, f"25 ortho-NO2 must sit on RIGHT side (x > {p25[q25][0]:.1f}), got {ortho_no2}"
 
 
+def test_header_placeholder_style_dot_renders_colored_circles_with_exact_readback(tmp_path):
+    """Opt-in header.placeholder_style='dot' replaces generic R-group labels ([*:1], [*:2], ...)
+    with Nature-style solid colored circle markers while keeping explicit atom_labels (e.g. 'X'),
+    tetrahedral wedge/hash stereo on chiral generic products, and 100% exact chemical readback."""
+    BLUE = "#0072B2"
+    ORANGE = "#E67E22"
+    NUC = "CCOC(=O)[C@](C)(C#N)"
+    DNP = "c1ccc([N+](=O)[O-])cc1[N+](=O)[O-]"
+
+    # Invalid placeholder_style must fail validation cleanly
+    bad_rep = draw_figure(
+        {
+            "kind": "scope",
+            "title": "",
+            "header": {
+                "placeholder_style": "square",
+                "substrates": [{"smiles": "[*:2]C([*:3])[*:4]"}],
+                "products": [{"smiles": "[*:2][C@]([*:3])([*:4])c1ccc([*:1])cc1"}],
+            },
+            "species": [{"id": "3", "smiles": f"{NUC}{DNP}", "label": "3", "values": {"yield": "90%"}}],
+        },
+        output_path=str(tmp_path / "bad_placeholder_style"),
+    )
+    assert bad_rep["ok"] is False
+
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 8.8,
+        "bond_length": 17.5,
+        "density": "compact",
+        "columns": 3,
+        "width_mm": 260,
+        "highlight_varying": BLUE,
+        "abbreviate": ["CO2Et", "NO2", "CN", "Me"],
+        "header": {
+            "bond_scale": 1.0,
+            "placeholder_style": "dot",
+            "substrates": [
+                {"smiles": "[*:2]C([*:3])[*:4]", "color": ORANGE},
+                {
+                    "smiles": "Clc1ccc([*:1])cc1",
+                    "atom_labels": {"0": "X"},
+                    "atom_colors": [{"atoms": [1, 2, 3, 4, 5, 6, 7], "color": BLUE}],
+                },
+            ],
+            "products": [
+                {
+                    "smiles": "[*:2][C@]([*:3])([*:4])c1ccc([*:1])cc1",
+                    "atom_colors": [
+                        {"atoms": [0, 1, 2, 3, 4], "color": ORANGE},
+                        {"atoms": [5, 6, 7, 8, 9, 10, 11], "color": BLUE},
+                    ],
+                },
+            ],
+            "above": ["eS_{N}Arase"],
+            "below": ["NaP_{i} pH 8.0", "30 °C"],
+        },
+        "fields": [{"key": "yield", "label": "", "show_label": False}],
+        "species": [
+            {"id": "3", "smiles": f"{NUC}{DNP}", "label": "3", "values": {"yield": "90%"}},
+            {"id": "6", "smiles": f"{NUC}c1ccc(C#N)cc1[N+](=O)[O-]", "label": "6", "values": {"yield": "68%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "dot_placeholder_header"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = _root(rep)
+    page = root.find("page")
+
+    col_hex = {}
+    ct = root.find("colortable")
+    if ct is not None:
+        for idx, c_el in enumerate(ct.findall("color"), 2):
+            r = round(float(c_el.get("r", "0")) * 255)
+            g = round(float(c_el.get("g", "0")) * 255)
+            b = round(float(c_el.get("b", "0")) * 255)
+            col_hex[str(idx)] = f"#{r:02X}{g:02X}{b:02X}"
+
+    # 8 filled circle graphics: 3 orange (sub1) + 1 blue (sub2) + 3 orange + 1 blue (prod1)
+    dots = [
+        g for g in page.findall("graphic")
+        if g.get("GraphicType") == "Oval" and "Filled" in (g.get("OvalType") or "")
+    ]
+    assert len(dots) == 8, f"Expected 8 filled circle placeholder dots, got {len(dots)}"
+    dot_cols = [col_hex.get(d.get("color")) for d in dots]
+    assert dot_cols.count(ORANGE) == 6, f"Expected 6 orange dots, got {dot_cols}"
+    assert dot_cols.count(BLUE) == 2, f"Expected 2 blue dots, got {dot_cols}"
+
+    # No R1/R2/R3/R4 text labels remain on the header fragments, while 'X' stays visible
+    hdr_frags = page.findall("fragment")
+    hdr_node_texts = ["".join(n.itertext()).strip() for f in hdr_frags for n in f.findall("n")]
+    assert "X" in hdr_node_texts, f"Expected explicit 'X' label to remain visible, got {hdr_node_texts}"
+    for rtxt in ("R1", "R2", "R3", "R4", "R¹", "R²", "R³", "R⁴"):
+        assert rtxt not in hdr_node_texts, f"Expected dot placeholder to suppress text {rtxt!r}, got {hdr_node_texts}"
+
+    # Product 1 carries tetrahedral wedge + hash stereo bonds on its chiral generic quaternary center
+    prod_disps = {b.get("Display") for b in hdr_frags[2].findall("b") if b.get("Display")}
+    assert prod_disps & {"WedgeBegin", "WedgeEnd"}, f"Expected wedged bond on dot product, got {prod_disps}"
+    assert prod_disps & {"WedgedHashBegin", "WedgedHashEnd"}, f"Expected hashed bond on dot product, got {prod_disps}"
+
+
+
 
 

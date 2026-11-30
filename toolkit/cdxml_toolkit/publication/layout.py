@@ -1038,14 +1038,24 @@ def _tetrahedral_quaternary_bond_displays(full_mol, xy, bond_length):
     if full_mol is None or len(xy) != full_mol.GetNumAtoms():
         return {}
     chiral_map = dict(Chem.FindMolChiralCenters(full_mol, includeUnassigned=False))
-    if not chiral_map:
+    # Also include explicitly marked chiral generic quaternary centers (e.g. [*:2][C@]([*:3])([*:4])Ar)
+    # whose symmetric dummy neighbors leave CIP unassigned but still depict tetrahedral wedge+hash stereo.
+    generic_chiral = [
+        a.GetIdx() for a in full_mol.GetAtoms()
+        if a.GetIdx() not in chiral_map
+        and a.GetAtomicNum() == 6 and not a.IsInRing() and a.GetDegree() == 4
+        and a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+        and any(nb.GetAtomicNum() == 0 for nb in a.GetNeighbors())
+    ]
+    if not chiral_map and not generic_chiral:
         return {}
 
     def _ang_diff(a, b):
         return abs((a - b + 180.0) % 360.0 - 180.0)
 
     displays = {}
-    for hub, orig_cip in chiral_map.items():
+    targets = list(chiral_map.items()) + [(idx, None) for idx in generic_chiral]
+    for hub, orig_cip in targets:
         atom = full_mol.GetAtomWithIdx(hub)
         if atom.GetAtomicNum() != 6 or atom.IsInRing() or atom.GetDegree() != 4:
             continue
@@ -1072,39 +1082,42 @@ def _tetrahedral_quaternary_bond_displays(full_mol, xy, bond_length):
         b_ur, nb_ur = slots['ur'][0]
         b_rt, nb_rt = slots['rt'][0]
 
-        # Verify which exterior stereo pairing reproduces orig_cip via exact MolBlock roundtrip
-        chosen_ur_hash = None
-        for ur_is_hash in (True, False):
-            rw = Chem.RWMol(full_mol)
-            rw.RemoveAllConformers()
-            conf = Chem.Conformer(rw.GetNumAtoms())
-            for i, (px, py) in enumerate(xy):
-                conf.SetAtomPosition(i, (px / scale, -py / scale, 0.0))
-            rw.AddConformer(conf, assignId=True)
-            for b in rw.GetBonds():
-                if b.GetBondDir() in (Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH):
-                    b.SetBondDir(Chem.BondDir.NONE)
-            for target_nb, target_dir in (
-                (nb_ur, Chem.BondDir.BEGINDASH if ur_is_hash else Chem.BondDir.BEGINWEDGE),
-                (nb_rt, Chem.BondDir.BEGINWEDGE if ur_is_hash else Chem.BondDir.BEGINDASH),
-            ):
-                rb = rw.GetBondBetweenAtoms(hub, target_nb)
-                if rb.GetBeginAtomIdx() != hub:
-                    rw.RemoveBond(hub, target_nb)
-                    rw.AddBond(hub, target_nb, Chem.BondType.SINGLE)
+        if orig_cip is None:
+            chosen_ur_hash = True
+        else:
+            # Verify which exterior stereo pairing reproduces orig_cip via exact MolBlock roundtrip
+            chosen_ur_hash = None
+            for ur_is_hash in (True, False):
+                rw = Chem.RWMol(full_mol)
+                rw.RemoveAllConformers()
+                conf = Chem.Conformer(rw.GetNumAtoms())
+                for i, (px, py) in enumerate(xy):
+                    conf.SetAtomPosition(i, (px / scale, -py / scale, 0.0))
+                rw.AddConformer(conf, assignId=True)
+                for b in rw.GetBonds():
+                    if b.GetBondDir() in (Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH):
+                        b.SetBondDir(Chem.BondDir.NONE)
+                for target_nb, target_dir in (
+                    (nb_ur, Chem.BondDir.BEGINDASH if ur_is_hash else Chem.BondDir.BEGINWEDGE),
+                    (nb_rt, Chem.BondDir.BEGINWEDGE if ur_is_hash else Chem.BondDir.BEGINDASH),
+                ):
                     rb = rw.GetBondBetweenAtoms(hub, target_nb)
-                rb.SetBondDir(target_dir)
-            probe = rw.GetMol()
-            try:
-                mb = Chem.MolToMolBlock(probe, kekulize=False)
-                rt_mol = Chem.MolFromMolBlock(mb, sanitize=True, removeHs=False)
-                if rt_mol is not None:
-                    rt_cip = dict(Chem.FindMolChiralCenters(rt_mol, includeUnassigned=False)).get(hub)
-                    if rt_cip == orig_cip:
-                        chosen_ur_hash = ur_is_hash
-                        break
-            except Exception:
-                continue
+                    if rb.GetBeginAtomIdx() != hub:
+                        rw.RemoveBond(hub, target_nb)
+                        rw.AddBond(hub, target_nb, Chem.BondType.SINGLE)
+                        rb = rw.GetBondBetweenAtoms(hub, target_nb)
+                    rb.SetBondDir(target_dir)
+                probe = rw.GetMol()
+                try:
+                    mb = Chem.MolToMolBlock(probe, kekulize=False)
+                    rt_mol = Chem.MolFromMolBlock(mb, sanitize=True, removeHs=False)
+                    if rt_mol is not None:
+                        rt_cip = dict(Chem.FindMolChiralCenters(rt_mol, includeUnassigned=False)).get(hub)
+                        if rt_cip == orig_cip:
+                            chosen_ur_hash = ur_is_hash
+                            break
+                except Exception:
+                    continue
         if chosen_ur_hash is None:
             continue
 
@@ -2625,6 +2638,8 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
         kept_pts = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
         xs = [p[0] for p in kept_pts] + [p[0] for p in extra_pts]
         ys = [p[1] for p in kept_pts] + [p[1] for p in extra_pts]
+        use_dot_ph = (item.get('placeholder_style') or header.get('placeholder_style') or 'label') == 'dot'
+        dot_pad = max(3.5, 0.22 * header_bond)
         for atom in mol.GetAtoms():
             idx = atom.GetIdx()
             if idx in marks or idx in dropped_tail:
@@ -2633,6 +2648,10 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
             if idx not in custom_labels and anum == 6 and not atom.GetFormalCharge():
                 continue
             px, py = xy[idx]
+            if idx not in custom_labels and anum == 0 and use_dot_ph:
+                xs.extend([px - dot_pad, px + dot_pad])
+                ys.extend([py - dot_pad, py + dot_pad])
+                continue
             if idx in custom_labels:
                 lbl = custom_labels[idx]
             elif anum == 0:
@@ -2650,9 +2669,13 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
                 xs.extend([px - max(size * 0.35, lw - size * 0.2), px + size * 0.35])
             ys.extend([py - size * 0.5, py + size * 0.5])
         for _, start, end, (tx, ty), align, label, _edge, _att, *_extra in marks.values():
-            label_width = text_width(label, style)
-            lx = tx - {'Right': label_width, 'Center': label_width / 2, 'Left': 0}[align]
-            xs.extend([start[0], end[0], lx, lx + label_width]); ys.extend([start[1], end[1], ty - size, ty])
+            if use_dot_ph:
+                xs.extend([start[0] - dot_pad, start[0] + dot_pad, end[0]])
+                ys.extend([start[1] - dot_pad, start[1] + dot_pad, end[1]])
+            else:
+                label_width = text_width(label, style)
+                lx = tx - {'Right': label_width, 'Center': label_width / 2, 'Left': 0}[align]
+                xs.extend([start[0], end[0], lx, lx + label_width]); ys.extend([start[1], end[1], ty - size, ty])
         w_mol = max(xs) - min(xs)
         slot_w = max(w_mol, lbl_w)
         pad_x = (slot_w - w_mol) / 2.0
@@ -2970,8 +2993,9 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
     for key, item in items:
         if not isinstance(item, dict) or key not in object_ids:
             continue
+        eff_ps = item.get('placeholder_style') or header.get('placeholder_style') or 'label'
         has_contract = key in contracts and bool(contracts[key].get('abbreviate'))
-        if not has_contract and not any(item.get(k) for k in ('color', 'atom_labels', 'atom_colors', 'bond_colors')):
+        if eff_ps != 'dot' and not has_contract and not any(item.get(k) for k in ('color', 'atom_labels', 'atom_colors', 'bond_colors')):
             continue
         fragment = page.find(f"fragment[@id='{object_ids[key]}']")
         if fragment is None:
@@ -3103,6 +3127,58 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                     next_id,
                     max((int(n.get('id')) for n in fragment.iter() if n.get('id') and n.get('id').isdigit()), default=next_id) + 1,
                 )
+
+        if eff_ps == 'dot':
+            # Nature-style schematic colored dot placeholders: suppress generic R-atom text labels
+            # while keeping Element="0" for exact semantic readback, and cap each bond tip with a
+            # crisp native CDXML solid circle matching the node/bond color.
+            custom_idx_set = {int(k) for k in (item.get('atom_labels') or {}) if str(k).isdigit()}
+            pts_f = {n.get('id'): tuple(map(float, n.get('p').split()[:2])) for n in fragment.findall('n') if n.get('p')}
+            blens_f = [
+                math.hypot(pts_f[b.get('E')][0] - pts_f[b.get('B')][0], pts_f[b.get('E')][1] - pts_f[b.get('B')][1])
+                for b in fragment.findall('b')
+                if b.get('B') in pts_f and b.get('E') in pts_f
+            ]
+            avg_bl = (sum(blens_f) / len(blens_f)) if blens_f else float(root.get('BondLength') or 14.4)
+            dot_r = round(max(2.6, 0.175 * avg_bl), 2)
+            max_z = max((int(el.get('Z', '0')) for el in page.iter() if str(el.get('Z', '')).isdigit()), default=0)
+            bond_col_by_node = {}
+            for b in fragment.findall('b'):
+                bc = b.get('color')
+                if bc and bc != '0':
+                    bond_col_by_node.setdefault(b.get('B'), bc)
+                    bond_col_by_node.setdefault(b.get('E'), bc)
+            for idx_n, n in enumerate(atoms):
+                if idx_n in custom_idx_set:
+                    continue
+                is_generic = (n.get('NodeType') == 'GenericNickname') or (n.get('Element') == '0' and n.get('NodeType') != 'Fragment')
+                if not is_generic or not n.get('p'):
+                    continue
+                px, py = map(float, n.get('p').split()[:2])
+                cidx = n.get('color')
+                if not cidx or cidx == '0':
+                    cidx = bond_col_by_node.get(n.get('id')) or fragment.get('color') or '3'
+                for old_t in list(n.findall('t')):
+                    n.remove(old_t)
+                n.attrib.pop('NodeType', None)
+                n.attrib.pop('GenericNickname', None)
+                n.set('Element', '0')
+                n.set('Visible', 'no')
+                max_z += 1
+                x1, y1, x2, y2 = px - dot_r, py - dot_r, px + dot_r, py + dot_r
+                ET.SubElement(page, 'graphic', {
+                    'id': str(next_id),
+                    'Z': str(max_z),
+                    'GraphicType': 'Oval',
+                    'OvalType': 'Circle Filled',
+                    'FillType': 'Solid',
+                    'BoundingBox': f'{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}',
+                    'Center3D': f'{px:.2f} {py:.2f} 0',
+                    'MajorAxisEnd3D': f'{x2:.2f} {py:.2f} 0',
+                    'MinorAxisEnd3D': f'{px:.2f} {y2:.2f} 0',
+                    'color': cidx,
+                })
+                next_id += 1
     return next_id
 
 
