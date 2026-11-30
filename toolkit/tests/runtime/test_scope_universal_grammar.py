@@ -1894,13 +1894,18 @@ def test_acyclic_quaternary_tetrahedral_clean_up_pose_and_me_labels(tmp_path):
             "bond_scale": 1.0,
             "substrates": [
                 {"smiles": "CCOC(=O)C(C)C#N", "color": ORANGE, "abbreviate": ["CO2Et", "CN", "Me"]},
-                {"smiles": "Fc1ccc([*:1])cc1", "color": BLUE, "abbreviate": []},
+                {
+                    "smiles": "Clc1ccc([*:1])cc1",
+                    "abbreviate": [],
+                    "atom_labels": {"0": "X"},
+                    "atom_colors": [{"atoms": [1, 2, 3, 4, 5, 6, 7], "color": BLUE}],
+                },
             ],
             "products": [
                 {"smiles": f"{NUC}c1ccc([*:1])cc1", "abbreviate": ["CO2Et", "CN", "Me"]},
             ],
-            "above": ["eSNArase"],
-            "below": ["30 °C"],
+            "above": ["eS_{N}Arase"],
+            "below": ["NaP_{i} pH 8.0", "30 °C"],
         },
         "fields": [
             {"key": "yield", "label": "", "show_label": False},
@@ -1989,6 +1994,42 @@ def test_acyclic_quaternary_tetrahedral_clean_up_pose_and_me_labels(tmp_path):
     hdr_frags = page.findall("fragment")
     assert len(hdr_frags) >= 3
     _check_tetrahedral(hdr_frags[2], "header_product", expect_me=True)
+
+    # Header Substrate 1 (Me-CH(CO2Et)(CN)) must form an upright 120-deg Y: Me (-150°), CO2Et (-30°), CN (+90°)
+    h0 = hdr_frags[0]
+    nh0 = {n.get("id"): n for n in h0.findall("n") if n.get("p")}
+    ph0 = {nid: tuple(map(float, n.get("p").split()[:2])) for nid, n in nh0.items()}
+    ah0 = {nid: [] for nid in nh0}
+    for b in h0.findall("b"):
+        ah0[b.get("B")].append(b.get("E"))
+        ah0[b.get("E")].append(b.get("B"))
+    hub0 = next(nid for nid, nbs in ah0.items() if len(nbs) == 3)
+    h0_lbls = {"".join(nh0[nb].itertext()).strip(): _angle_deg(ph0[hub0], ph0[nb]) for nb in ah0[hub0]}
+    assert "Me" in h0_lbls and _ang_diff(h0_lbls["Me"], -150.0) <= 10.0, f"Header sub1 Me expected -150°, got {h0_lbls}"
+    assert "CO2Et" in h0_lbls and _ang_diff(h0_lbls["CO2Et"], -30.0) <= 10.0, f"Header sub1 CO2Et expected -30° forward, got {h0_lbls}"
+    assert "CN" in h0_lbls and _ang_diff(h0_lbls["CN"], 90.0) <= 10.0, f"Header sub1 CN expected +90°, got {h0_lbls}"
+
+    # Header Substrate 2 displays 'X' on leaving group
+    h1_lbls = ["".join(n.itertext()).strip() for n in hdr_frags[1].findall("n")]
+    assert "X" in h1_lbls, f"Expected 'X' label on header substrate 2, got {h1_lbls}"
+
+    # Header condition subscripts: eS_{N}Arase -> subscript 'N', NaP_{i} -> subscript 'i'
+    top_ts = page.findall("t")
+    snar_t = next((t for t in top_ts if "".join(t.itertext()).strip() == "eSNArase"), None)
+    assert snar_t is not None, "Expected eSNArase condition text"
+    sub_runs_snar = [s.text for s in snar_t.findall("s") if int(s.get("face") or 0) & 32]
+    assert "N" in sub_runs_snar, f"Expected 'N' subscripted in eSNArase, got runs={[(s.text, s.get('face')) for s in snar_t.findall('s')]}"
+    napi_t = next((t for t in top_ts if "NaPi" in "".join(t.itertext())), None)
+    assert napi_t is not None, "Expected NaPi condition text"
+    sub_runs_napi = [s.text for s in napi_t.findall("s") if int(s.get("face") or 0) & 32]
+    assert "i" in sub_runs_napi, f"Expected 'i' subscripted in NaPi, got runs={[(s.text, s.get('face')) for s in napi_t.findall('s')]}"
+
+    # Reaction '+' signs (header + secondary 14a + 14b) must be clearly sized (>= 12.0 pt at 8.8 pt font)
+    plus_ts = [t for t in page.iter("t") if "".join(t.itertext()).strip() == "+"]
+    assert len(plus_ts) >= 2, f"Expected >= 2 '+' signs (header + secondary), got {len(plus_ts)}"
+    for pt in plus_ts:
+        psizes = [float(s.get("size") or 0) for s in pt.findall("s")]
+        assert psizes and max(psizes) >= 12.0, f"Expected '+' font size >= 12.0 pt, got {psizes}"
 
     # Secondary 14b must form a clean 120-deg Y-junction (Ar +90°, Me -150°, CN -30°) with explicit 'Me'
     f14b = _frag_for("14b")

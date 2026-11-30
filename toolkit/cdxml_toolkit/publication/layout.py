@@ -676,6 +676,42 @@ def _orient_canonical_pose(mol, xy, scale):
             if turn > 180.0:
                 turn -= 360.0
             pts = _rot(pts, turn)
+        elif len(carbonyls) == 0 and len(imines) == 0:
+            # Compact acyclic sp3 Y-hub (e.g. Me-CH(CO2Et)(CN)): pose as a clean upright 120-deg Y
+            # with hydrocarbon/Me up-left (-150 deg), carbonyl/ester up-right (-30 deg, forward reading),
+            # and remaining polar/nitrile straight down (+90 deg).
+            sp3_hubs = [
+                a.GetIdx() for a in mol.GetAtoms()
+                if a.GetAtomicNum() == 6 and a.GetDegree() == 3
+                and all(b.GetBondType() == Chem.BondType.SINGLE for b in a.GetBonds())
+            ]
+            if len(sp3_hubs) == 1 and mol.GetNumAtoms() <= 6:
+                hub = sp3_hubs[0]
+                nbs = [nb.GetIdx() for nb in mol.GetAtomWithIdx(hub).GetNeighbors()]
+                def _y_is_carb(idx):
+                    at = mol.GetAtomWithIdx(idx)
+                    stxt = at.GetProp('_cdx_stub_text') if at.HasProp('_cdx_stub_text') else ''
+                    return stxt.startswith(('CO2', 'COO', 'CON', 'Ac', 'COMe', 'Bz', 'Piv', 'Boc', 'Cbz', 'CHO'))
+                def _y_is_hc(idx):
+                    at = mol.GetAtomWithIdx(idx)
+                    stxt = at.GetProp('_cdx_stub_text') if at.HasProp('_cdx_stub_text') else ''
+                    return at.GetAtomicNum() == 6 and (not stxt or stxt in ('Me', 'Et', 'iPr', 'tBu', 'Ph', 'Bn', 'nBu'))
+                def _y_rank(idx):
+                    at = mol.GetAtomWithIdx(idx)
+                    slen = int(at.GetIntProp('_cdx_stub_len')) if at.HasProp('_cdx_stub_len') else 0
+                    return (1 if _y_is_carb(idx) else 0, 0 if _y_is_hc(idx) else 1, slen)
+                if any(not _y_is_hc(k) for k in nbs) and all(mol.GetAtomWithIdx(k).GetDegree() == 1 for k in nbs):
+                    rem = list(nbs)
+                    ur = max(rem, key=_y_rank)
+                    rem.remove(ur)
+                    ul = min(rem, key=_y_rank)
+                    rem.remove(ul)
+                    dn = rem[0]
+                    hx, hy = pts[hub]
+                    bl_y = sum(math.hypot(pts[k][0] - hx, pts[k][1] - hy) for k in nbs) / 3.0 or (1.5 * scale)
+                    pts[ul] = (hx + bl_y * math.cos(math.radians(-150.0)), hy + bl_y * math.sin(math.radians(-150.0)))
+                    pts[ur] = (hx + bl_y * math.cos(math.radians(-30.0)), hy + bl_y * math.sin(math.radians(-30.0)))
+                    pts[dn] = (hx + bl_y * math.cos(math.radians(90.0)), hy + bl_y * math.sin(math.radians(90.0)))
     return pts
 
 
@@ -1820,25 +1856,50 @@ _LOCANT = re.compile(r'(?:(?<=^)|(?<=[\s(]))(?:(ortho|meta|para|ipso|cis|trans|s
 _STEREO_PREFIX = re.compile(r'^(cis|trans|rac|syn|anti|endo|exo|ent|epi|meso|E|Z)(-\s*)(.+)$')
 
 
+_SUBSCRIPT_SPAN = re.compile(r'_\{([^{}\n]+)\}')
+
+
+def _chemical_and_sub_runs(text):
+    """Expand explicit _{...} subscripts and automatic chemical-formula digit subscripts."""
+    out = []
+    plain_parts = []
+    offset = 0
+    for m in _SUBSCRIPT_SPAN.finditer(text):
+        if m.start() > offset:
+            chunk = text[offset:m.start()]
+            plain_parts.append(chunk)
+            out += chemical_runs(chunk) or [{'text': chunk}]
+        sub_txt = m.group(1)
+        plain_parts.append(sub_txt)
+        out.append({'text': sub_txt, 'subscript': True})
+        offset = m.end()
+    if offset < len(text):
+        tail = text[offset:]
+        plain_parts.append(tail)
+        out += chemical_runs(tail) or [{'text': tail}]
+    return ''.join(plain_parts), out
+
+
 def _plain_chemical_and_italic_runs(piece):
-    """Expand *italic* spans and chemical formula subscripts inside a single uncolored piece."""
+    """Expand *italic* spans, explicit _{...} subscripts, and chemical formula subscripts inside a single uncolored piece."""
     out = []
     plain_parts = []
     offset = 0
     for m in _ITALIC_SPAN.finditer(piece):
         if m.start() > offset:
-            chunk = piece[offset:m.start()]
-            plain_parts.append(chunk)
-            out += chemical_runs(chunk) or [{'text': chunk}]
+            p, r = _chemical_and_sub_runs(piece[offset:m.start()])
+            plain_parts.append(p)
+            out += r
         inner = m.group(1)
-        plain_parts.append(inner)
-        for r in (chemical_runs(inner) or [{'text': inner}]):
+        p_in, r_in = _chemical_and_sub_runs(inner)
+        plain_parts.append(p_in)
+        for r in r_in:
             out.append({**r, 'italic': True})
         offset = m.end()
     if offset < len(piece):
-        tail = piece[offset:]
-        plain_parts.append(tail)
-        out += chemical_runs(tail) or [{'text': tail}]
+        p, r = _chemical_and_sub_runs(piece[offset:])
+        plain_parts.append(p)
+        out += r
     return ''.join(plain_parts), out
 
 
@@ -2672,6 +2733,12 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
                         key=lambda k: math.hypot(s['xy'][k][0] - bx, s['xy'][k][1] - by),
                     )
                     edge_indices = (anchor_idx, other_idx)
+            mark_color = spec.get('header_mark_color') or s['item'].get('color')
+            if not mark_color:
+                for ac in s['item'].get('atom_colors') or []:
+                    if index in (ac.get('atoms') or []):
+                        mark_color = ac.get('color')
+                        break
             hidden_marks.setdefault(key, {})[index] = {
                 'nickname': nickname,
                 'label': label,
@@ -2682,16 +2749,17 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
                 'ring_indices': ring_indices,
                 'edge_indices': edge_indices,
                 'size': size,
-                'color': spec.get('header_mark_color') or s['item'].get('color'),
+                'color': mark_color,
             }
         bottom = max(bottom, mid + s['h'] / 2 + gap)
         if s['item'].get('label'):
             _emit_label_lines(s['item']['label'], x + gap + s['w'] / 2, lbl_y=lbl_y)
         x += s['w'] + 2 * gap
+    plus_size = round(max(size * 1.45, 12.0), 1)
     for i, s in enumerate(subs):
         if i:
-            objects.append({'type': 'text', 'text': '+', 'align': 'Center', 'size': size,
-                            'position': [x, mid + size * 0.35]})
+            objects.append({'type': 'text', 'text': '+', 'align': 'Center', 'size': plus_size,
+                            'position': [x + gap * 0.5, mid + plus_size * 0.34]})
             x += gap
         molecule(s, f'{key_prefix}{i}')
     start = x; end = x + arrow_len
@@ -2999,11 +3067,16 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                     node.set('Element', '0')
                     node.set('NodeType', 'GenericNickname')
                     node.set('GenericNickname', str(lbl_text))
-                if not rest_on_left:
+                is_vertical_short = (len(nbs) == 1 and abs(mean_nb_x - px) < 1.5 and len(str(lbl_text)) <= 2)
+                if is_vertical_short:
+                    node.attrib.pop('LabelDisplay', None)
+                    just = 'Center'
+                elif not rest_on_left:
                     node.set('LabelDisplay', 'Right')
+                    just = 'Right'
                 else:
                     node.attrib.pop('LabelDisplay', None)
-                just = 'Left' if rest_on_left else 'Right'
+                    just = 'Left'
                 t_el = ET.SubElement(node, 't', {
                     'id': str(next_id),
                     'p': f'{px:.2f} {py + size_val * 0.35:.2f}',
@@ -4060,8 +4133,9 @@ def create_pages(records,spec,stage,start_index=0):
                         dy = row_mol_bottom - previous['molecule_bottom']
                         if not columns:
                             dy /= 2
-                    plus = {'type': 'text', 'text': '+', 'align': 'Center', 'size': size,
-                            'position': [gap_mid, y + dy + (min(ys) + max(ys)) / 2 + size * 0.35]}
+                    plus_size = round(max(size * 1.45, 12.0), 1)
+                    plus = {'type': 'text', 'text': '+', 'align': 'Center', 'size': plus_size,
+                            'position': [gap_mid, y + dy + (min(ys) + max(ys)) / 2 + plus_size * 0.34]}
                     current['objects'].append(plus)
                     collector['objects'].append(plus)
                 place(current, item, qx, y, None if index == 0 else SECONDARY_COLOR,
@@ -4258,8 +4332,9 @@ def create_pages(records,spec,stage,start_index=0):
                                        qx + min(x for x, _ in item['coords'])) / 2
                             ys = [pos[1] for pos in previous['coords']]
                             dy = dy_by_id[id(previous)] if dy_by_id is not None else (row_mol_bottom - previous['molecule_bottom'])
-                            plus = {'type': 'text', 'text': '+', 'align': 'Center', 'size': size,
-                                    'position': [gap_mid, y + dy + (min(ys) + max(ys)) / 2 + size * 0.35]}
+                            plus_size = round(max(size * 1.45, 12.0), 1)
+                            plus = {'type': 'text', 'text': '+', 'align': 'Center', 'size': plus_size,
+                                    'position': [gap_mid, y + dy + (min(ys) + max(ys)) / 2 + plus_size * 0.34]}
                             current['objects'].append(plus)
                             collector['objects'].append(plus)
                         place(current, item, qx, y, None if index == 0 else SECONDARY_COLOR,
