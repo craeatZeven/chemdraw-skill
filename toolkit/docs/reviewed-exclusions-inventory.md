@@ -424,7 +424,7 @@
 
 ## `mcp_runtime.figure_scope`
 
-- **function**, line 890: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
+- **function**, line 996: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
 
 ## `mcp_runtime.figure_table`
 
@@ -432,7 +432,7 @@
 
 ## `mcp_runtime.figure_tools`
 
-- **function**, line 1521: `compare_figure_images(reference_path: str, candidate_path: str, output_path: str) -> dict` - Compare aligned local raster previews without resizing or warping.
+- **function**, line 1525: `compare_figure_images(reference_path: str, candidate_path: str, output_path: str) -> dict` - Compare aligned local raster previews without resizing or warping.
 - **function**, line 632: `compose_chemical_figure(manifest_path: str, output_path: str) -> dict` - Compose editable CDXML using explicit point coordinates and grounded molecules.
 - **function**, line 165: `rdkit_workbench(molecules: list[dict] | str | None = None, operation: str = 'inspect', options: dict | None = None, output_path: str | None = None, **kwargs) -> dict` - Analyze and edit grounded molecules: inspect, stereoisomers, tautomers, mcs, r_groups, set_stereo, edit_structure, edit_smarts, read_wedges, depict_like, enumerate_markush.
 
@@ -670,40 +670,40 @@
 
 ## `publication.house_styles`
 
-- **function**, line 226: `group_name(name: str) -> str` - The table name of an abbreviation, resolving accepted spellings.
-- **function**, line 440: `house_style(name: str, directory: str | Path | None = None) -> HouseStyle` - One house style by slug or display name (any case).
-- **function**, line 468: `house_style_summary(style: HouseStyle) -> dict` - The fields ``cdx.py styles`` lists.
-- **class**, line 245: `HouseStyle` - No public docstring in the audited version.
-- **method**, line 266: `HouseStyle.as_dict() -> dict` - No public docstring in the audited version.
-- **method**, line 256: `HouseStyle.convention(key: str, default: Any = None) -> Any` - No public docstring in the audited version.
-- **method**, line 260: `HouseStyle.figure_convention(figure_type: str, key: str, default: Any = None) -> Any` - A convention of one figure type (``mechanism``, ``catalytic_cycle`` ...), or ``default``.
-- **function**, line 436: `list_house_styles(directory: str | Path | None = None) -> list[HouseStyle]` - No public docstring in the audited version.
-- **function**, line 412: `load_house_styles(directory: str | Path | None = None) -> dict[str, HouseStyle]` - Every card in the data folder (or ``directory``), validated, by slug.
-- **function**, line 231: `resolve_abbreviation(name: str) -> tuple[str, str, str, str] | None` - Resolve an abbreviation from built-in ABBREVIATIONS first, then local ChemDraw Nicknames/*.cdxml.
-- **function**, line 450: `resolve_style(name: str, directory: str | Path | None = None) -> tuple[str, Any]` - ("preset", preset dict) for a measurement preset, ("house", HouseStyle) for a house style.
-- **function**, line 276: `validate_card(card: Any, *, source: str = 'card') -> HouseStyle` - A :class:`HouseStyle` from one card; ValueError listing every problem otherwise.
+- **function**, line 230: `group_name(name: str) -> str` - The table name of an abbreviation, resolving accepted spellings.
+- **function**, line 444: `house_style(name: str, directory: str | Path | None = None) -> HouseStyle` - One house style by slug or display name (any case).
+- **function**, line 472: `house_style_summary(style: HouseStyle) -> dict` - The fields ``cdx.py styles`` lists.
+- **class**, line 249: `HouseStyle` - No public docstring in the audited version.
+- **method**, line 270: `HouseStyle.as_dict() -> dict` - No public docstring in the audited version.
+- **method**, line 260: `HouseStyle.convention(key: str, default: Any = None) -> Any` - No public docstring in the audited version.
+- **method**, line 264: `HouseStyle.figure_convention(figure_type: str, key: str, default: Any = None) -> Any` - A convention of one figure type (``mechanism``, ``catalytic_cycle`` ...), or ``default``.
+- **function**, line 440: `list_house_styles(directory: str | Path | None = None) -> list[HouseStyle]` - No public docstring in the audited version.
+- **function**, line 416: `load_house_styles(directory: str | Path | None = None) -> dict[str, HouseStyle]` - Every card in the data folder (or ``directory``), validated, by slug.
+- **function**, line 235: `resolve_abbreviation(name: str) -> tuple[str, str, str, str] | None` - Resolve an abbreviation from built-in ABBREVIATIONS first, then local ChemDraw Nicknames/*.cdxml.
+- **function**, line 454: `resolve_style(name: str, directory: str | Path | None = None) -> tuple[str, Any]` - ("preset", preset dict) for a measurement preset, ("house", HouseStyle) for a house style.
+- **function**, line 280: `validate_card(card: Any, *, source: str = 'card') -> HouseStyle` - A :class:`HouseStyle` from one card; ValueError listing every problem otherwise.
 
 ## `publication.layout`
 
-- **function**, line 4338: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
-- **function**, line 1461: `caption_runs(text, bold = False)` - (the text as it reads, runs or None) for a caption line.
-- **function**, line 4368: `check_pages(project, roots, spec)` - No public docstring in the audited version.
-- **function**, line 1582: `chemical_runs(text)` - Runs for a caption or conditions line whose formula digits are subscripts.
-- **function**, line 3063: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
+- **function**, line 4417: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
+- **function**, line 1483: `caption_runs(text, bold = False)` - (the text as it reads, runs or None) for a caption line.
+- **function**, line 4447: `check_pages(project, roots, spec)` - No public docstring in the audited version.
+- **function**, line 1604: `chemical_runs(text)` - Runs for a caption or conditions line whose formula digits are subscripts.
+- **function**, line 3140: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
 - **function**, line 29: `font_for(style, size = None, bold = False)` - No public docstring in the audited version.
-- **function**, line 1526: `footnote_runs(footer)` - Format multi-line footnotes with italic superscript leading markers and chemical subscripts.
+- **function**, line 1548: `footnote_runs(footer)` - Format multi-line footnotes with italic superscript leading markers and chemical subscripts.
 - **function**, line 59: `fragment_mol(fragment)` - No public docstring in the audited version.
-- **function**, line 1810: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
-- **function**, line 2037: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
-- **function**, line 1552: `heading_runs(text)` - A group's name with only its locants in italic: *para* substituents, *N*-heterocycles.
-- **function**, line 1665: `label_group(mol, definition, siblings = None)` - The substituent a definition names, to be drawn as its label: {label, atoms, outside}.
+- **function**, line 1832: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
+- **function**, line 2059: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
+- **function**, line 1574: `heading_runs(text)` - A group's name with only its locants in italic: *para* substituents, *N*-heterocycles.
+- **function**, line 1687: `label_group(mol, definition, siblings = None)` - The substituent a definition names, to be drawn as its label: {label, atoms, outside}.
 - **function**, line 209: `molecule_coordinates(mol, bond_length, reference = None, any_bond_order = False)` - No public docstring in the audited version.
 - **function**, line 66: `node_text(node)` - No public docstring in the audited version.
-- **function**, line 4364: `overlap(a, b)` - No public docstring in the audited version.
-- **function**, line 1620: `parse_definition(text)` - (label, {element: count}) for a definition such as "Alk = C7H15", else None.
-- **function**, line 2823: `prepare(records, spec)` - No public docstring in the audited version.
+- **function**, line 4443: `overlap(a, b)` - No public docstring in the audited version.
+- **function**, line 1642: `parse_definition(text)` - (label, {element: count}) for a definition such as "Alk = C7H15", else None.
+- **function**, line 2900: `prepare(records, spec)` - No public docstring in the audited version.
 - **function**, line 17: `style_settings(spec)` - No public docstring in the audited version.
-- **function**, line 1815: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
+- **function**, line 1837: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
 - **function**, line 42: `text_width(value, style, size = None, bold = False)` - No public docstring in the audited version.
 - **function**, line 47: `wrap(value, width, style)` - No public docstring in the audited version.
 

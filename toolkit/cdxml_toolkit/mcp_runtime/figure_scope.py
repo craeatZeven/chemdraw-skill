@@ -441,7 +441,12 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def _varying_atoms(grounded: list[dict]) -> tuple[dict[str, list[int]], str | None]:
+def _varying_atoms(
+    grounded: list[dict],
+    *,
+    extend_shared_rings: bool = True,
+    prune_multi_varying_hub: bool = False,
+) -> tuple[dict[str, list[int]], str | None]:
     """For each compound, the atoms outside the core all of them share (their SMILES indices).
 
     The core is the maximum common substructure of every compound, matched by element and
@@ -458,11 +463,86 @@ def _varying_atoms(grounded: list[dict]) -> tuple[dict[str, list[int]], str | No
         return {}, ("highlight_varying found no core of three or more atoms that every compound shares, "
                     "so nothing was highlighted.")
     core = Chem.MolFromSmarts(found.smartsString)
-    matched = {ident: set(mol.GetSubstructMatch(core)) for ident, mol in mols.items()}
-    # One awkard compound must not shrink the core for everyone: an aryl ring shared by a clear
-    # majority (two thirds) of the compounds belongs to the scaffold, so a table whose last rows
-    # are alkyl amides still highlights only the substituent of its aryl rows.
-    matched = _extend_core_by_shared_rings(mols, matched)
+    core_matches = {ident: tuple(mol.GetSubstructMatch(core)) for ident, mol in mols.items()}
+    matched = {ident: set(m) for ident, m in core_matches.items()}
+    if extend_shared_rings:
+        # One awkward compound must not shrink the core for everyone: an aryl ring shared by a clear
+        # majority (two thirds) of the compounds belongs to the scaffold, so a table whose last rows
+        # are alkyl amides still highlights only the substituent of its aryl rows.
+        matched = _extend_core_by_shared_rings(mols, matched)
+    if prune_multi_varying_hub:
+        # When a colour-cluster's conserved core is a ring system plus an acyclic hub branch whose
+        # hub varies on >= 2 distinct outgoing branches across the cluster (e.g. C-nucleophile
+        # band modifying both ester CO2R and alpha-substituent R' on a quaternary C* attached to DNP),
+        # prune that multi-varying acyclic partner branch off the conserved ring core so the entire
+        # coupling partner highlights cleanly in the band colour.
+        n_core = core.GetNumAtoms()
+        for c_idx in range(n_core):
+            first_id = next(iter(mols))
+            a0 = mols[first_id].GetAtomWithIdx(core_matches[first_id][c_idx])
+            if a0.IsInRing():
+                continue
+            # Check if this acyclic core atom attaches directly to a conserved ring atom
+            ring_c_nbs = [
+                nb_c for nb_c in range(n_core)
+                if nb_c != c_idx
+                and mols[first_id].GetBondBetweenAtoms(core_matches[first_id][c_idx], core_matches[first_id][nb_c]) is not None
+                and mols[first_id].GetAtomWithIdx(core_matches[first_id][nb_c]).IsInRing()
+            ]
+            if len(ring_c_nbs) != 1:
+                continue
+            r_c = ring_c_nbs[0]
+            # Count distinct outgoing core/non-core branches from c_idx that contain any non-core atom across the cluster
+            varying_core_branches: set[int] = set()
+            has_direct_noncore = False
+            for ident, mol in mols.items():
+                keep = matched[ident]
+                h_idx = core_matches[ident][c_idx]
+                r_idx = core_matches[ident][r_c]
+                inv_map = {core_matches[ident][k]: k for k in range(n_core)}
+                for nb in mol.GetAtomWithIdx(h_idx).GetNeighbors():
+                    nb_i = nb.GetIdx()
+                    if nb_i == r_idx:
+                        continue
+                    if nb_i not in keep:
+                        has_direct_noncore = True
+                        continue
+                    # BFS in this outgoing branch (without crossing back through h_idx) to see if it reaches any non-core atom
+                    seen_b = {h_idx, nb_i}
+                    stack_b = [nb_i]
+                    reaches_var = False
+                    while stack_b:
+                        cur = stack_b.pop()
+                        for nxt in mol.GetAtomWithIdx(cur).GetNeighbors():
+                            ni = nxt.GetIdx()
+                            if ni in seen_b:
+                                continue
+                            if ni not in keep:
+                                reaches_var = True
+                                break
+                            seen_b.add(ni)
+                            stack_b.append(ni)
+                        if reaches_var:
+                            break
+                    if reaches_var and nb_i in inv_map:
+                        varying_core_branches.add(inv_map[nb_i])
+            if len(varying_core_branches) + (1 if has_direct_noncore else 0) >= 2:
+                # Prune entire acyclic substituent rooted at h_idx (on the side away from r_idx)
+                for ident, mol in mols.items():
+                    h_idx = core_matches[ident][c_idx]
+                    r_idx = core_matches[ident][r_c]
+                    drop = {h_idx}
+                    stack_d = [h_idx]
+                    while stack_d:
+                        cur = stack_d.pop()
+                        for nxt in mol.GetAtomWithIdx(cur).GetNeighbors():
+                            ni = nxt.GetIdx()
+                            if ni == r_idx or ni in drop:
+                                continue
+                            drop.add(ni)
+                            stack_d.append(ni)
+                    matched[ident] -= drop
+                break
     varying = {}
     for ident, mol in mols.items():
         keep = matched[ident]
@@ -578,9 +658,35 @@ def _highlight_brief(
             default_colour = str(house_var).upper()
             applied_note = f"substrate_scope.variation_color={default_colour}"
         primary_grounded = [g for g in grounded if g["id"] not in secondary_ids]
-        varying, problem = _varying_atoms(primary_grounded)
-        if problem:
-            warnings.append(problem)
+        group_by_id = {str(e["id"]): _text(e.get("group")) for e in brief.get("species") or [] if isinstance(e, dict)}
+        gcolors_map = group_colors or {}
+        distinct_cols = {gcolors_map.get(group_by_id.get(g["id"], "")) for g in primary_grounded if gcolors_map.get(group_by_id.get(g["id"], ""))}
+        if len(distinct_cols) >= 2:
+            # Multi-partner scope with distinct band colours: compute varying atoms per colour cluster
+            # so e.g. Blue aryl bands highlight the aryl partner while Orange nucleophile bands highlight
+            # the nucleophile partner. Singleton colour clusters fall back to global MCS.
+            clusters: dict[str, list[dict]] = {}
+            for g in primary_grounded:
+                c_key = gcolors_map.get(group_by_id.get(g["id"], "")) or default_colour
+                clusters.setdefault(c_key, []).append(g)
+            global_var: dict[str, list[int]] | None = None
+            for c_key, c_items in clusters.items():
+                if len(c_items) >= 2:
+                    c_var, c_prob = _varying_atoms(c_items, extend_shared_rings=False, prune_multi_varying_hub=True)
+                    if c_var:
+                        varying.update(c_var)
+                        continue
+                if global_var is None:
+                    global_var, g_prob = _varying_atoms(primary_grounded)
+                    if g_prob:
+                        warnings.append(g_prob)
+                for g in c_items:
+                    if g["id"] in (global_var or {}):
+                        varying[g["id"]] = global_var[g["id"]]
+        else:
+            varying, problem = _varying_atoms(primary_grounded)
+            if problem:
+                warnings.append(problem)
     compiled_frags = [(Chem.MolFromSmarts(r["smarts"]), r["color"].upper(), bool(r.get("include_attaching_bond")))
                       for r in frag_rules if Chem.MolFromSmarts(r["smarts"]) is not None]
     inc_attach_var = brief.get("highlight_attaching_bond", True) is not False

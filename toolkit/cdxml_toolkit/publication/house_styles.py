@@ -163,6 +163,10 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "Boc": ("[CX3](=[OX1])[OX2][CX4]([CH3])([CH3])[CH3]", "C(=O)OC(C)(C)C", "Boc", "Boc"),
     "Bn": ("[CH2]c1[cH][cH][cH][cH][cH]1", "Cc1ccccc1", "Bn", "Bn"),
     "CO2Et": ("[CX3](=[OX1])[OX2][CH2][CH3]", "C(=O)OCC", "CO2Et", "EtO2C"),
+    "CO2tBu": ("[CX3](=[OX1])[OX2][CX4]([CH3])([CH3])[CH3]", "C(=O)OC(C)(C)C", "CO2tBu", "tBuO2C"),
+    "CO2Bn": ("[CX3](=[OX1])[OX2][CH2]c1[cH][cH][cH][cH][cH]1", "C(=O)OCc1ccccc1", "CO2Bn", "BnO2C"),
+    "CO2iPr": ("[CX3](=[OX1])[OX2][CH1]([CH3])[CH3]", "C(=O)OC(C)C", "CO2iPr", "iPrO2C"),
+    "NHEt": ("[NX3;H1][CH2][CH3]", "NCC", "NHEt", "EtHN"),
     "OAc": ("[OX2][CX3](=[OX1])[CH3]", "OC(C)=O", "OAc", "AcO"),
     "Ph": ("c1[cH][cH][cH][cH][cH]1", "c1ccccc1", "Ph", "Ph"),
     "CO2Me": ("[CX3](=[OX1])[OX2][CH3]", "C(=O)OC", "CO2Me", "MeO2C"),
@@ -219,7 +223,7 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
 }
 
 # Other spellings accepted in cards.
-GROUP_ALIASES: Mapping[str, str] = {"t-Bu": "tBu", "NPhth": "PhthN", "CO2tBu": "Boc", "n-Bu": "nBu",
+GROUP_ALIASES: Mapping[str, str] = {"t-Bu": "tBu", "NPhth": "PhthN", "n-Bu": "nBu",
                                      "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin"}
 
 

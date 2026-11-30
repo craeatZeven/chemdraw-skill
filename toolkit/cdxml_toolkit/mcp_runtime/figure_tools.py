@@ -1037,9 +1037,13 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                     bond.attrib.pop('Display', None)
                 else:
                     bond.set('Display', display)
-            fragment.set('color', color(item.get('color')))
+            frag_cidx = color(item.get('color'))
+            fragment.set('color', frag_cidx)
+            if item.get('color'):
+                for el in list(fragment.findall('n')) + list(fragment.findall('b')):
+                    el.set('color', frag_cidx)
             for run in fragment.iter('s'):
-                run.set('color', color(item.get('color')))
+                run.set('color', frag_cidx)
 
             # Validate fragment BEFORE appending MultiAttachment nodes and coordination bonds
             validations.append(validate_fragment(source, ET.tostring(fragment, encoding='unicode')))

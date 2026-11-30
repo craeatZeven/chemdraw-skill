@@ -1729,3 +1729,136 @@ def test_tiled_boxed_bands_share_rows_balance_bioactive_rows_and_endocyclic_x_ma
     assert len(x_nodes) == 1, f"Expected ring S node displaying 'X' in compound 30, got {[(n.get('Element'), ''.join(n.itertext()).strip()) for n in f30.findall('n') if n.get('Element')]}"
 
 
+def test_dual_color_partner_switching_quaternary_pose_abbrevs_and_justified_bands(tmp_path):
+    """Universal multi-partner dual-color scope (e.g. Nat. Commun. 2025 Fig. 4):
+    1) Distinct group_colors clusters compute highlight_varying per color cluster so Blue bands highlight
+       the aryl partner while Orange bands switch to highlight the entire quaternary C-nucleophile partner;
+    2) CO2tBu prints 'CO2tBu' (not 'Boc'), alongside CO2Bn, CO2iPr, and NHEt abbreviations;
+    3) Acyclic quaternary stereocenter with 1-atom conserved stubs poses the varying aryl ring straight DOWN;
+    4) row_align='justify' justifies complete single-row bands edge-to-edge even when another band has more columns."""
+    BLUE = "#0072B2"
+    ORANGE = "#E67E22"
+    DNP = "c1ccc([N+](=O)[O-])cc1[N+](=O)[O-]"
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 8.8,
+        "bond_length": 16.0,
+        "density": "compact",
+        "row_align": "justify",
+        "columns": 7,
+        "width_mm": 300,
+        "height_mm": 400,
+        "highlight_varying": True,
+        "group_colors": {
+            "para substituents": BLUE,
+            "ortho substituents": BLUE,
+            "N-heterocycles": BLUE,
+            "C-nucleophiles": ORANGE,
+        },
+        "abbreviate": ["CO2Et", "CO2Me", "CO2tBu", "CO2Bn", "CO2iPr", "NHEt", "NO2", "CN", "Ac", "CF3"],
+        "fields": [
+            {"key": "yield", "label": "", "show_label": False},
+            {"key": "ee", "label": "", "show_label": False, "optional": True},
+        ],
+        "species": [
+            # Band 1: para substituents (3 items -> complete single-row band, must justify edge-to-edge!)
+            {"id": "3", "group": "para substituents", "label": "3^a", "smiles": f"CCOC(=O)[C@](C)(C#N){DNP}", "values": {"yield": "90% IY", "ee": ">99% *e.e.*"}},
+            {"id": "6", "group": "para substituents", "label": "6", "smiles": "CCOC(=O)[C@](C)(C#N)c1ccc(C(C)=O)cc1[N+](=O)[O-]", "values": {"yield": "28% yield", "ee": "94% *e.e.*"}},
+            {"id": "7", "group": "para substituents", "label": "7", "smiles": "CCOC(=O)[C@](C)(C#N)c1ccc(C#N)cc1[N+](=O)[O-]", "values": {"yield": "68% yield", "ee": "92% *e.e.*"}},
+            # Band 2: ortho substituents with secondary by-product
+            {"id": "10", "group": "ortho substituents", "label": "10", "smiles": "CCOC(=O)[C@](C)(C#N)c1ccc([N+](=O)[O-])cc1Cl", "values": {"yield": "64% yield", "ee": ">99% *e.e.*"}},
+            {"id": "14a", "group": "ortho substituents", "label": "14a", "smiles": "CCOC(=O)[C@](C)(C#N)c1ccc([N+](=O)[O-])cc1C#N", "values": {"yield": "47% yield", "ee": ">99% *e.e.*"}},
+            {"id": "14b", "group": "ortho substituents", "label": "14b", "secondary_of": "14a", "smiles": "CC(C#N)c1ccc([N+](=O)[O-])cc1C#N", "values": {"yield": "52% yield"}},
+            # Band 3: N-heterocycles
+            {"id": "15", "group": "N-heterocycles", "label": "15", "smiles": "CCOC(=O)[C@](C)(C#N)c1ccncc1[N+](=O)[O-]", "values": {"yield": "46% yield", "ee": "97% *e.e.*"}},
+            {"id": "17a", "group": "N-heterocycles", "label": "17a", "smiles": "CCOC(=O)[C@](C)(C#N)c1cc(C(F)(F)F)ncn1", "values": {"yield": "31% yield", "ee": "35% *e.e.*"}},
+            {"id": "17b", "group": "N-heterocycles", "label": "17b", "secondary_of": "17a", "smiles": "CC(C#N)c1cc(C(F)(F)F)ncn1", "values": {"yield": "10% yield"}},
+            # Band 4: C-nucleophiles (7 items -> ORANGE highlights top nucleophile, bottom DNP stays black)
+            {"id": "19", "group": "C-nucleophiles", "label": "19", "smiles": f"CC(C)(C)OC(=O)[C@](C)(C#N){DNP}", "values": {"yield": "52% yield", "ee": "89% *e.e.*"}},
+            {"id": "20", "group": "C-nucleophiles", "label": "20", "smiles": f"O=C(OCc1ccccc1)[C@](C)(C#N){DNP}", "values": {"yield": ">99% yield", "ee": "91% *e.e.*"}},
+            {"id": "21", "group": "C-nucleophiles", "label": "21", "smiles": f"CC(C)OC(=O)[C@](C)(C#N){DNP}", "values": {"yield": "97% yield", "ee": "98% *e.e.*"}},
+            {"id": "22", "group": "C-nucleophiles", "label": "22", "smiles": f"CCNC(=O)[C@](C)(C#N){DNP}", "values": {"yield": "7% yield", "ee": "93% *e.e.*"}},
+            {"id": "23", "group": "C-nucleophiles", "label": "23", "smiles": f"CCOC(=O)[C@](CC=C)(C#N){DNP}", "values": {"yield": "96% yield", "ee": "93% *e.e.*"}},
+            {"id": "24", "group": "C-nucleophiles", "label": "24", "smiles": f"CCOC(=O)[C@](C(C)C)(C#N){DNP}", "values": {"yield": "16% yield", "ee": ">99% *e.e.*"}},
+            {"id": "25", "group": "C-nucleophiles", "label": "25", "smiles": f"CCOC(=O)[C@](c1ccccc1)(C#N){DNP}", "values": {"yield": "69% yield", "ee": "66% *e.e.*"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "dual_color_quaternary"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = _root(rep)
+    page = root.find("page")
+
+    # Map color table indices -> hex
+    col_hex = {}
+    ct = root.find("colortable")
+    if ct is not None:
+        for idx, c_el in enumerate(ct.findall("color"), 2):
+            r = round(float(c_el.get("r", "0")) * 255)
+            g = round(float(c_el.get("g", "0")) * 255)
+            b = round(float(c_el.get("b", "0")) * 255)
+            col_hex[str(idx)] = f"#{r:02X}{g:02X}{b:02X}"
+
+    def _frag_for(lbl):
+        for g in page.findall("group"):
+            if g.find("fragment") is not None and any("".join(t.itertext()).strip() == lbl for t in g.findall("t")):
+                return g.find("fragment")
+        raise AssertionError(f"Fragment for {lbl} not found")
+
+    # 1) New abbreviations: CO2tBu (not Boc!), CO2Bn, CO2iPr, NHEt
+    f19_abbr = {"".join(n.itertext()).strip() for n in _frag_for("19").findall("n") if n.get("NodeType") == "Fragment"}
+    assert f19_abbr & {"CO2tBu", "tBuO2C"}, f"Expected CO2tBu in 19, got {f19_abbr}"
+    assert "Boc" not in f19_abbr
+    f20_abbr = {"".join(n.itertext()).strip() for n in _frag_for("20").findall("n") if n.get("NodeType") == "Fragment"}
+    assert f20_abbr & {"CO2Bn", "BnO2C"}, f"Expected CO2Bn in 20, got {f20_abbr}"
+    f21_abbr = {"".join(n.itertext()).strip() for n in _frag_for("21").findall("n") if n.get("NodeType") == "Fragment"}
+    assert f21_abbr & {"CO2iPr", "iPrO2C"}, f"Expected CO2iPr in 21, got {f21_abbr}"
+    f22_abbr = {"".join(n.itertext()).strip() for n in _frag_for("22").findall("n") if n.get("NodeType") == "Fragment"}
+    assert f22_abbr & {"NHEt", "EtHN"}, f"Expected NHEt in 22, got {f22_abbr}"
+
+    # 2) Colour-cluster partner switching: 3 has blue aryl + black CO2Et; 19 has orange CO2tBu + black NO2!
+    f3 = _frag_for("3a")
+    f3_co2et = next(n for n in f3.findall("n") if "".join(n.itertext()).strip() in ("CO2Et", "EtO2C"))
+    f3_no2 = [n for n in f3.findall("n") if "".join(n.itertext()).strip() in ("NO2", "O2N")]
+    assert col_hex.get(f3_co2et.get("color"), "#000000") == "#000000", "3 CO2Et must stay black"
+    assert all(col_hex.get(n.get("color")) == BLUE for n in f3_no2), "3 aryl NO2 groups must be BLUE"
+
+    f19 = _frag_for("19")
+    f19_co2tbu = next(n for n in f19.findall("n") if "".join(n.itertext()).strip() in ("CO2tBu", "tBuO2C"))
+    f19_cn = next(n for n in f19.findall("n") if "".join(n.itertext()).strip() in ("CN", "NC"))
+    f19_no2 = [n for n in f19.findall("n") if "".join(n.itertext()).strip() in ("NO2", "O2N")]
+    assert col_hex.get(f19_co2tbu.get("color")) == ORANGE, "19 CO2tBu must be ORANGE"
+    assert col_hex.get(f19_cn.get("color")) == ORANGE, "19 quaternary nucleophile CN must be ORANGE"
+    assert all(col_hex.get(n.get("color"), "#000000") == "#000000" for n in f19_no2), "19 DNP ring NO2 must stay black"
+
+    # 3) Quaternary vertical-aryl pose: in 3, blue aryl centroid sits BELOW the quaternary carbon (y_aryl > y_cstar + 10)
+    f3_pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f3.findall("n") if n.get("p")}
+    blue_ys = [f3_pts[n.get("id")][1] for n in f3.findall("n") if col_hex.get(n.get("color")) == BLUE and n.get("id") in f3_pts]
+    black_ys = [f3_pts[n.get("id")][1] for n in f3.findall("n") if col_hex.get(n.get("color"), "#000000") == "#000000" and n.get("id") in f3_pts]
+    assert sum(blue_ys) / len(blue_ys) > sum(black_ys) / len(black_ys) + 12.0, (
+        f"Expected aryl ring BELOW quaternary cap in 3: blue_y={sum(blue_ys)/len(blue_ys):.1f}, black_y={sum(black_ys)/len(black_ys):.1f}"
+    )
+
+    # 4) Complete single-row Band 1 (3, 6, 7) justifies edge-to-edge matching Band 4's rightmost edge!
+    def _max_x(lbl):
+        f = _frag_for(lbl)
+        return max(float(n.get("p").split()[0]) for n in f.findall("n") if n.get("p"))
+
+    assert abs(_max_x("7") - _max_x("25")) < 30.0, f"Expected Band 1 (7) to justify to Band 4 (25) right edge: {_max_x('7'):.1f} vs {_max_x('25'):.1f}"
+
+    # 5) Secondary by-product 14b must paint ALL bonds and contracted abbreviations grey (#808080)
+    f14b = _frag_for("14b")
+    b14b_cols = {col_hex.get(b.get("color")) for b in f14b.findall("b")}
+    assert b14b_cols == {"#808080"}, f"Expected all bonds of secondary 14b to be grey #808080, got {b14b_cols}"
+
+    # 6) Ortho substituents across aligned vertical aryls (e.g. 10's Cl) sit consistently on the RIGHT side
+    f10 = _frag_for("10")
+    f10_pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f10.findall("n") if n.get("p")}
+    cl_node = next(n for n in f10.findall("n") if n.get("Element") == "17")
+    ring_xs = [f10_pts[n.get("id")][0] for n in f10.findall("n") if col_hex.get(n.get("color")) == BLUE and n.get("id") in f10_pts]
+    assert f10_pts[cl_node.get("id")][0] > sum(ring_xs) / len(ring_xs), "Expected 10 ortho-Cl consistently on RIGHT side"
+
+
+

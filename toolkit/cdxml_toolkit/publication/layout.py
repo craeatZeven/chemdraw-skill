@@ -349,7 +349,29 @@ def molecule_coordinates(mol, bond_length, reference=None, any_bond_order=False)
         clash_pen = 0.0 if min_d >= 0.85 * float(bond_length) else (0.85 * float(bond_length) - min_d) * 100.0
         unmatched = [i for i in range(n) if i not in mset]
         mean_unmatched_y = (sum(xy[i][1] for i in unmatched) / len(unmatched)) if unmatched else 0.0
-        return (folded, clash_pen, mean_unmatched_y), cand_mol, xy, warning
+        # When matching a vertical pendant aryl/heteroaryl ring hanging straight down from an acyclic hub,
+        # prefer the symmetric ring mapping that puts ortho substituents on the RIGHT (away from left alkyl/Me)
+        # so an entire scope keeps consistent ortho-right placement.
+        ortho_left_pen = 0.0
+        for h_i in mset:
+            ah = cand_mol.GetAtomWithIdx(h_i)
+            if ah.IsInRing():
+                continue
+            for nb_a in ah.GetNeighbors():
+                r_i = nb_a.GetIdx()
+                if not nb_a.IsInRing():
+                    continue
+                if xy[r_i][1] > xy[h_i][1] + 0.5 * float(bond_length) and abs(xy[r_i][0] - xy[h_i][0]) < 0.45 * float(bond_length):
+                    for ortho_a in nb_a.GetNeighbors():
+                        oi = ortho_a.GetIdx()
+                        if oi == h_i:
+                            continue
+                        for exo_a in ortho_a.GetNeighbors():
+                            ei = exo_a.GetIdx()
+                            if ei != r_i and not exo_a.IsInRing():
+                                if xy[ei][0] < xy[r_i][0] - 0.25 * float(bond_length):
+                                    ortho_left_pen += 1.0
+        return (folded, clash_pen, ortho_left_pen, mean_unmatched_y), cand_mol, xy, warning
 
     if reference is not None:
         mcs_kw = {'timeout': 3, 'ringMatchesRingOnly': True, 'completeRingsOnly': True}
@@ -2636,12 +2658,19 @@ def _orient_by_varying_site(dep_skel, skel_xy, records, record, spec, bond_lengt
     Always synchronizes dep_skel's conformer and recomputes Chem.WedgeMolBonds."""
     if any(len(r) == 4 for r in dep_skel.GetRingInfo().AtomRings()):
         return skel_xy
-    # Sample up to 8 diverse primary compounds across ALL groups (round-robin first/last per group)
-    # so a multi-band scope whose first band shares a benzene ring still finds the true global conserved core.
+    # Sample up to 8 diverse primary compounds across groups sharing the same accent colour cluster
+    # (or across ALL groups when there is only one colour), so multi-partner dual-colour scopes
+    # keep each partner's conserved core intact while multi-band single-colour scopes avoid benzene traps.
+    gcolors_spec = spec.get('group_colors') or {}
+    cur_grp = record.get('group') or ''
+    cur_gcol = gcolors_spec.get(cur_grp)
+    distinct_gcols = {gcolors_spec.get(r.get('group') or '') for r in records if gcolors_spec.get(r.get('group') or '')}
+    same_color_cluster = (len(distinct_gcols) >= 2 and cur_gcol is not None)
     primaries = [
         r for r in records
         if r.get('smiles') and not r.get('secondary_of') and not r.get('drawn_with')
         and r['compound_id'] != record['compound_id']
+        and (not same_color_cluster or gcolors_spec.get(r.get('group') or '') == cur_gcol)
     ]
     by_grp = {}
     for r in primaries:
@@ -2696,6 +2725,12 @@ def _orient_by_varying_site(dep_skel, skel_xy, records, record, spec, bond_lengt
         return skel_xy
 
     core_set = set(match)
+    # Prune any dangling partial-ring atoms (e.g. a single ipso ring carbon matched by completeRingsOnly)
+    # so the attachment bond is cleanly (acyclic_anchor, ring_var_root).
+    for ring_t in dep_skel.GetRingInfo().AtomRings():
+        rset = set(ring_t)
+        if (rset & core_set) and not (rset <= core_set):
+            core_set -= rset
     n = dep_skel.GetNumAtoms()
     adj = [[] for _ in range(n)]
     for b in dep_skel.GetBonds():
@@ -2733,6 +2768,48 @@ def _orient_by_varying_site(dep_skel, skel_xy, records, record, spec, bond_lengt
         return skel_xy
     flanks = [(nb, _comp_in(nb, core_set - {anchor})) for nb in core_nbs]
     pts = list(skel_xy)
+
+    # Case B: Compact acyclic quaternary/tertiary cap (all conserved flanks are 1-atom stubs, e.g. Me/CO2Et/CN)
+    # attached to a varying ring (e.g. Nat. Commun. 2025 Fig. 4). Pose anchor -> var_root straight DOWN (+90 deg)
+    # with methyl/alkyl on LEFT, ester/heteroatom stubs on RIGHT, and any ortho ring substituent on RIGHT.
+    if all(len(comp) == 1 for _, comp in flanks) and dep_skel.GetAtomWithIdx(var_root).IsInRing():
+        ax, ay = pts[anchor]
+        vx, vy = pts[var_root]
+        cur_a = math.atan2(vy - ay, vx - ax)
+        delta = math.pi / 2.0 - cur_a
+        ca, sa = math.cos(delta), math.sin(delta)
+        pts = [(ax + (px - ax) * ca - (py - ay) * sa, ay + (px - ax) * sa + (py - ay) * ca) for px, py in pts]
+        # Mirror horizontally if the simple alkyl/methyl stub sits to the right of heavier/heteroatom stubs
+        def _stub_weight(idx):
+            a = dep_skel.GetAtomWithIdx(idx)
+            slen = int(a.GetIntProp('_cdx_stub_len')) if a.HasProp('_cdx_stub_len') else 0
+            return (0 if (a.GetAtomicNum() == 6 and slen == 0) else 1, slen, a.GetAtomicNum())
+        lightest = min((nb for nb, _ in flanks), key=_stub_weight)
+        heavies = [nb for nb, _ in flanks if nb != lightest]
+        ax, ay = pts[anchor]
+        mean_hx = sum(pts[k][0] for k in heavies) / len(heavies)
+        if pts[lightest][0] > mean_hx:
+            pts = [(2.0 * ax - px, py) for px, py in pts]
+        # If the varying ring is achiral and carries an ortho substituent on the LEFT (with none on the RIGHT),
+        # reflect the varying ring across the vertical anchor -> var_root axis so ortho groups clear left Me.
+        var_comp = _comp_in(var_root, set(range(n)) - {anchor})
+        if all(dep_skel.GetAtomWithIdx(k).GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED for k in var_comp):
+            ring_exo_xs = []
+            for nb_r in adj[var_root]:
+                if nb_r == anchor:
+                    continue
+                for exo in adj[nb_r]:
+                    if exo != var_root and not dep_skel.GetAtomWithIdx(exo).IsInRing():
+                        ring_exo_xs.append(pts[exo][0] - ax)
+            if ring_exo_xs and all(dx < -0.25 * float(bond_length) for dx in ring_exo_xs):
+                for k in var_comp:
+                    pts[k] = (2.0 * ax - pts[k][0], pts[k][1])
+        scale = float(bond_length) / 1.5
+        conf = dep_skel.GetConformer()
+        for idx, (px, py) in enumerate(pts):
+            conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
+        Chem.WedgeMolBonds(dep_skel, conf)
+        return pts
 
     # 1) Rotate around anchor so anchor -> var_root points straight UP (-90 deg in y-down coords)
     ax, ay = pts[anchor]
@@ -3602,7 +3679,7 @@ def create_pages(records,spec,stage,start_index=0):
             placed_cells.append(collector)
             rx += slot_width + gap
         current['rows'].append({'cells': placed_cells, 'width': rx - gap - row_left,
-                                'top': y, 'bottom': y + row_height, 'left': row_left})
+                                'top': y, 'bottom': y + row_height, 'left': row_left, 'group': row_group})
         y += row_height + row_gap
         row_buffer.clear()
     band_layout = spec.get('band_layout', 'stacked')
@@ -3927,13 +4004,15 @@ def create_pages(records,spec,stage,start_index=0):
         # Apply horizontal row alignment (center or justify) across rows on this page.
         if row_align in ('center','justify') and page['rows']:
             max_cols=max(len(r['cells']) for r in page['rows'])
+            grp_row_counts = Counter(r.get('group') for r in page['rows'])
             for row in page['rows']:
                 r_left = row.get('left', margin)
                 extra = (page['right'] - r_left) - row['width']
                 if extra<=0.5:
                     continue
                 ncells=len(row['cells'])
-                if row_align=='justify' and ncells>=2 and ncells==max_cols:
+                is_single_row_band = bool(row.get('group')) and grp_row_counts.get(row.get('group'), 0) == 1
+                if row_align=='justify' and ncells>=2 and (ncells==max_cols or is_single_row_band):
                     step=extra/(ncells-1)
                     for idx,cinfo in enumerate(row['cells']):
                         dx=idx*step
