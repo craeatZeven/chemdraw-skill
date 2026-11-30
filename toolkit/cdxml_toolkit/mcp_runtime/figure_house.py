@@ -250,13 +250,22 @@ def measured_arrow_bonds(house: HouseStyle | None) -> float | None:
     return min(max(float(value), _ARROW_BONDS_RANGE[0]), _ARROW_BONDS_RANGE[1])
 
 
-def apply_measured_geometry(cdxml: Any, house: HouseStyle, slug: str) -> tuple[Any, list[str], list[str]]:
+def apply_measured_geometry(
+    cdxml: Any,
+    house: HouseStyle,
+    slug: str,
+    *,
+    overrides: Mapping[str, Any] | None = None,
+) -> tuple[Any, list[str], list[str]]:
     """Line width, bold width and atom-label size from the card's ``measured`` ratios.
 
     The preset fixes the bond length; the ratios measured on the published figures then set
     the bond line width, the wedge width and the atom-label size relative to it.
+    Any explicit ``overrides`` (``line_width``, ``bold_width``, ``hash_spacing``) from the
+    brief take precedence over the card's measured ratios.
     """
     measured = house.measured or {}
+    ov = overrides or {}
     root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
     bond = float(root.get("BondLength") or style_preset(slug)["attributes"]["BondLength"])
     applied: list[str] = []
@@ -267,7 +276,7 @@ def apply_measured_geometry(cdxml: Any, house: HouseStyle, slug: str) -> tuple[A
         return float(value) if isinstance(value, (int, float)) and value > 0 else None
 
     line = ratio("line_width_over_bond_length")
-    if line:
+    if line and ov.get("line_width") is None:
         width = min(max(line * bond, 0.3), 3.0)
         old = root.get("LineWidth")
         root.set("LineWidth", f"{width:.3g}")
@@ -276,9 +285,11 @@ def apply_measured_geometry(cdxml: Any, house: HouseStyle, slug: str) -> tuple[A
                 el.set("LineWidth", f"{width:.3g}")
         applied.append(f"measured.line_width={width:.3g} pt")
     bold = ratio("bold_width_over_bond_length")
-    if bold:
+    if bold and ov.get("bold_width") is None:
         root.set("BoldWidth", f"{min(max(bold * bond, 0.8), 6.0):.3g}")
         applied.append(f"measured.bold_width={root.get('BoldWidth')} pt")
+    if ov.get("hash_spacing") is not None:
+        root.set("HashSpacing", f"{float(ov['hash_spacing']):.3g}")
     cap = ratio("bond_length_over_cap_height")
     if cap:
         size = min(max(bond / cap / _CAP_HEIGHT_EM, _LABEL_SIZE_RANGE[0]), _LABEL_SIZE_RANGE[1])
@@ -1498,7 +1509,11 @@ def apply_scope_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], ho
     applied += more
     warnings += warned
     if house is not None:
-        cdxml, more, _ = apply_measured_geometry(cdxml, house, slug)
+        stroke_overrides = {
+            k: brief.get(k) for k in ("line_width", "bold_width", "hash_spacing")
+            if brief.get(k) is not None
+        }
+        cdxml, more, _ = apply_measured_geometry(cdxml, house, slug, overrides=stroke_overrides)
         applied += [a for a in more if not a.startswith("measured.arrow_length")]
     # Ensure abbreviated groups (Me/OMe/CF3) and R-group nicknames (R1/R2) match the fragment's
     # actual sibling atom-label size so cap height is uniform across every structure in the figure.

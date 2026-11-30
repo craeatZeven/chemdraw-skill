@@ -2091,8 +2091,12 @@ def test_header_placeholder_style_dot_renders_colored_circles_with_exact_readbac
     brief = {
         "kind": "scope",
         "title": "",
+        "style": "nature_portfolio",
         "font_size": 8.8,
         "bond_length": 17.5,
+        "line_width": 0.75,
+        "bold_width": 2.45,
+        "hash_spacing": 2.1,
         "density": "compact",
         "columns": 3,
         "width_mm": 260,
@@ -2164,6 +2168,11 @@ def test_header_placeholder_style_dot_renders_colored_circles_with_exact_readbac
     prod_disps = {b.get("Display") for b in hdr_frags[2].findall("b") if b.get("Display")}
     assert prod_disps & {"WedgeBegin", "WedgeEnd"}, f"Expected wedged bond on dot product, got {prod_disps}"
     assert prod_disps & {"WedgedHashBegin", "WedgedHashEnd"}, f"Expected hashed bond on dot product, got {prod_disps}"
+
+    # Explicit stroke controls (line_width, bold_width, hash_spacing) must override house-card measured ratios
+    assert abs(float(root.get("LineWidth")) - 0.75) < 0.02, f"Expected LineWidth=0.75, got {root.get('LineWidth')}"
+    assert abs(float(root.get("BoldWidth")) - 2.45) < 0.02, f"Expected BoldWidth=2.45, got {root.get('BoldWidth')}"
+    assert abs(float(root.get("HashSpacing")) - 2.1) < 0.02, f"Expected HashSpacing=2.1, got {root.get('HashSpacing')}"
 
 
 

@@ -31,8 +31,9 @@ from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manif
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
               "band_style", "band_layout", "border", "fragment_colors", "depiction_rotation", "core_mirror", "rmark_in_ring",
-              "abbreviate", "core_template", "font_size", "bond_length", "density", "label_separator", "sub_schemes",
-              "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
+              "abbreviate", "core_template", "font_size", "bond_length", "line_width", "bold_width", "hash_spacing",
+              "density", "label_separator", "sub_schemes", "note_position", "note_color", "family_layout",
+              "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale", "placeholder_style"}
 SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale", "placeholder_style"}
 HEADER_ITEM_KEYS = {
@@ -259,6 +260,9 @@ def _validate(brief: dict) -> list[str]:
         ("width_mm", 60, 400, "millimetres"),
         ("height_mm", 60, 650, "millimetres"),
         ("depiction_rotation", -360, 360, "degrees"),
+        ("line_width", 0.3, 3.0, "points"),
+        ("bold_width", 0.8, 6.0, "points"),
+        ("hash_spacing", 0.8, 5.0, "points"),
     ):
         value = brief.get(key)
         if value is not None and (
@@ -905,6 +909,9 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         style["font_size"] = float(brief["font_size"])
     if brief.get("bond_length") is not None:
         style["bond_length"] = float(brief["bond_length"])
+    for stroke_key in ("line_width", "bold_width", "hash_spacing"):
+        if brief.get(stroke_key) is not None:
+            style[stroke_key] = float(brief[stroke_key])
     card_groups = list(house.convention("abbreviate_groups") or []) if house is not None else []
     has_brief_abbrev = "abbreviate" in brief and brief.get("abbreviate") is not None
     brief_groups = list(brief.get("abbreviate") or []) if has_brief_abbrev else None
