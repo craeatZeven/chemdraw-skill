@@ -685,25 +685,25 @@
 
 ## `publication.layout`
 
-- **function**, line 4417: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
-- **function**, line 1483: `caption_runs(text, bold = False)` - (the text as it reads, runs or None) for a caption line.
-- **function**, line 4447: `check_pages(project, roots, spec)` - No public docstring in the audited version.
-- **function**, line 1604: `chemical_runs(text)` - Runs for a caption or conditions line whose formula digits are subscripts.
-- **function**, line 3140: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
+- **function**, line 4810: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
+- **function**, line 1868: `caption_runs(text, bold = False)` - (the text as it reads, runs or None) for a caption line.
+- **function**, line 4840: `check_pages(project, roots, spec)` - No public docstring in the audited version.
+- **function**, line 1989: `chemical_runs(text)` - Runs for a caption or conditions line whose formula digits are subscripts.
+- **function**, line 3531: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
 - **function**, line 29: `font_for(style, size = None, bold = False)` - No public docstring in the audited version.
-- **function**, line 1548: `footnote_runs(footer)` - Format multi-line footnotes with italic superscript leading markers and chemical subscripts.
+- **function**, line 1933: `footnote_runs(footer)` - Format multi-line footnotes with italic superscript leading markers and chemical subscripts.
 - **function**, line 59: `fragment_mol(fragment)` - No public docstring in the audited version.
-- **function**, line 1832: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
-- **function**, line 2059: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
-- **function**, line 1574: `heading_runs(text)` - A group's name with only its locants in italic: *para* substituents, *N*-heterocycles.
-- **function**, line 1687: `label_group(mol, definition, siblings = None)` - The substituent a definition names, to be drawn as its label: {label, atoms, outside}.
-- **function**, line 209: `molecule_coordinates(mol, bond_length, reference = None, any_bond_order = False)` - No public docstring in the audited version.
+- **function**, line 2217: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
+- **function**, line 2444: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
+- **function**, line 1959: `heading_runs(text)` - A group's name with only its locants in italic: *para* substituents, *N*-heterocycles.
+- **function**, line 2072: `label_group(mol, definition, siblings = None)` - The substituent a definition names, to be drawn as its label: {label, atoms, outside}.
+- **function**, line 216: `molecule_coordinates(mol, bond_length, reference = None, any_bond_order = False)` - No public docstring in the audited version.
 - **function**, line 66: `node_text(node)` - No public docstring in the audited version.
-- **function**, line 4443: `overlap(a, b)` - No public docstring in the audited version.
-- **function**, line 1642: `parse_definition(text)` - (label, {element: count}) for a definition such as "Alk = C7H15", else None.
-- **function**, line 2900: `prepare(records, spec)` - No public docstring in the audited version.
+- **function**, line 4836: `overlap(a, b)` - No public docstring in the audited version.
+- **function**, line 2027: `parse_definition(text)` - (label, {element: count}) for a definition such as "Alk = C7H15", else None.
+- **function**, line 3290: `prepare(records, spec)` - No public docstring in the audited version.
 - **function**, line 17: `style_settings(spec)` - No public docstring in the audited version.
-- **function**, line 1837: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
+- **function**, line 2222: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
 - **function**, line 42: `text_width(value, style, size = None, bold = False)` - No public docstring in the audited version.
 - **function**, line 47: `wrap(value, width, style)` - No public docstring in the audited version.
 

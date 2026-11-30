@@ -1861,4 +1861,166 @@ def test_dual_color_partner_switching_quaternary_pose_abbrevs_and_justified_band
     assert f10_pts[cl_node.get("id")][0] > sum(ring_xs) / len(ring_xs), "Expected 10 ortho-Cl consistently on RIGHT side"
 
 
+def test_acyclic_quaternary_tetrahedral_clean_up_pose_and_me_labels(tmp_path):
+    """Acyclic quaternary sp3 stereocenters above a downward aryl ring must be posed in ChemDraw's
+    Clean-Up-Structure tetrahedral projection (120-deg in-plane V-backbone: Ar down +90 deg and
+    hydrocarbon R' up-left -150 deg; acute exterior stereo pair: CO2R/CONHEt up-right ~-68 deg HASHED
+    and CN right ~-5 deg WEDGED, preserving exact (S) chirality), while tertiary achiral by-products
+    form a clean 120-deg Y-junction (-150 deg Me, -30 deg CN) and explicit 'Me' labels render cleanly."""
+    import math
+
+    BLUE = "#0072B2"
+    ORANGE = "#E67E22"
+    NUC = "CCOC(=O)[C@](C)(C#N)"
+    DNP = "c1ccc([N+](=O)[O-])cc1[N+](=O)[O-]"
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 8.8,
+        "bond_length": 17.5,
+        "density": "compact",
+        "row_align": "justify",
+        "columns": 7,
+        "width_mm": 315,
+        "height_mm": 440,
+        "highlight_varying": BLUE,
+        "group_colors": {
+            "para substituents": BLUE,
+            "ortho substituents": BLUE,
+            "C-nucleophiles": ORANGE,
+        },
+        "abbreviate": ["CO2Et", "CO2Me", "CO2tBu", "CO2Bn", "CO2iPr", "NHEt", "NO2", "CN", "Ac", "CF3", "Me"],
+        "header": {
+            "bond_scale": 1.0,
+            "substrates": [
+                {"smiles": "CCOC(=O)C(C)C#N", "color": ORANGE, "abbreviate": ["CO2Et", "CN", "Me"]},
+                {"smiles": "Fc1ccc([*:1])cc1", "color": BLUE, "abbreviate": []},
+            ],
+            "products": [
+                {"smiles": f"{NUC}c1ccc([*:1])cc1", "abbreviate": ["CO2Et", "CN", "Me"]},
+            ],
+            "above": ["eSNArase"],
+            "below": ["30 °C"],
+        },
+        "fields": [
+            {"key": "yield", "label": "", "show_label": False},
+            {"key": "ee", "label": "", "show_label": False, "optional": True},
+        ],
+        "species": [
+            {"id": "3", "group": "para substituents", "label": "3^a", "smiles": f"{NUC}{DNP}", "values": {"yield": "90%", "ee": ">99%"}},
+            {"id": "6", "group": "para substituents", "label": "6", "smiles": f"{NUC}c1ccc(C(C)=O)cc1[N+](=O)[O-]", "values": {"yield": "28%", "ee": "94%"}},
+            {"id": "14a", "group": "ortho substituents", "label": "14a", "smiles": f"{NUC}c1ccc([N+](=O)[O-])cc1C#N", "values": {"yield": "47%", "ee": ">99%"}},
+            {"id": "14b", "group": "ortho substituents", "label": "14b", "secondary_of": "14a", "smiles": "CC(C#N)c1ccc([N+](=O)[O-])cc1C#N", "values": {"yield": "52%"}},
+            {"id": "19", "group": "C-nucleophiles", "label": "19", "smiles": f"CC(C)(C)OC(=O)[C@](C)(C#N){DNP}", "values": {"yield": "52%", "ee": "89%"}},
+            {"id": "20", "group": "C-nucleophiles", "label": "20", "smiles": f"O=C(OCc1ccccc1)[C@](C)(C#N){DNP}", "values": {"yield": ">99%", "ee": "91%"}},
+            {"id": "22", "group": "C-nucleophiles", "label": "22", "smiles": f"CCNC(=O)[C@](C)(C#N){DNP}", "values": {"yield": "7%", "ee": "93%"}},
+            {"id": "23", "group": "C-nucleophiles", "label": "23", "smiles": f"CCOC(=O)[C@](CC=C)(C#N){DNP}", "values": {"yield": "96%", "ee": "93%"}},
+            {"id": "24", "group": "C-nucleophiles", "label": "24", "smiles": f"CCOC(=O)[C@](C(C)C)(C#N){DNP}", "values": {"yield": "16%", "ee": ">99%"}},
+            {"id": "25", "group": "C-nucleophiles", "label": "25", "smiles": f"CCOC(=O)[C@](c1ccccc1)(C#N){DNP}", "values": {"yield": "69%", "ee": "66%"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "quaternary_tetrahedral_me"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = _root(rep)
+    page = root.find("page")
+
+    def _frag_for(lbl):
+        for g in page.findall("group"):
+            if g.find("fragment") is not None and any("".join(t.itertext()).strip() == lbl for t in g.findall("t")):
+                return g.find("fragment")
+        raise AssertionError(f"Fragment for {lbl} not found")
+
+    def _angle_deg(p0, p1):
+        return math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0]))
+
+    def _ang_diff(a, b):
+        return abs((a - b + 180.0) % 360.0 - 180.0)
+
+    def _check_tetrahedral(frag, tag, expect_me=True):
+        nodes = {n.get("id"): n for n in frag.findall("n") if n.get("p")}
+        pts = {nid: tuple(map(float, n.get("p").split()[:2])) for nid, n in nodes.items()}
+        adj = {nid: [] for nid in nodes}
+        for b in frag.findall("b"):
+            u, v = b.get("B"), b.get("E")
+            if u in adj and v in adj:
+                adj[u].append((v, b))
+                adj[v].append((u, b))
+        # Locate the degree-4 quaternary carbon
+        quats = [
+            nid for nid, n in nodes.items()
+            if n.get("NodeType") != "Fragment" and n.get("Element", "6") == "6" and len(adj[nid]) == 4
+        ]
+        assert len(quats) == 1, f"{tag}: expected 1 quaternary carbon, got {quats}"
+        q = quats[0]
+        if expect_me:
+            me_nodes = [n for n in nodes.values() if n.get("NodeType") == "Fragment" and "".join(n.itertext()).strip() == "Me"]
+            assert me_nodes, f"{tag}: expected explicit 'Me' abbreviation node"
+        branches = []
+        for nb, b in adj[q]:
+            ang = _angle_deg(pts[q], pts[nb])
+            disp = b.get("Display")
+            # Narrow tip must start at q
+            if disp in ("WedgeBegin", "WedgedHashBegin"):
+                assert b.get("B") == q, f"{tag}: {disp} narrow tip must be at quaternary center"
+            elif disp in ("WedgeEnd", "WedgedHashEnd"):
+                assert b.get("E") == q, f"{tag}: {disp} narrow tip must be at quaternary center"
+            lbl = "".join(nodes[nb].itertext()).strip() if nodes[nb].get("NodeType") == "Fragment" else ""
+            branches.append((nb, ang, disp, lbl))
+        # Must have 1 downward (+90 deg, plain), 1 up-left (-150 deg, plain), 1 up-right (-68 deg, HASH), 1 right (-5 deg, WEDGE)
+        down_b = [br for br in branches if _ang_diff(br[1], 90.0) <= 10.0]
+        ul_b = [br for br in branches if _ang_diff(br[1], -150.0) <= 12.0]
+        ur_b = [br for br in branches if _ang_diff(br[1], -68.0) <= 14.0]
+        rt_b = [br for br in branches if _ang_diff(br[1], -5.0) <= 14.0]
+        assert len(down_b) == 1 and down_b[0][2] is None, f"{tag}: expected plain downward bond (+90°), got {branches}"
+        assert len(ul_b) == 1 and ul_b[0][2] is None, f"{tag}: expected plain up-left bond (-150°), got {branches}"
+        assert len(ur_b) == 1 and ur_b[0][2] in ("WedgedHashBegin", "WedgedHashEnd"), (
+            f"{tag}: expected HASHED up-right carbonyl/ester bond (~-68°), got {branches}"
+        )
+        assert len(rt_b) == 1 and rt_b[0][2] in ("WedgeBegin", "WedgeEnd") and rt_b[0][3] == "CN", (
+            f"{tag}: expected WEDGED right CN bond (~-5°), got {branches}"
+        )
+
+    for cid, has_me in (("3a", True), ("6", True), ("19", True), ("20", True), ("22", True), ("23", False), ("24", True), ("25", False)):
+        _check_tetrahedral(_frag_for(cid), cid, expect_me=has_me)
+
+    # Header product (3rd top-level fragment on page) must also carry tetrahedral pose + Me label
+    hdr_frags = page.findall("fragment")
+    assert len(hdr_frags) >= 3
+    _check_tetrahedral(hdr_frags[2], "header_product", expect_me=True)
+
+    # Secondary 14b must form a clean 120-deg Y-junction (Ar +90°, Me -150°, CN -30°) with explicit 'Me'
+    f14b = _frag_for("14b")
+    n14 = {n.get("id"): n for n in f14b.findall("n") if n.get("p")}
+    p14 = {nid: tuple(map(float, n.get("p").split()[:2])) for nid, n in n14.items()}
+    a14 = {nid: [] for nid in n14}
+    for b in f14b.findall("b"):
+        a14[b.get("B")].append(b.get("E"))
+        a14[b.get("E")].append(b.get("B"))
+    me14 = next((nid for nid, n in n14.items() if n.get("NodeType") == "Fragment" and "".join(n.itertext()).strip() == "Me"), None)
+    assert me14 is not None, "14b must show explicit 'Me' label"
+    hub14 = a14[me14][0]
+    ang_me = _angle_deg(p14[hub14], p14[me14])
+    cn14 = next(nb for nb in a14[hub14] if n14[nb].get("NodeType") == "Fragment" and "".join(n14[nb].itertext()).strip() == "CN")
+    ang_cn = _angle_deg(p14[hub14], p14[cn14])
+    assert _ang_diff(ang_me, -150.0) <= 12.0, f"14b Me should sit up-left (-150°), got {ang_me:.1f}°"
+    assert _ang_diff(ang_cn, -30.0) <= 12.0, f"14b CN should sit up-right (-30°), got {ang_cn:.1f}°"
+
+    # Compound 25 (which has two rings: Ph up-left and 2,4-(NO2)2Ph down) must still place ortho-NO2 on RIGHT
+    f25 = _frag_for("25")
+    n25 = {n.get("id"): n for n in f25.findall("n") if n.get("p")}
+    p25 = {nid: tuple(map(float, n.get("p").split()[:2])) for nid, n in n25.items()}
+    a25 = {nid: [] for nid in n25}
+    for b in f25.findall("b"):
+        a25[b.get("B")].append(b.get("E"))
+        a25[b.get("E")].append(b.get("B"))
+    q25 = next(nid for nid, n in n25.items() if n.get("NodeType") != "Fragment" and n.get("Element", "6") == "6" and len(a25[nid]) == 4)
+    no2_25 = [p25[nid] for nid, n in n25.items() if n.get("NodeType") == "Fragment" and "".join(n.itertext()).strip() in ("NO2", "O2N")]
+    assert len(no2_25) == 2
+    ortho_no2 = min(no2_25, key=lambda pt: pt[1])  # higher (smaller y) is ortho; lower is para
+    assert ortho_no2[0] > p25[q25][0] + 5.0, f"25 ortho-NO2 must sit on RIGHT side (x > {p25[q25][0]:.1f}), got {ortho_no2}"
+
+
+
 
