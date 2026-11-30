@@ -3711,15 +3711,31 @@ def create_pages(records,spec,stage,start_index=0):
             else:
                 row_mol_bottom = max(item['molecule_bottom'] for item in all_members)
                 row_height = max(item['height'] + row_mol_bottom - item['molecule_bottom'] for item in all_members)
+            if any(m.get('family_beside') for m in all_members):
+                mol_only_h = max(
+                    ((row_mol_bottom + (m['height'] - m['molecule_bottom'])) if not m.get('family_beside')
+                     else (row_mol_bottom + size * CELL['foot'] + cm['foot_gap']))
+                    for m in all_members
+                )
+                if row_height > mol_only_h + 12.0:
+                    v_shift = (row_height - mol_only_h) / 2.0
+                    if dy_by_id is not None:
+                        dy_by_id = {k: v + v_shift for k, v in dy_by_id.items()}
+                    else:
+                        dy_by_id = {id(m): (row_mol_bottom - m['molecule_bottom']) + v_shift for m in all_members}
+                    row_mol_bottom += v_shift
+                    if target_core_y is not None:
+                        target_core_y += v_shift
 
             opens_full = g_row[0]['band_opens']
             opens_mid = any(seg['band_opens'] for seg in g_row[1:])
+            is_comp = (spec.get('density') == 'compact')
             if not current['rows']:
-                row_top = y + size * 1.1 + 8.0
+                row_top = y + size * 1.1 + (6.0 if is_comp else 8.0)
             elif opens_full:
-                row_top = y + size * 1.2 + 16.0
+                row_top = y + size * 1.15 + (10.0 if is_comp else 16.0)
             elif opens_mid:
-                row_top = y + size * 1.2 + 10.0
+                row_top = y + size * 1.15 + (6.0 if is_comp else 10.0)
             else:
                 row_top = y
 
