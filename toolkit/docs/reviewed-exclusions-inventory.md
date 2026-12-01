@@ -424,7 +424,7 @@
 
 ## `mcp_runtime.figure_scope`
 
-- **function**, line 879: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
+- **function**, line 920: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
 
 ## `mcp_runtime.figure_table`
 
@@ -432,7 +432,7 @@
 
 ## `mcp_runtime.figure_tools`
 
-- **function**, line 1529: `compare_figure_images(reference_path: str, candidate_path: str, output_path: str) -> dict` - Compare aligned local raster previews without resizing or warping.
+- **function**, line 1563: `compare_figure_images(reference_path: str, candidate_path: str, output_path: str) -> dict` - Compare aligned local raster previews without resizing or warping.
 - **function**, line 632: `compose_chemical_figure(manifest_path: str, output_path: str) -> dict` - Compose editable CDXML using explicit point coordinates and grounded molecules.
 - **function**, line 165: `rdkit_workbench(molecules: list[dict] | str | None = None, operation: str = 'inspect', options: dict | None = None, output_path: str | None = None, **kwargs) -> dict` - Analyze and edit grounded molecules: inspect, stereoisomers, tautomers, mcs, r_groups, set_stereo, edit_structure, edit_smarts, read_wedges, depict_like, enumerate_markush.
 
@@ -704,14 +704,14 @@
 
 ## `publication.layout`
 
-- **function**, line 3220: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
-- **function**, line 3250: `check_pages(project, roots, spec)` - No public docstring in the audited version.
-- **function**, line 1757: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
+- **function**, line 3334: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
+- **function**, line 3364: `check_pages(project, roots, spec)` - No public docstring in the audited version.
+- **function**, line 1871: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
 - **function**, line 94: `fragment_mol(fragment)` - No public docstring in the audited version.
 - **function**, line 122: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
-- **function**, line 349: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
-- **function**, line 3246: `overlap(a, b)` - No public docstring in the audited version.
-- **function**, line 1494: `prepare(records, spec)` - No public docstring in the audited version.
+- **function**, line 351: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
+- **function**, line 3360: `overlap(a, b)` - No public docstring in the audited version.
+- **function**, line 1549: `prepare(records, spec)` - No public docstring in the audited version.
 - **function**, line 82: `style_settings(spec)` - No public docstring in the audited version.
 - **function**, line 127: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
 
