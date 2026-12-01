@@ -98,18 +98,53 @@ Read the report before you answer:
 
 ### Substrate-scope panel
 
-`"kind": "scope"` draws many compounds with their labels and the numbers the user gave, packed onto as many editable pages as needed:
+`"kind": "scope"` draws a complete, editable substrate-scope figure from a coordinate-free JSON brief, packed onto one or more CDXML pages with full chemical readback verification.
+
+#### Standard scope drawing workflow
+
+1. **Start from pure ACS Document 1996**: set `"style": "acs1996"` (`14.4` pt bonds, `10.0` pt Arial, `0.6` pt lines, `2.0` pt bold wedges, `2.5` pt hash spacing) without ad-hoc font/stroke overrides unless matching a specific journal sheet (`wiley`, `nature`, `rsc`, etc.).
+2. **Design the general reaction `header` first**:
+   - Mark varying sites with numbered dummies (`[*:1]`, `[*:2]`) on both substrate and product so the product anchors the entire table's orientation and color highlights.
+   - Choose placeholder formatting: `"rgroup_label_style": "formula"` for native ChemDraw subscripts (**R₁/R₂**, `face="96"`), default `"superscript"` (**R¹/R²**), or `"placeholder_style": "dot" | "badge"` (solid dot or 3D `Circle Shaded` sphere behind black `R`).
+   - For electrochemical, photochemical, or dual-catalytic arrows, declare `"arrow_badges": [{"text": "e", "color": "#336699", "style": "cycle"}, {"text": "γ", "color": "#FF6600", "style": "cycle"}]` to emit native 356° cycle-arrow badges flanked by a left stem and right arrow.
+3. **Lock series orientation with `core_exit` (never per-compound coordinate hacks)**:
+   - Set `"core_exit": "left" | "right" | "up" | "down"` whenever all products share a cyclic core with a primary varying substituent: the engine rotates the header product core onto the hexagonal grid, locks every band and compound to that exact core orientation, and unfolds elongated achiral chains (such as late-stage drug derivatives) horizontally along the exit axis.
+   - Leave `core_exit` unset for specialized scaffolds handled automatically by the mutually exclusive policy hierarchy (`allene` > `four_ring` > `acyclic_quaternary_aryl` > `acyclic_carbonyl_or_imine` > `acyclic_y_hub` > `general`).
+4. **Pick band framing, grid density, and caption layout**:
+   - `"band_style"`: `"centered_rule"` (classic ACS bold `#808080` rules split around centered bold colored headings + bottom closing rule), `"frame"` (clean open-gap rectangular frames), `"boxed"` (with soft grey heading pill; combine with `"band_layout": "tiled"` for dense stepped multi-band grids), `"overline"`, `"rule"`, or `"pill"`.
+   - Set fixed `"columns"` (`4–6`), `"density": "compact"` (dense multi-band tables) or `"balanced"` (generous breathing), and `"fields": [{"key": "yield", "label": "", "show_label": false, "inline": false}]` when bold compound numbers should stand centered on their own line above yields/dr/ee.
+   - Use `"width_mm"` / `"height_mm"` (never shrinking bonds below `14.4` pt) so wide late-stage bands pack onto one balanced full-width row (`3`-across on a `5`-column panel).
+5. **Ground chemistry, abbreviations, and families**:
+   - Supply verified canonical SMILES for every compound (use `"drawn_with"` + `"definition"` for shared Markush cells, `"secondary_of"` for grey side-by-side minor isomers/by-products).
+   - Pick intentional abbreviations: `"OMe"` contracts ethers only (leaving methyl esters intact unless `"CO2Me"` is also listed); `"MeO"` contracts both ether and ester methoxy (`MeO–C(=O)–`); equal-size ties (`CO2tBu` vs `Boc`, `COMe` vs `Ac`) follow list order; per-species `"abbreviate"` overrides the global list.
+   - Add `"highlight_varying": true | "#RRGGBB"` with `"group_colors"` for automatic per-color-cluster synthon highlighting, and optional `"fragment_colors"` for multi-color conserved synthons.
+6. **Verify natively before delivering**: confirm `ok: true`, `checks_passed: true`, `readback.status == "matched"`, and `warnings == []`, then render with `cdx.py render` and visually inspect zoomed crops for orientation consistency, wedge placement, label clearance, and typography.
 
 ```json
 {
   "kind": "scope",
-  "title": "Substrate scope",
-  "conditions": "As supplied by the user",
-  "footnotes": ["a Isolated yield."],
-  "fields": [{"key": "yield", "label": "Yield"}, {"key": "ee", "label": "ee"}],
+  "style": "acs1996",
+  "band_style": "centered_rule",
+  "core_exit": "left",
+  "rgroup_label_style": "formula",
+  "density": "compact",
+  "columns": 5,
+  "width_mm": 300,
+  "height_mm": 470,
+  "abbreviate": ["Me", "MeO", "CF3", "CN"],
+  "header": {
+    "bond_scale": 1.1,
+    "substrates": [{"smiles": "C(=C\\[*:2])/[*:1]"}],
+    "products": [{"smiles": "CC1=N[C@H]([*:1])[C@@H]([*:2])O1", "abbreviate": ["Me"]}],
+    "above": ["H2O"],
+    "arrow_badges": [
+      {"text": "e", "color": "#336699", "style": "cycle"},
+      {"text": "γ", "color": "#FF6600", "style": "cycle"}
+    ]
+  },
+  "fields": [{"key": "yield", "label": "", "show_label": false, "inline": false}],
   "species": [
-    {"id": "3a", "smiles": "Cc1ccc(cc1)C(=O)N", "label": "3a", "group": "para", "values": {"yield": "88%", "ee": "95%"}},
-    {"id": "3b", "name": "benzamide", "label": "3b", "values": {"yield": "91%"}}
+    {"id": "1", "smiles": "CC1=N[C@H](c2ccccc2)[C@@H](C)O1", "label": "1", "group": "disubstituted alkenes", "values": {"yield": "60% yield"}}
   ]
 }
 ```
