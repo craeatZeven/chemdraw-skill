@@ -2368,6 +2368,86 @@ def test_allene_scaffold_policy_frame_band_badge_placeholder_and_pinb_phth(tmp_p
     )
 
 
+def test_centered_rule_band_style_and_wide_band_equal_row_packing(tmp_path):
+    """Universal ACS 1996 scope grammar with centered-rule band dividers and wide late-stage bands:
+    1) band_style='centered_rule' emits split horizontal rules flanking each centered bold band heading
+       plus a closing bottom horizontal rule, with NO side vertical walls and NO filled pill rectangles;
+    2) Under columns=5, a band of 3 wide drug-like derivatives whose individual widths exceed 1 column
+       (span=2) but whose combined width fits inside the panel packs onto ONE balanced 3-across row
+       instead of orphaning the 3rd wide compound onto a second row."""
+    brief = {
+        "kind": "scope",
+        "style": "acs1996",
+        "title": "",
+        "band_style": "centered_rule",
+        "columns": 5,
+        "width_mm": 295,
+        "height_mm": 300,
+        "group_colors": {
+            "disubstituted alkenes": "#336699",
+            "late-stage functionalization": "#336699",
+        },
+        "abbreviate": ["Me", "OMe", "CN"],
+        "fields": [{"key": "yield", "label": "", "show_label": False, "inline": False}],
+        "species": [
+            # 5 normal-width compounds (1 row of 5)
+            {"id": "6", "group": "disubstituted alkenes", "label": "6", "smiles": "CC1=N[C@H](c2ccccc2)[C@@H](C)O1", "values": {"yield": "60% yield"}},
+            {"id": "7", "group": "disubstituted alkenes", "label": "7", "smiles": "CCC[C@H]1OC(C)=N[C@@H]1c1ccccc1", "values": {"yield": "65% yield"}},
+            {"id": "8", "group": "disubstituted alkenes", "label": "8", "smiles": "CC1=N[C@H](c2ccccc2)[C@@H](C2CCCCC2)O1", "values": {"yield": "56% yield"}},
+            {"id": "9", "group": "disubstituted alkenes", "label": "9", "smiles": "COC(=O)c1ccc([C@H]2N=C(C)O[C@@H]2C)cc1", "values": {"yield": "53% yield"}},
+            {"id": "10", "group": "disubstituted alkenes", "label": "10", "smiles": "COc1cc(Br)cc([C@H]2N=C(C)O[C@@H]2C)c1", "values": {"yield": "62% yield"}},
+            # 3 wide late-stage drug derivatives (must pack cleanly onto ONE 3-across row!)
+            {"id": "26", "group": "late-stage functionalization", "label": "26", "smiles": "CCCN(CCC)S(=O)(=O)c1ccc(C(=O)OCc2ccc(C3N=C(C)OC3(C)C)cc2)cc1", "values": {"yield": "78% yield"}},
+            {"id": "27", "group": "late-stage functionalization", "label": "27", "smiles": "CC1=NC(c2ccc(COC(=O)C(C)(C)Oc3ccc(C(=O)c4ccc(Cl)cc4)cc3)cc2)C(C)(C)O1", "values": {"yield": "75% yield"}},
+            {"id": "28", "group": "late-stage functionalization", "label": "28", "smiles": "CC1=NC(c2ccc(COC(=O)c3sc(-c4ccc(OCC(C)C)c(C#N)c4)nc3C)cc2)C(C)(C)O1", "values": {"yield": "71% yield"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "centered_rule_wide_row"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+
+    # Exactly 2 rows total (1 normal 5-col row + 1 wide 3-across row -> row_pitch length == 1)
+    pitches = rep["pages"][0]["grid"]["row_pitch"]
+    assert len(pitches) == 1, f"Expected 2 total rows (5 normal + 3 wide on one row), got {len(pitches) + 1} rows: {pitches}"
+
+    root = _root(rep)
+    page = root.find("page")
+    # Strict ACS 1996 root geometry
+    assert abs(float(root.get("BondLength")) - 14.4) < 0.05
+    assert abs(float(root.get("LineWidth")) - 0.6) < 0.02
+    assert abs(float(root.get("BoldWidth")) - 2.0) < 0.05
+    assert abs(float(root.get("LabelSize")) - 10.0) < 0.05
+
+    # centered_rule: NO filled pill rectangles and NO vertical side-wall lines
+    filled_rects = [g for g in page.findall("graphic") if g.get("GraphicType") == "Rectangle" and g.get("FillType") == "Solid"]
+    assert len(filled_rects) == 0, f"centered_rule must not emit filled pills, got {len(filled_rects)}"
+    rule_els = [
+        el for el in (*page.findall("arrow"), *page.findall("graphic"))
+        if (el.tag == "arrow" and el.get("ArrowheadHead") == "None")
+        or (el.tag == "graphic" and el.get("GraphicType") == "Line")
+    ]
+    horiz_lines = []
+    vert_lines = []
+    for el in rule_els:
+        if el.get("Tail3D") and el.get("Head3D"):
+            t_pts = list(map(float, el.get("Tail3D").split()))
+            h_pts = list(map(float, el.get("Head3D").split()))
+            x1, y1, x2, y2 = t_pts[0], t_pts[1], h_pts[0], h_pts[1]
+        elif el.get("BoundingBox"):
+            x1, y1, x2, y2 = map(float, el.get("BoundingBox").split())
+        else:
+            continue
+        if abs(y2 - y1) < 1.0 and abs(x2 - x1) > 20.0:
+            horiz_lines.append((min(x1, x2), max(x1, x2), y1))
+        elif abs(x2 - x1) < 1.0 and abs(y2 - y1) > 20.0:
+            vert_lines.append((x1, min(y1, y2), max(y1, y2)))
+    assert len(vert_lines) == 0, f"centered_rule must have no vertical side walls, got {len(vert_lines)}"
+    # 2 bands * 2 split segments + 1 closing bottom horizontal rule = 5 horizontal line segments
+    assert len(horiz_lines) == 5, f"Expected 5 horizontal rule segments (2 split band rules + 1 bottom rule), got {len(horiz_lines)}"
+
+
+
 
 
 

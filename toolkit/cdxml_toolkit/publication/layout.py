@@ -1576,22 +1576,24 @@ def prepare(records,spec):
                                     return max_w, max_h, tall_cnt
                                 orig_w, orig_h, orig_tall = _grp_max_dims(global_ref)
                                 if orig_tall >= 1 and orig_h > 9.0 * bl_f:
-                                    rot_ref = Chem.Mol(global_ref)
-                                    rconf = rot_ref.GetConformer()
-                                    # +60 deg clockwise in y-down screen coords = -60 deg in y-up RDKit coords
-                                    ang = math.radians(-60.0)
-                                    ca, sa = math.cos(ang), math.sin(ang)
-                                    rpts = [(rconf.GetAtomPosition(i).x, rconf.GetAtomPosition(i).y)
-                                            for i in range(rot_ref.GetNumAtoms())]
-                                    rcx = sum(x for x, _ in rpts) / len(rpts)
-                                    rcy = sum(y for _, y in rpts) / len(rpts)
-                                    for i, (px, py) in enumerate(rpts):
-                                        rconf.SetAtomPosition(i, (rcx + (px - rcx) * ca - (py - rcy) * sa,
-                                                                  rcy + (px - rcx) * sa + (py - rcy) * ca, 0.0))
-                                    Chem.WedgeMolBonds(rot_ref, rconf)
-                                    rot_w, rot_h, _ = _grp_max_dims(rot_ref)
-                                    if rot_h < 0.85 * orig_h and rot_w <= usable - 2.0 * size * cm['pad']:
-                                        cand_ref = rot_ref
+                                    best_h = orig_h * 0.85
+                                    for deg_try in (-60.0, 60.0):
+                                        rot_ref = Chem.Mol(global_ref)
+                                        rconf = rot_ref.GetConformer()
+                                        ang = math.radians(deg_try)
+                                        ca, sa = math.cos(ang), math.sin(ang)
+                                        rpts = [(rconf.GetAtomPosition(i).x, rconf.GetAtomPosition(i).y)
+                                                for i in range(rot_ref.GetNumAtoms())]
+                                        rcx = sum(x for x, _ in rpts) / len(rpts)
+                                        rcy = sum(y for _, y in rpts) / len(rpts)
+                                        for i, (px, py) in enumerate(rpts):
+                                            rconf.SetAtomPosition(i, (rcx + (px - rcx) * ca - (py - rcy) * sa,
+                                                                      rcy + (px - rcx) * sa + (py - rcy) * ca, 0.0))
+                                        Chem.WedgeMolBonds(rot_ref, rconf)
+                                        rot_w, rot_h, _ = _grp_max_dims(rot_ref)
+                                        if rot_h < best_h and rot_w <= usable - 2.0 * size * cm['pad']:
+                                            best_h = rot_h
+                                            cand_ref = rot_ref
                             refs[group] = cand_ref
             except Exception:
                 pass
@@ -1856,7 +1858,7 @@ def create_pages(records,spec,stage,start_index=0):
                     break
             objects+=drawn; right=max(right,header_right)
             header_info=(drawn,header_right)
-            if band_style in ('boxed', 'frame') and any(p['input']['group'] for p in prepared):
+            if band_style in ('boxed', 'frame', 'centered_rule') and any(p['input']['group'] for p in prepared):
                 top = header_bottom + size * 0.9 + 4
             else:
                 rule={'type':'line','start':[margin,header_bottom+4],'end':[width-margin,header_bottom+4],'style':'line'}
@@ -1915,7 +1917,7 @@ def create_pages(records,spec,stage,start_index=0):
                 right_edge = sub_x + text_width(sub_plain, style)
             current['right'] = max(current['right'], right_edge)
             return baseline + heading.count('\n') * size * 1.45 + size * 0.45 + (13.0 if spec.get('density') == 'balanced' else 10.0)
-        if band_style in ('boxed', 'frame'):
+        if band_style in ('boxed', 'frame', 'centered_rule'):
             if current['rows']:
                 y += 8.0
             band_top = y + size * 0.65
@@ -2109,15 +2111,16 @@ def create_pages(records,spec,stage,start_index=0):
         max_col_w=(usable-gap*(columns-1))/columns
         column_width=max_col_w
         single_cws = sorted(cw for cell, cw in cells if len(cell) == 1 and not cell[0].get('family_beside'))
-        median_cw = single_cws[len(single_cws) // 2] if single_cws else column_width
-        fit_ratio = (sum(1 for w in single_cws if w <= column_width + 0.01) / len(single_cws)) if single_cws else 0.0
+        normal_cws = [w for w in single_cws if w <= column_width + 0.01]
+        normal_median = normal_cws[len(normal_cws) // 2] if normal_cws else column_width
+        fit_ratio = (len(normal_cws) / len(single_cws)) if single_cws else 0.0
         for idx_c, (cell, cw) in enumerate(cells):
             is_wide_outlier = (
                 columns >= 2
                 and len(single_cws) >= 3
-                and median_cw <= column_width + 0.01
+                and len(normal_cws) >= 2
                 and fit_ratio >= 0.6
-                and cw > 1.25 * median_cw
+                and cw > 1.25 * normal_median
             )
             if cw <= column_width + 0.01:
                 cell_spans[idx_c] = 1
@@ -2142,6 +2145,27 @@ def create_pages(records,spec,stage,start_index=0):
                 sp = cell_spans.get(idx_c, 1)
                 if sp > 1:
                     fit_col = max(fit_col, (cw - (sp - 1) * gap) / sp)
+            # If a band of wide outliers (span > 1) fits together inside usable, keep column_width wide enough
+            # for that full-width equal-slot row without orphaning the last wide compound.
+            w_run_grp = None
+            w_run_cws = []
+            for idx_c, (cell_i, cw_i) in enumerate(cells):
+                g_i = cell_i[0]['input']['group']
+                sp_i = cell_spans.get(idx_c, 1)
+                if sp_i > 1 and (w_run_grp is None or g_i == w_run_grp):
+                    w_run_grp = g_i
+                    w_run_cws.append(cw_i)
+                else:
+                    if len(w_run_cws) >= 2:
+                        need_row_w = sum(w_run_cws) + (len(w_run_cws) - 1) * gap
+                        if need_row_w <= usable + 0.01:
+                            fit_col = max(fit_col, (need_row_w - (columns - 1) * gap) / columns)
+                    w_run_grp = g_i if sp_i > 1 else None
+                    w_run_cws = [cw_i] if sp_i > 1 else []
+            if len(w_run_cws) >= 2:
+                need_row_w = sum(w_run_cws) + (len(w_run_cws) - 1) * gap
+                if need_row_w <= usable + 0.01:
+                    fit_col = max(fit_col, (need_row_w - (columns - 1) * gap) / columns)
             column_width = min(max_col_w, max(56.0, fit_col))
 
     row_buffer = []
@@ -2235,14 +2259,28 @@ def create_pages(records,spec,stage,start_index=0):
         y = group_top
         rx = row_left
         if columns:
-            # Short rows are centered in the fixed grid, even on a page with no full row.
+            # Short rows are centered in the fixed grid; wide-outlier rows whose combined actual width fits
+            # inside the grid span the full panel equally (e.g. 3 wide late-stage drugs across a 5-col panel).
             used_span = sum(sp for _, _, sp in row_buffer)
-            rx += (columns - used_span) * (column_width + gap) / 2
-            grid_right = row_left + columns * column_width + (columns - 1) * gap
+            grid_w = columns * column_width + (columns - 1) * gap
+            wide_equal_row = (used_span > columns) and len(row_buffer) >= 2
+            if not wide_equal_row:
+                rx += (columns - used_span) * (column_width + gap) / 2
+            grid_right = row_left + grid_w
             current['right'] = max(current['right'], grid_right if cm['compact'] else (width - margin))
+        else:
+            wide_equal_row = False
+            grid_w = 0.0
         placed_cells = []
+        extra_wide_each = (
+            max(0.0, grid_w - sum(cw for _, cw, _ in row_buffer) - gap * (len(row_buffer) - 1)) / len(row_buffer)
+            if wide_equal_row else 0.0
+        )
         for cell, cell_width, span in row_buffer:
-            slot_width = (span * column_width + (span - 1) * gap) if columns else cell_width
+            if wide_equal_row:
+                slot_width = cell_width + extra_wide_each
+            else:
+                slot_width = (span * column_width + (span - 1) * gap) if columns else cell_width
             collector = {'objects': [], 'entries': []}
             qx = rx + (slot_width - cell_width) / 2
             for index, item in enumerate(cell):
@@ -2492,8 +2530,17 @@ def create_pages(records,spec,stage,start_index=0):
                 current, _, y = new_page()
                 remaining_width = _row_usable_for(current)
             cur_span = sum(sp for _, _, sp in row_buffer)
+            grid_w_avail = (columns * column_width + (columns - 1) * gap) if columns else 0.0
+            wide_band_fits = bool(
+                columns
+                and row_buffer
+                and group == row_group
+                and span > 1
+                and all(sp > 1 for _, _, sp in row_buffer)
+                and (sum(cw for _, cw, _ in row_buffer) + cell_width + len(row_buffer) * gap) <= grid_w_avail + 0.01
+            )
             if row_buffer and (group != row_group
-                               or (columns and cur_span + span > columns)
+                               or (columns and cur_span + span > columns and not wide_band_fits)
                                or (not columns and (len(row_buffer) == columns_limit or cell_width > remaining_width))):
                 flush_row()
                 remaining_width = _row_usable_for(current)
@@ -2770,41 +2817,58 @@ def create_pages(records,spec,stage,start_index=0):
             for bi, bb in enumerate(boxed):
                 next_idx = boxed[bi + 1]['first_row_idx'] if bi + 1 < len(boxed) else len(page['rows'])
                 band_rows = page['rows'][bb['first_row_idx']:next_idx]
-                bx1 = max(margin / 2, bb['left'] - margin / 2)
-                bx2 = page['width'] - margin / 2
+                if band_style == 'centered_rule':
+                    bx1 = bb['left']
+                    bx2 = page['right']
+                else:
+                    bx1 = max(margin / 2, bb['left'] - margin / 2)
+                    bx2 = page['width'] - margin / 2
                 by1 = bb['top']
                 by2 = max((r['bottom'] for r in band_rows), default=bb['baseline'] + size * 1.2) + 6.0
                 cx = (bx1 + bx2) / 2.0
                 tw = text_width(bb['name'], style, bold=True)
-                pill_pad_x = 8.0 if band_style == 'frame' else 10.0
+                pill_pad_x = 8.0 if band_style in ('frame', 'centered_rule') else 10.0
                 pill_x1 = max(bx1 + 6.0, cx - tw / 2.0 - pill_pad_x)
                 pill_x2 = min(bx2 - 6.0, cx + tw / 2.0 + pill_pad_x)
                 pill_y1 = bb['baseline'] - size * 1.05
                 pill_y2 = bb['baseline'] + size * 0.38
                 gap_l = pill_x1
                 gap_r = pill_x2
-                bcol = '#B8B8B8' if band_style == 'frame' else '#CCCCCC'
-                lw_opt = {'line_width': 1.0} if band_style == 'frame' else {}
+                bcol = '#808080' if band_style == 'centered_rule' else ('#B8B8B8' if band_style == 'frame' else '#CCCCCC')
+                lw_opt = {'line_width': 1.4} if band_style == 'centered_rule' else ({'line_width': 1.0} if band_style == 'frame' else {})
                 t_runs = [{**r, 'bold': True, **({'color': bb['color']} if bb.get('color') else {})}
                           for r in heading_runs(bb['name'])]
-                frame_objs = [
-                    {'type': 'line', 'start': [bx1, by1], 'end': [gap_l, by1], 'style': 'line', 'color': bcol, **lw_opt},
-                    {'type': 'line', 'start': [gap_r, by1], 'end': [bx2, by1], 'style': 'line', 'color': bcol, **lw_opt},
-                    {'type': 'line', 'start': [bx1, by1], 'end': [bx1, by2], 'style': 'line', 'color': bcol, **lw_opt},
-                    {'type': 'line', 'start': [bx2, by1], 'end': [bx2, by2], 'style': 'line', 'color': bcol, **lw_opt},
-                    {'type': 'line', 'start': [bx1, by2], 'end': [bx2, by2], 'style': 'line', 'color': bcol, **lw_opt},
-                ]
-                if band_style != 'frame':
+                if band_style == 'centered_rule':
+                    frame_objs = [
+                        {'type': 'line', 'start': [bx1, by1], 'end': [gap_l, by1], 'style': 'line', 'color': bcol, **lw_opt},
+                        {'type': 'line', 'start': [gap_r, by1], 'end': [bx2, by1], 'style': 'line', 'color': bcol, **lw_opt},
+                        {'type': 'text', 'text': bb['name'], 'runs': t_runs,
+                         'position': [cx, bb['baseline']], 'size': size, 'align': 'Center'},
+                    ]
+                    if bi == len(boxed) - 1:
+                        frame_objs.append(
+                            {'type': 'line', 'start': [bx1, by2], 'end': [bx2, by2], 'style': 'line', 'color': bcol, **lw_opt}
+                        )
+                        page_bottom = max(page_bottom, by2 + 2.0)
+                else:
+                    frame_objs = [
+                        {'type': 'line', 'start': [bx1, by1], 'end': [gap_l, by1], 'style': 'line', 'color': bcol, **lw_opt},
+                        {'type': 'line', 'start': [gap_r, by1], 'end': [bx2, by1], 'style': 'line', 'color': bcol, **lw_opt},
+                        {'type': 'line', 'start': [bx1, by1], 'end': [bx1, by2], 'style': 'line', 'color': bcol, **lw_opt},
+                        {'type': 'line', 'start': [bx2, by1], 'end': [bx2, by2], 'style': 'line', 'color': bcol, **lw_opt},
+                        {'type': 'line', 'start': [bx1, by2], 'end': [bx2, by2], 'style': 'line', 'color': bcol, **lw_opt},
+                    ]
+                    if band_style != 'frame':
+                        frame_objs.append(
+                            {'type': 'rectangle', 'start': [pill_x1, pill_y1], 'end': [pill_x2, pill_y2],
+                             'color': '#E6E8EC', 'fill_type': 'solid', 'round_edge': True, 'background': True}
+                        )
                     frame_objs.append(
-                        {'type': 'rectangle', 'start': [pill_x1, pill_y1], 'end': [pill_x2, pill_y2],
-                         'color': '#E6E8EC', 'fill_type': 'solid', 'round_edge': True, 'background': True}
+                        {'type': 'text', 'text': bb['name'], 'runs': t_runs,
+                         'position': [cx, bb['baseline']], 'size': size, 'align': 'Center'}
                     )
-                frame_objs.append(
-                    {'type': 'text', 'text': bb['name'], 'runs': t_runs,
-                     'position': [cx, bb['baseline']], 'size': size, 'align': 'Center'}
-                )
+                    page_bottom = max(page_bottom, by2 + 2.0)
                 page['objects'].extend(frame_objs)
-                page_bottom = max(page_bottom, by2 + 2.0)
         if page['index'] == 0 and sidebar_sep_line is not None:
             sidebar_sep_line['end'][1] = page_bottom
         if foot_lines:
