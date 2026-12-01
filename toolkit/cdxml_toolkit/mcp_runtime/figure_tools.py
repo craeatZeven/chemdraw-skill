@@ -846,6 +846,10 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                 'color': color(run.get('color', item.get('color'))),
             }).text = str(run.get('text', ''))
         full = ''.join(str(r.get('text', '')) for r in runs)
+        if item.get('line_height') is not None:
+            node.set('LineHeight', f"{float(item['line_height']):.2f}")
+        elif '\n' in full:
+            node.set('LineHeight', f'{size * 1.38:.2f}')
         width = max([len(line) for line in full.splitlines()] or [0]) * size * .6
         left = x - width / 2 if align == 'Center' else x - width if align == 'Right' else x
         remember(item, node, (left, y - size, left + width, y + size * .3))
@@ -933,7 +937,7 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                 'annotation_offsets', 'highlight_atoms', 'highlight_bonds', 'highlight_color', 'color', 'bond_displays',
                 'ring_fills', 'atom_halos', 'multi_attachments', 'crossings', 'ts_bracket',
             },
-            'text': {'position', 'text', 'runs', 'size', 'align', 'color'},
+            'text': {'position', 'text', 'runs', 'size', 'align', 'color', 'line_height'},
             'arrow': {'start', 'end', 'style', 'color', 'line_width'},
             'line': {'start', 'end', 'style', 'color', 'line_width'},
             'curve': {'points', 'color'},

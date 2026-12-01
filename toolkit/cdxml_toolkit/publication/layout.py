@@ -1013,8 +1013,9 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                 })
                 next_id += 1
         elif eff_ps == 'badge':
-            # Nature-style solid coloured circle badge with centered bold white 'R' (or custom generic nickname),
-            # keeping Element="0" Visible="no" on the underlying atom for 100% exact semantic readback.
+            # Nature-style 3D shaded glossy sphere behind a crisp black native GenericNickname 'R'
+            # (ChemDraw OvalType="Circle Shaded" FillType="Shaded" placed at low Z behind the fragment),
+            # preserving exact Element="0" readback and native ChemDraw bond trimming right up to 'R'.
             custom_idx_set = {int(k) for k in (item.get('atom_labels') or {}) if str(k).isdigit()}
             pts_f = {n.get('id'): tuple(map(float, n.get('p').split()[:2])) for n in fragment.findall('n') if n.get('p')}
             blens_f = [
@@ -1023,7 +1024,7 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                 if b.get('B') in pts_f and b.get('E') in pts_f
             ]
             avg_bl = (sum(blens_f) / len(blens_f)) if blens_f else float(root.get('BondLength') or 14.4)
-            badge_r = round(max(5.4, 0.36 * avg_bl), 2)
+            badge_r = round(max(6.4, 0.44 * avg_bl), 2)
             sibling_sizes = [
                 float(s.get('size'))
                 for n in atoms
@@ -1031,10 +1032,8 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                 for s in t.iter('s')
                 if s.get('size')
             ]
-            base_sz = (sum(sibling_sizes) / len(sibling_sizes)) if sibling_sizes else float(root.get('LabelSize') or 9.0)
-            badge_sz = round(max(7.2, min(base_sz, badge_r * 1.48)), 1)
-            white_cidx = _ensure_cdxml_color(root, '#FFFFFF') or '2'
-            max_z = max((int(el.get('Z', '0')) for el in page.iter() if str(el.get('Z', '')).isdigit()), default=0)
+            base_sz = (sum(sibling_sizes) / len(sibling_sizes)) if sibling_sizes else float(root.get('LabelSize') or 9.6)
+            black_cidx = _ensure_cdxml_color(root, '#000000') or '3'
             bond_col_by_node = {}
             for b in fragment.findall('b'):
                 bc = b.get('color')
@@ -1048,6 +1047,7 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                 and n.get('p')
             ]
             single_gen = (len(gen_nodes) == 1)
+            bg_z = 1
             for _idx_n, n in gen_nodes:
                 px, py = map(float, n.get('p').split()[:2])
                 raw_nick = (n.get('GenericNickname') or '').strip()
@@ -1057,45 +1057,46 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                     badge_lbl = raw_nick or 'R'
                 cidx = n.get('color')
                 if not cidx or cidx == '0':
-                    cidx = bond_col_by_node.get(n.get('id')) or fragment.get('color') or '3'
+                    cidx = bond_col_by_node.get(n.get('id')) or fragment.get('color') or black_cidx
+                # Keep the node as a real black GenericNickname atom so ChemDraw trims the bond up to 'R'
                 for old_t in list(n.findall('t')):
                     n.remove(old_t)
-                n.attrib.pop('NodeType', None)
-                n.attrib.pop('GenericNickname', None)
+                n.attrib.pop('Visible', None)
+                n.attrib.pop('LabelDisplay', None)
                 n.set('Element', '0')
-                n.set('Visible', 'no')
-                max_z += 1
-                x1, y1, x2, y2 = px - badge_r, py - badge_r, px + badge_r, py + badge_r
-                ET.SubElement(page, 'graphic', {
+                n.set('NodeType', 'GenericNickname')
+                n.set('GenericNickname', badge_lbl)
+                n.set('color', black_cidx)
+                t_el = ET.SubElement(n, 't', {
                     'id': str(next_id),
-                    'Z': str(max_z),
+                    'p': f'{px:.2f} {py + base_sz * 0.36:.2f}',
+                    'LabelJustification': 'Center',
+                    'LabelAlignment': 'Center',
+                    'InterpretChemically': 'no',
+                })
+                next_id += 1
+                s_el = ET.SubElement(t_el, 's', {
+                    'font': '3',
+                    'size': f'{base_sz:g}',
+                    'color': black_cidx,
+                })
+                s_el.text = badge_lbl
+                x1, y1, x2, y2 = px - badge_r, py - badge_r, px + badge_r, py + badge_r
+                sphere = ET.Element('graphic', {
+                    'id': str(next_id),
+                    'Z': str(bg_z),
                     'GraphicType': 'Oval',
-                    'OvalType': 'Circle Filled',
-                    'FillType': 'Solid',
+                    'OvalType': 'Circle Shaded',
+                    'FillType': 'Shaded',
                     'BoundingBox': f'{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}',
                     'Center3D': f'{px:.2f} {py:.2f} 0',
                     'MajorAxisEnd3D': f'{x2:.2f} {py:.2f} 0',
                     'MinorAxisEnd3D': f'{px:.2f} {y2:.2f} 0',
                     'color': cidx,
                 })
+                page.insert(0, sphere)
                 next_id += 1
-                max_z += 1
-                t_el = ET.SubElement(page, 't', {
-                    'id': str(next_id),
-                    'Z': str(max_z),
-                    'p': f'{px:.2f} {py + badge_sz * 0.36:.2f}',
-                    'Justification': 'Center',
-                    'CaptionJustification': 'Center',
-                    'InterpretChemically': 'no',
-                })
-                next_id += 1
-                s_el = ET.SubElement(t_el, 's', {
-                    'font': '3',
-                    'size': f'{badge_sz:g}',
-                    'face': '1',
-                    'color': white_cidx,
-                })
-                s_el.text = badge_lbl
+                bg_z += 1
     return next_id
 
 
@@ -1703,7 +1704,7 @@ def prepare(records,spec):
         elif len(inline)>1:
             inline=['label']  # too long for one line: each value on its own line
         joined=inline if len(inline)>1 else []
-        raw={k:(v if k in joined else _wrap_caption(v,width-12,style)) for k,v in raw.items()}
+        raw={k:(v if k in joined else _wrap_caption(v,max(24.0,width-cap_pad),style)) for k,v in raw.items()}
         texts={k:caption_runs(v,bold=k=='label')[0] for k,v in raw.items()}
         runs={k:caption_runs(v,bold=k=='label')[1] for k,v in raw.items()}
         lines=((_caption_advance('',size) if joined else 0)

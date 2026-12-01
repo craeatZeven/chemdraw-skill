@@ -2247,9 +2247,9 @@ def test_allene_scaffold_policy_frame_band_badge_placeholder_and_pinb_phth(tmp_p
             "above": ["10 mol% CrCl2", "12 mol% (*S*,*R*)-L1"],
             "below": ["blue LED, THF, rt"],
         },
-        "fields": [{"key": "perf", "label": "", "show_label": False}],
+        "fields": [{"key": "perf", "label": "", "show_label": False, "inline": False}],
         "species": [
-            {"id": "3", "group": "Aromatic aldehydes", "label": "3", "smiles": ALLENE_CORE.format(R="c1ccccc1"), "values": {"perf": "92%, 20:1 dr, 94% ee"}},
+            {"id": "3", "group": "Aromatic aldehydes", "label": "3", "smiles": ALLENE_CORE.format(R="c1ccccc1"), "values": {"perf": "92%, 20:1 dr, 94% ee\n(1.1 g, 77%, 20:1 dr, 94% ee)"}},
             {"id": "9", "group": "Aromatic aldehydes", "label": "9", "smiles": ALLENE_CORE.format(R="c1ccc(B2OC(C)(C)C(C)(C)O2)cc1"), "values": {"perf": "48%, 16:1 dr, 95% ee"}},
             {"id": "29", "group": "Aliphatic aldehydes", "label": "29", "smiles": ALLENE_CORE.format(R="CN1C(=O)c2ccccc2C1=O"), "values": {"perf": "62%, 7:1 dr, 88% ee"}},
             {"id": "40", "group": "Aliphatic aldehydes", "label": "40", "smiles": ALLENE_CORE.format(R="[C@H](Cc1ccccc1)NC(=O)OC(C)(C)C"), "values": {"perf": "62%, 1:99 dr"}},
@@ -2302,9 +2302,12 @@ def test_allene_scaffold_policy_frame_band_badge_placeholder_and_pinb_phth(tmp_p
         f"Expected hashed allene substituent on right terminus, got {[b.get('Display') for b in r_bonds]}"
     )
 
-    # 2) Central allene dot graphics present on page
-    ovals = [g for g in page.findall("graphic") if g.get("GraphicType") == "Oval" and "Filled" in (g.get("OvalType") or "")]
-    assert len(ovals) >= 4, f"Expected allene dots + header R badges, got {len(ovals)} filled ovals"
+    # 2) Central allene dot graphics + 3D shaded sphere badges present on page
+    ovals = [g for g in page.findall("graphic") if g.get("GraphicType") == "Oval"]
+    shaded_spheres = [g for g in ovals if "Shaded" in (g.get("OvalType") or "") and g.get("FillType") == "Shaded"]
+    assert len(shaded_spheres) == 2, f"Expected 2 native 3D Circle Shaded R spheres (sub1 + prod1), got {len(shaded_spheres)}"
+    filled_dots = [g for g in ovals if "Filled" in (g.get("OvalType") or "")]
+    assert len(filled_dots) >= 4, f"Expected allene center dots, got {len(filled_dots)} filled ovals"
 
     # 3) band_style='frame' has NO filled grey pill rectangles (#E6E8EC)
     filled_rects = [
@@ -2313,12 +2316,29 @@ def test_allene_scaffold_policy_frame_band_badge_placeholder_and_pinb_phth(tmp_p
     ]
     assert len(filled_rects) == 0, f"band_style='frame' must not emit filled pill rectangles, got {len(filled_rects)}"
 
-    # 4) Header badge placeholders: white 'R' text inside crimson circles + CHO on substrate 1
+    # 4) Header 3D sphere badge placeholders: black native 'R' GenericNickname centered over shaded sphere + CHO on sub1
     hdr_frags = page.findall("fragment")
     sub1_lbls = {"".join(n.itertext()).strip() for n in hdr_frags[0].findall("n") if n.get("NodeType") == "Fragment"}
     assert "CHO" in sub1_lbls, f"Expected 'CHO' abbreviation on header substrate 1, got {sub1_lbls}"
-    badge_r_ts = [t for t in page.findall("t") if "".join(t.itertext()).strip() == "R"]
-    assert len(badge_r_ts) == 2, f"Expected 2 centered badge 'R' labels (sub1 + prod1), got {len(badge_r_ts)}"
+    badge_r_nodes = [
+        n for frag in hdr_frags for n in frag.findall("n")
+        if n.get("NodeType") == "GenericNickname" and "".join(n.itertext()).strip() == "R"
+    ]
+    assert len(badge_r_nodes) == 2, f"Expected 2 native 'R' atom labels over shaded spheres (sub1 + prod1), got {len(badge_r_nodes)}"
+
+    # 4b) Multiline caption in compound 3 has explicit airy LineHeight (>= 1.3x font_size) and stacked bold label (inline=False)
+    g3 = next(g for g in page.findall("group") if g.find("fragment") is not None and any("".join(t.itertext()).strip() == "3" for t in g.findall("t")))
+    t3_lbl = next(t for t in g3.findall("t") if "".join(t.itertext()).strip() == "3")
+    t3_perf = next(t for t in g3.findall("t") if "92%" in "".join(t.itertext()))
+    assert float(t3_perf.get("p").split()[1]) > float(t3_lbl.get("p").split()[1]) + 8.0, (
+        f"Expected inline=False to place '3' on its own line above perf, got {t3_lbl.get('p')} vs {t3_perf.get('p')}"
+    )
+    assert t3_perf.get("LineHeight") is not None and float(t3_perf.get("LineHeight")) >= 8.8 * 1.30, (
+        f"Expected airy explicit LineHeight (>=11.44 pt) on multiline caption, got {t3_perf.get('LineHeight')}"
+    )
+    assert "".join(t3_perf.itertext()).count("\n") == 1, (
+        f"Expected compact 2-line perf caption without spurious orphan wrap, got {''.join(t3_perf.itertext())!r}"
+    )
 
     # 5) PinB (left-reversed Bpin) in compound 9 and Phth in compound 29
     f9_lbls = {"".join(n.itertext()).strip() for n in _frag_for("9").findall("n") if n.get("NodeType") == "Fragment"}

@@ -84,7 +84,7 @@ def _fields(brief: dict) -> tuple[list[dict], list[str]]:
             errors.append(f"Field {key}: duplicate key.")
             continue
         label = item.get("label", key)
-        for flag in ("show_label", "optional"):
+        for flag in ("show_label", "optional", "inline"):
             if flag in item and not isinstance(item[flag], bool):
                 errors.append(f"Field {key}: {flag} must be true or false.")
         # show_label false keeps a field's line unnamed even beside other fields; optional
@@ -92,7 +92,8 @@ def _fields(brief: dict) -> tuple[list[dict], list[str]]:
         fields.append({"key": key, "label": "" if label is None else str(label), "unit": item.get("unit") or None,
                        "show_label": item.get("show_label") is True, "hide_label": item.get("show_label") is False,
                        "optional": item.get("optional") is True,
-                        "format": item.get("format") or None})
+                       "inline": item.get("inline"),
+                       "format": item.get("format") or None})
     return fields, errors
 
 
@@ -632,7 +633,7 @@ def _cell_fields(fields: list[dict], notes: bool, definitions: bool = False) -> 
     cells = [{"column": columns[f["key"]], "label": "" if compact or f.get("hide_label") else f["label"],
               **({"unit": f["unit"]} if f["unit"] else {}), **({"optional": True} if f.get("optional") else {}),
               **({"format": f["format"]} if f.get("format") else {}),
-              **({"inline": True} if compact else {})}
+              **({"inline": True} if (f["inline"] if f.get("inline") is not None else compact) else {})}
              for f in fields]
     if definitions:
         cells.insert(0, {"column": DEFINITION_COLUMN, "label": "", "optional": True, "inline": True})
