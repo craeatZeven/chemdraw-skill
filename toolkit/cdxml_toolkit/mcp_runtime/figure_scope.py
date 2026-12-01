@@ -27,6 +27,7 @@ from .figure_draw import (
     _as_list, _failure, _ground, _render_png, brief_house, brief_style, style_preset_error, style_report,
 )
 from ..chemdraw.style_presets import DEFAULT_STYLE_PRESET, style_preset_as_manifest_style
+from ..publication.scope_mcs import _extend_core_by_shared_rings  # noqa: F401
 
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
@@ -458,169 +459,23 @@ def _varying_atoms(
 ) -> tuple[dict[str, list[int]], str | None]:
     """For each compound, the atoms outside the core all of them share (their SMILES indices).
 
-    The core is the maximum common substructure of every compound, matched by element and
-    bond order, whole rings only, so a ring is never split into a highlighted half.
+    Delegates to the shared ``publication.scope_mcs.find_cluster_mcs`` so accent highlighting
+    and automatic scope orientation always use identical MCS & hub-pruning rules.
     """
-    from rdkit.Chem import rdFMCS
+    from ..publication.scope_mcs import find_cluster_mcs
     mols = {g["id"]: Chem.MolFromSmiles(g["smiles"]) for g in grounded}
-    if len(mols) < 2:
-        return {}, "highlight_varying needs at least two compounds to compare."
-    found = rdFMCS.FindMCS(list(mols.values()), timeout=10, ringMatchesRingOnly=True, completeRingsOnly=True,
-                           atomCompare=rdFMCS.AtomCompare.CompareElements,
-                           bondCompare=rdFMCS.BondCompare.CompareOrder)
-    if found.canceled or found.numAtoms < 3:
-        return {}, ("highlight_varying found no core of three or more atoms that every compound shares, "
-                    "so nothing was highlighted.")
-    core = Chem.MolFromSmarts(found.smartsString)
-    core_matches = {ident: tuple(mol.GetSubstructMatch(core)) for ident, mol in mols.items()}
-    matched = {ident: set(m) for ident, m in core_matches.items()}
-    if extend_shared_rings:
-        # One awkward compound must not shrink the core for everyone: an aryl ring shared by a clear
-        # majority (two thirds) of the compounds belongs to the scaffold, so a table whose last rows
-        # are alkyl amides still highlights only the substituent of its aryl rows.
-        matched = _extend_core_by_shared_rings(mols, matched)
-    if prune_multi_varying_hub:
-        # When a colour-cluster's conserved core is a ring system plus an acyclic hub branch whose
-        # hub varies on >= 2 distinct outgoing branches across the cluster (e.g. C-nucleophile
-        # band modifying both ester CO2R and alpha-substituent R' on a quaternary C* attached to DNP),
-        # prune that multi-varying acyclic partner branch off the conserved ring core so the entire
-        # coupling partner highlights cleanly in the band colour.
-        n_core = core.GetNumAtoms()
-        for c_idx in range(n_core):
-            first_id = next(iter(mols))
-            a0 = mols[first_id].GetAtomWithIdx(core_matches[first_id][c_idx])
-            if a0.IsInRing():
-                continue
-            # Check if this acyclic core atom attaches directly to a conserved ring atom
-            ring_c_nbs = [
-                nb_c for nb_c in range(n_core)
-                if nb_c != c_idx
-                and mols[first_id].GetBondBetweenAtoms(core_matches[first_id][c_idx], core_matches[first_id][nb_c]) is not None
-                and mols[first_id].GetAtomWithIdx(core_matches[first_id][nb_c]).IsInRing()
-            ]
-            if len(ring_c_nbs) != 1:
-                continue
-            r_c = ring_c_nbs[0]
-            # Count distinct outgoing core/non-core branches from c_idx that contain any non-core atom across the cluster
-            varying_core_branches: set[int] = set()
-            has_direct_noncore = False
-            for ident, mol in mols.items():
-                keep = matched[ident]
-                h_idx = core_matches[ident][c_idx]
-                r_idx = core_matches[ident][r_c]
-                inv_map = {core_matches[ident][k]: k for k in range(n_core)}
-                for nb in mol.GetAtomWithIdx(h_idx).GetNeighbors():
-                    nb_i = nb.GetIdx()
-                    if nb_i == r_idx:
-                        continue
-                    if nb_i not in keep:
-                        has_direct_noncore = True
-                        continue
-                    # BFS in this outgoing branch (without crossing back through h_idx) to see if it reaches any non-core atom
-                    seen_b = {h_idx, nb_i}
-                    stack_b = [nb_i]
-                    reaches_var = False
-                    while stack_b:
-                        cur = stack_b.pop()
-                        for nxt in mol.GetAtomWithIdx(cur).GetNeighbors():
-                            ni = nxt.GetIdx()
-                            if ni in seen_b:
-                                continue
-                            if ni not in keep:
-                                reaches_var = True
-                                break
-                            seen_b.add(ni)
-                            stack_b.append(ni)
-                        if reaches_var:
-                            break
-                    if reaches_var and nb_i in inv_map:
-                        varying_core_branches.add(inv_map[nb_i])
-            if len(varying_core_branches) + (1 if has_direct_noncore else 0) >= 2:
-                # Prune entire acyclic substituent rooted at h_idx (on the side away from r_idx)
-                for ident, mol in mols.items():
-                    h_idx = core_matches[ident][c_idx]
-                    r_idx = core_matches[ident][r_c]
-                    drop = {h_idx}
-                    stack_d = [h_idx]
-                    while stack_d:
-                        cur = stack_d.pop()
-                        for nxt in mol.GetAtomWithIdx(cur).GetNeighbors():
-                            ni = nxt.GetIdx()
-                            if ni == r_idx or ni in drop:
-                                continue
-                            drop.add(ni)
-                            stack_d.append(ni)
-                    matched[ident] -= drop
-                break
+    matched, err = find_cluster_mcs(
+        mols,
+        extend_shared_rings=extend_shared_rings,
+        prune_multi_varying_hub=prune_multi_varying_hub,
+    )
+    if err:
+        return {}, err
     varying = {}
     for ident, mol in mols.items():
         keep = matched[ident]
         varying[ident] = [atom.GetIdx() for atom in mol.GetAtoms() if atom.GetIdx() not in keep]
     return varying, None
-
-
-def _ring_systems(mol) -> list[set[int]]:
-    """Atom index sets of a molecule's fused rings, one set per ring system."""
-    systems: list[set[int]] = []
-    for ring in mol.GetRingInfo().AtomRings():
-        merged = set(ring)
-        for other in [s for s in systems if s & merged]:
-            merged |= other
-            systems.remove(other)
-        systems.append(merged)
-    return systems
-
-
-def _ring_query(mol, atoms: set[int]):
-    """(canonical ring SMILES, query) for one ring system, independent of atom numbering."""
-    bonds = [b.GetIdx() for b in mol.GetBonds()
-             if b.GetBeginAtomIdx() in atoms and b.GetEndAtomIdx() in atoms]
-    if not bonds:
-        return None, None
-    canon = Chem.MolFragmentToSmiles(
-        mol,
-        atomsToUse=sorted(atoms),
-        bondsToUse=bonds,
-        canonical=True,
-        isomericSmiles=False,
-    )
-    if not canon:
-        return None, None
-    query = Chem.MolFromSmarts(canon)
-    return canon, (query if query is not None else True)
-
-
-def _extend_core_by_shared_rings(mols: dict, matched: dict, share: float = 2 / 3) -> dict:
-    """Add core-attached ring systems shared by most compounds to each compound's core atoms."""
-    per_mol = {}
-    for ident, mol in mols.items():
-        anchors = set(matched[ident])
-        adjacent = {b.GetOtherAtomIdx(k) for k in anchors for b in mol.GetAtomWithIdx(k).GetBonds()}
-        systems = []
-        for atoms in _ring_systems(mol):
-            if len(atoms) < 6 or not (atoms & (anchors | adjacent)):
-                continue
-            smart, query = _ring_query(mol, atoms)
-            if query is not None:
-                systems.append((atoms, smart, query))
-        per_mol[ident] = systems
-    candidates = {}
-    for systems in per_mol.values():
-        for _, smart, query in systems:
-            candidates[smart] = query
-    wanted = max(2, math.ceil(len(mols) * share))
-    shared = {smart for smart, query in candidates.items()
-              if sum(1 for systems in per_mol.values() if any(s == smart for _, s, _ in systems)) >= wanted}
-    if not shared:
-        return matched
-    out = {}
-    for ident, mol in mols.items():
-        keep = set(matched[ident])
-        for atoms, smart, _ in per_mol[ident]:
-            if smart in shared:
-                keep |= atoms
-        out[ident] = keep
-    return out
 
 
 def _resolve_group_colors(brief: dict, house: Any) -> dict[str, str]:
@@ -669,19 +524,17 @@ def _highlight_brief(
         primary_grounded = [g for g in grounded if g["id"] not in secondary_ids]
         group_by_id = {str(e["id"]): _text(e.get("group")) for e in brief.get("species") or [] if isinstance(e, dict)}
         gcolors_map = group_colors or {}
-        distinct_cols = {gcolors_map.get(group_by_id.get(g["id"], "")) for g in primary_grounded if gcolors_map.get(group_by_id.get(g["id"], ""))}
-        if len(distinct_cols) >= 2:
+        from ..publication.scope_mcs import partition_color_clusters
+        tagged = [{**g, "group": group_by_id.get(g["id"], "")} for g in primary_grounded]
+        clusters = partition_color_clusters(tagged, gcolors_map, default_colour)
+        if len(clusters) >= 2:
             # Multi-partner scope with distinct band colours: compute varying atoms per colour cluster
             # so e.g. Blue aryl bands highlight the aryl partner while Orange nucleophile bands highlight
             # the nucleophile partner. Singleton colour clusters fall back to global MCS.
-            clusters: dict[str, list[dict]] = {}
-            for g in primary_grounded:
-                c_key = gcolors_map.get(group_by_id.get(g["id"], "")) or default_colour
-                clusters.setdefault(c_key, []).append(g)
             global_var: dict[str, list[int]] | None = None
-            for c_key, c_items in clusters.items():
+            for c_items in clusters.values():
                 if len(c_items) >= 2:
-                    c_var, c_prob = _varying_atoms(c_items, extend_shared_rings=False, prune_multi_varying_hub=True)
+                    c_var, _c_prob = _varying_atoms(c_items, extend_shared_rings=False, prune_multi_varying_hub=True)
                     if c_var:
                         varying.update(c_var)
                         continue

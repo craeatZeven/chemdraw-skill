@@ -112,7 +112,7 @@ def resolve_profile(profile: str) -> dict[str, Any]:
             settings['LineWidth'] = float(f'{min(max(float(line) * bond, 0.3), 3.0):.3g}')
         bold = measured.get('bold_width_over_bond_length')
         if isinstance(bold, (int, float)) and bold > 0:
-            settings['BoldWidth'] = float(f'{min(max(float(bold) * bond, 0.8), 6.0):.3g}')
+            settings['BoldWidth'] = float(f'{min(max(min(float(bold), 0.18) * bond, 0.8), 6.0):.3g}')
         cap = measured.get('bond_length_over_cap_height')
         if isinstance(cap, (int, float)) and cap > 0:
             settings['LabelSize'] = float(f'{min(max(bond / float(cap) / 0.716, 6.0), 14.0):.3g}')

@@ -1,0 +1,40 @@
+# Scope Figure Engine — Architecture & Rule Precedence
+
+`draw_figure(kind="scope")` turns a declarative, coordinate-free chemistry brief into native editable ChemDraw CDXML pages with full roundtrip chemical verification (`validate_fragment` + `document_inventory`). To prevent pose heuristics, highlighting, typography, and page-packing rules from conflicting as new reaction classes are added, the engine is split into four orthogonal layers with explicit precedence contracts.
+
+## 1. Module Boundaries
+
+| Layer | Module | Responsibility |
+|---|---|---|
+| **1. Single-molecule 2D geometry & stereo** | `cdxml_toolkit/publication/depiction_pose.py` | Abbreviation skeletonization, 2D coordinate generation & Kabsch alignment, mutually exclusive scaffold policy posing (`classify_scaffold_policy`), clash resolution, and RDKit-verified tetrahedral wedge/hash `bond_displays`. |
+| **2. Shared MCS & partner-cluster analysis** | `cdxml_toolkit/publication/scope_mcs.py` | Single source of truth for colour-cluster partitioning (`partition_color_clusters`), partial-ring pruning (`prune_partial_ring_atoms`), and cluster MCS core discovery (`find_cluster_mcs`) consumed by both highlighting (`figure_scope.py`) and orientation (`layout.py`). |
+| **3. Typography, rich text & Markush parsing** | `cdxml_toolkit/publication/caption_format.py` | Arial font metrics, inline rich-text runs (`^a` superscript, `_{N}` subscript, `*italic*`, `{#RRGGBB:...}` color, automatic formula digit subscripts), cell metrics, and `label_group` Markush substituent matching. |
+| **4. Header, grid packing & native CDXML assembly** | `cdxml_toolkit/publication/layout.py` & `mcp_runtime/figure_scope.py` | General reaction headers & `sub_schemes` (including `placeholder_style: "dot"`), fixed/variable/tiled-boxed grids, `drawn_with` families, `secondary_of` grey by-products, and layout/chemistry page checks. |
+
+`publication/layout.py` re-exports the moved helpers for backward compatibility with existing callers and tests.
+
+## 2. Mutually Exclusive 2D Scaffold Policy (`classify_scaffold_policy`)
+
+Independent 2D depictions pass through a single precedence-ordered classifier so specialized scaffold rules never fight each other on hybrid molecules (for example, a β-lactam carrying an acyclic quaternary stereocenter):
+
+1. **`four_ring`** — Any molecule with a 4-membered ring (β-lactam, β-lactone, cyclobutane): orthogonal 0°/90° ring edges, C2=O top-right, N1/O1 bottom-right, regular 108° fused 4–5 pentagons, and 4-ring geminal fan-out. Acyclic quaternary regularization is skipped when a 4-ring is present.
+2. **`acyclic_quaternary_aryl`** — A single chiral/polar acyclic `sp³` quaternary center bonded to a ring (and no 4-ring): primary aryl/heteroaryl ring straight down (`+90°`, ortho substituents right), Clean-Up-Structure tetrahedral projection (`R'` up-left `-150°` in-plane, carbonyl/ester/amide up-right `-68°`, nitrile/polar right `-5°`), and RDKit MolBlock-verified wedge/hash `bond_displays` on the exterior pair.
+3. **`acyclic_carbonyl_or_imine`** — 0-ring single acyclic `C=O` (pointing straight up `-90°`) or `C=N` (horizontal `0°`).
+4. **`acyclic_y_hub`** — 0-ring compact `sp³` tertiary Y-hub (e.g. `Me–CH(CO2Et)(CN)` or `[*:2]C([*:3])[*:4]`): upright symmetric 120° Y (`-150°`, `-30°`, `+90°`).
+5. **`general`** — Standard RDKit/CoordGen depiction with generic rotatable-ring, zigzag, and crowded terminal-leaf cleanup.
+
+## 3. Shared Highlighting & Orientation Contract
+
+- When `group_colors` defines two or more distinct band accent colours, `partition_color_clusters` partitions primary compounds by band colour once for both `figure_scope._highlight_brief` and `layout._orient_by_varying_site`.
+- Multi-varying acyclic hubs attached to a conserved ring (such as a C-nucleophile cluster varying both ester and α-substituent on a quaternary carbon) are pruned cleanly by `find_cluster_mcs(..., prune_multi_varying_hub=True)` so the entire coupling partner highlights in the band colour.
+- Partial-ring atoms matched by RDKit `completeRingsOnly=True` are stripped consistently via `prune_partial_ring_atoms`.
+
+## 4. Style, Stroke, Abbreviation & Layout Precedence
+
+- **Stroke & style precedence**: Explicit brief fields (`font_size`, `bond_length`, `line_width`, `bold_width`, `hash_spacing`) > House-style card measured ratios > ChemDraw stock `.cds` preset.
+- **Measured wedge ceiling**: `figure_house.apply_measured_geometry` caps raster-measured `bold_width_over_bond_length` at `0.18` (stock ACS 1996 / Nature / Wiley presets sit at `0.13–0.16`), preventing anti-aliased literature crops from producing overly thick wedges while still honoring explicit brief `bold_width` overrides (`0.8–6.0` pt).
+- **Abbreviation priority**: Contractions run in descending SMARTS heavy-atom count, with equal-atom-count ties (e.g. `CO2tBu` vs `Boc`, `COMe` vs `Ac`) broken strictly by the user's declared `abbreviate` list order.
+- **Cross-feature layout combinations**:
+  - `sidebar_group` takes precedence over `band_layout="tiled"` (sidebar splits the canvas vertically, so tiled horizontal row-sharing is disabled automatically).
+  - `band_layout="tiled"` (under `band_style="boxed"` with fixed `columns`) takes precedence over `row_align="center" | "justify"` so cells stay locked inside their stepped orthogonal box columns.
+  - Reaction `+` signs in headers and `secondary_of` pairs render at `max(1.45 * font_size, 12.0)` pt and sit optically centered between flanking structures.

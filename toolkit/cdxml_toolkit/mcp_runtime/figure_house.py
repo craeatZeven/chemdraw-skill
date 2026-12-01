@@ -286,7 +286,11 @@ def apply_measured_geometry(
         applied.append(f"measured.line_width={width:.3g} pt")
     bold = ratio("bold_width_over_bond_length")
     if bold and ov.get("bold_width") is None:
-        root.set("BoldWidth", f"{min(max(bold * bond, 0.8), 6.0):.3g}")
+        # Cap raster-measured wedge ratios at ChemDraw's publication ceiling (0.18 * BondLength;
+        # stock ACS 1996 / Nature / Wiley sheets sit at 0.13-0.16) so anti-aliased crops never
+        # bloat wedges to > 4 pt; explicit brief bold_width overrides remain unrestricted up to 6 pt.
+        eff_bold = min(bold, 0.18) * bond
+        root.set("BoldWidth", f"{min(max(eff_bold, 0.8), 6.0):.3g}")
         applied.append(f"measured.bold_width={root.get('BoldWidth')} pt")
     if ov.get("hash_spacing") is not None:
         root.set("HashSpacing", f"{float(ov['hash_spacing']):.3g}")

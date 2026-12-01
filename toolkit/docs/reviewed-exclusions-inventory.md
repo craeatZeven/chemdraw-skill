@@ -382,31 +382,31 @@
 ## `mcp_runtime.figure_house`
 
 - **function**, line 78: `add_highlight_fills(brief: dict, grounded: list[dict], house: HouseStyle | None) -> str | None` - Ask the ring_fills decoration for the largest ring of each final product.
-- **function**, line 944: `apply_captions_and_title(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Captions under species, then the panel label and title above the whole figure.
-- **function**, line 319: `apply_figure_type_conventions(cdxml: Any, house: HouseStyle, figure_type: str, slug: str) -> tuple[Any, list[str], list[str]]` - Apply a card's ``figure_types`` section to a styled drawing; (cdxml, applied, skipped).
-- **function**, line 1245: `apply_fragment_overlays(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - A dashed outline around one fragment in every structure that carries it.
-- **function**, line 1359: `apply_generic_rings(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Draw each species' generic rings: a dashed open arc through two bonded atoms that stands for an unspecified ring fused there (BJOC 22-125 scheme 4), on every drawing of it.
-- **function**, line 371: `apply_house_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle) -> tuple[Any, list[str], list[str], list[str]]` - Edit the drawn scheme; returns (cdxml, applied, skipped reasons, warnings).
+- **function**, line 948: `apply_captions_and_title(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Captions under species, then the panel label and title above the whole figure.
+- **function**, line 323: `apply_figure_type_conventions(cdxml: Any, house: HouseStyle, figure_type: str, slug: str) -> tuple[Any, list[str], list[str]]` - Apply a card's ``figure_types`` section to a styled drawing; (cdxml, applied, skipped).
+- **function**, line 1249: `apply_fragment_overlays(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - A dashed outline around one fragment in every structure that carries it.
+- **function**, line 1363: `apply_generic_rings(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Draw each species' generic rings: a dashed open arc through two bonded atoms that stands for an unspecified ring fused there (BJOC 22-125 scheme 4), on every drawing of it.
+- **function**, line 375: `apply_house_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle) -> tuple[Any, list[str], list[str], list[str]]` - Edit the drawn scheme; returns (cdxml, applied, skipped reasons, warnings).
 - **function**, line 253: `apply_measured_geometry(cdxml: Any, house: HouseStyle, slug: str, *, overrides: Mapping[str, Any] | None = None) -> tuple[Any, list[str], list[str]]` - Line width, bold width and atom-label size from the card's ``measured`` ratios.
-- **function**, line 1465: `apply_scope_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle | None, slug: str) -> tuple[Any, list[str], list[str], list[str]]` - A scope page already in its preset: compound-number face and colour, the brief's species colours and abbreviations (the card's abbreviate_groups too), then the measured geometry.
-- **function**, line 985: `apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str]]` - A frame (solid, dashed or rounded) and/or a fill behind each species that asks for one.
-- **function**, line 706: `apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle | None = None) -> tuple[Any, list[str], list[str]]` - The brief's own colours, disconnections, abbreviations and condition-text runs; returns (cdxml, applied, warnings).
-- **function**, line 1105: `charge_symbol_clearance(root: ET.Element) -> list[tuple[str, float]]` - (symbol id, its clearance in pt) for every charge symbol of a page: the least distance from its circle to any text box (its own atom's label included), bond or other symbol.
-- **function**, line 1120: `clear_charge_symbols(cdxml: Any) -> tuple[Any, int, list[str]]` - Move every charge symbol that sits under 3 pt from a text, bond or other symbol to the nearest spot round its atom that clears them all, at most CHARGE_MOVE beyond where it was. Returns (page, how many moved, ids of symbols that could not be cleared).
-- **function**, line 570: `condition_line_errors(line: Any, where: str) -> list[str]` - A condition line is text, a run {text, color?, bold?, italic?} or a list of runs.
-- **function**, line 589: `condition_text(line: Any) -> str` - The plain text of a condition line.
+- **function**, line 1469: `apply_scope_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle | None, slug: str) -> tuple[Any, list[str], list[str], list[str]]` - A scope page already in its preset: compound-number face and colour, the brief's species colours and abbreviations (the card's abbreviate_groups too), then the measured geometry.
+- **function**, line 989: `apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str]]` - A frame (solid, dashed or rounded) and/or a fill behind each species that asks for one.
+- **function**, line 710: `apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle | None = None) -> tuple[Any, list[str], list[str]]` - The brief's own colours, disconnections, abbreviations and condition-text runs; returns (cdxml, applied, warnings).
+- **function**, line 1109: `charge_symbol_clearance(root: ET.Element) -> list[tuple[str, float]]` - (symbol id, its clearance in pt) for every charge symbol of a page: the least distance from its circle to any text box (its own atom's label included), bond or other symbol.
+- **function**, line 1124: `clear_charge_symbols(cdxml: Any) -> tuple[Any, int, list[str]]` - Move every charge symbol that sits under 3 pt from a text, bond or other symbol to the nearest spot round its atom that clears them all, at most CHARGE_MOVE beyond where it was. Returns (page, how many moved, ids of symbols that could not be cleared).
+- **function**, line 574: `condition_line_errors(line: Any, where: str) -> list[str]` - A condition line is text, a run {text, color?, bold?, italic?} or a list of runs.
+- **function**, line 593: `condition_text(line: Any) -> str` - The plain text of a condition line.
 - **function**, line 68: `final_products(brief: Mapping) -> list[str]` - No public docstring in the audited version.
 - **function**, line 39: `format_yield(text: str, template: str | None) -> str` - ``template`` filled with the number of a yield such as "85%"; other text is kept.
-- **function**, line 1295: `generic_ring_errors(entry: Mapping) -> list[str]` - Problems with a species' generic rings, for the brief check.
-- **function**, line 1339: `generic_ring_marks(entry: Mapping, smiles: str) -> list[dict]` - [{atoms, shape "ring", away, members}] for a species' generic rings, checked against its SMILES: both atoms exist and are bonded. ``away`` are the atoms beside them, which the ring is drawn away from.
+- **function**, line 1299: `generic_ring_errors(entry: Mapping) -> list[str]` - Problems with a species' generic rings, for the brief check.
+- **function**, line 1343: `generic_ring_marks(entry: Mapping, smiles: str) -> list[dict]` - [{atoms, shape "ring", away, members}] for a species' generic rings, checked against its SMILES: both atoms exist and are bonded. ``away`` are the atoms beside them, which the ring is drawn away from.
 - **function**, line 245: `measured_arrow_bonds(house: HouseStyle | None) -> float | None` - The shortest arrow in bond lengths from the card's measurements, or None.
-- **function**, line 1411: `merge_duplicate_fonts(page_text: str) -> tuple[str, int]` - Point document defaults and runs at one declaration per face.
-- **function**, line 1179: `overlay_errors(brief: Mapping, species_ids: set[str]) -> list[str]` - Problems with the brief's overlays, for the brief check.
-- **function**, line 1210: `overlay_matches(brief: Mapping, grounded: list[dict]) -> tuple[dict[str, list[dict]], list[str]]` - The atoms each overlay marks, by species: {id: [{atoms, shape, fragment}]}, and warnings.
-- **function**, line 1446: `paint_header_marks(cdxml: Any, color: str) -> tuple[Any, int]` - Colour the R marks of a scope's general reaction like what varies in the grid below (BJOC 22-127 scheme 2: R¹ and R² in red over red substituents). Marks are generic nodes outside every compound group; the R and its raised number are both painted. Returns the page and how many marks were painted.
-- **function**, line 865: `panel_errors(brief: Mapping) -> list[str]` - Problems with the title, panel label, captions and boxes of a brief.
-- **function**, line 1171: `record_errors(brief: dict) -> list[str]` - provenance is free text (the article, its SI, how the structures were checked).
-- **function**, line 523: `species_style_errors(entry: Mapping) -> list[str]` - Problems with a species' colour, abbreviation and disconnection keys, for the brief check.
+- **function**, line 1415: `merge_duplicate_fonts(page_text: str) -> tuple[str, int]` - Point document defaults and runs at one declaration per face.
+- **function**, line 1183: `overlay_errors(brief: Mapping, species_ids: set[str]) -> list[str]` - Problems with the brief's overlays, for the brief check.
+- **function**, line 1214: `overlay_matches(brief: Mapping, grounded: list[dict]) -> tuple[dict[str, list[dict]], list[str]]` - The atoms each overlay marks, by species: {id: [{atoms, shape, fragment}]}, and warnings.
+- **function**, line 1450: `paint_header_marks(cdxml: Any, color: str) -> tuple[Any, int]` - Colour the R marks of a scope's general reaction like what varies in the grid below (BJOC 22-127 scheme 2: R¹ and R² in red over red substituents). Marks are generic nodes outside every compound group; the R and its raised number are both painted. Returns the page and how many marks were painted.
+- **function**, line 869: `panel_errors(brief: Mapping) -> list[str]` - Problems with the title, panel label, captions and boxes of a brief.
+- **function**, line 1175: `record_errors(brief: dict) -> list[str]` - provenance is free text (the article, its SI, how the structures were checked).
+- **function**, line 527: `species_style_errors(entry: Mapping) -> list[str]` - Problems with a species' colour, abbreviation and disconnection keys, for the brief check.
 - **function**, line 59: `split_conditions(above: list[str], below: list[str], house: HouseStyle | None) -> tuple[list, list]` - No public docstring in the audited version.
 - **function**, line 47: `step_yield(step: Mapping, house: HouseStyle | None) -> str | None` - The yield text drawn under the arrow, or None when the house style moves it.
 
@@ -424,7 +424,7 @@
 
 ## `mcp_runtime.figure_scope`
 
-- **function**, line 1010: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
+- **function**, line 863: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
 
 ## `mcp_runtime.figure_table`
 
@@ -659,6 +659,19 @@
 - **function**, line 64: `overlay_curve_points(points: list[tuple[float, float]], shape: str = 'circle', radius: float | None = None) -> str` - CurvePoints of a closed outline around ``points``.
 - **function**, line 170: `sample_curve(points: str, per_segment: int = 8) -> list[tuple[float, float]]` - Points along an open (in, anchor, out) curve, as ChemDraw draws it.
 
+## `publication.caption_format`
+
+- **function**, line 254: `caption_runs(text, bold = False)` - (the text as it reads, runs or None) for a caption line.
+- **function**, line 375: `chemical_runs(text)` - Runs for a caption or conditions line whose formula digits are subscripts.
+- **function**, line 10: `font_for(style, size = None, bold = False)` - No public docstring in the audited version.
+- **function**, line 319: `footnote_runs(footer)` - Format multi-line footnotes with italic superscript leading markers and chemical subscripts.
+- **function**, line 345: `heading_runs(text)` - A group's name with only its locants in italic: *para* substituents, *N*-heterocycles.
+- **function**, line 458: `label_group(mol, definition, siblings = None)` - The substituent a definition names, to be drawn as its label: {label, atoms, outside}.
+- **function**, line 40: `node_text(node)` - No public docstring in the audited version.
+- **function**, line 413: `parse_definition(text)` - (label, {element: count}) for a definition such as "Alk = C7H15", else None.
+- **function**, line 23: `text_width(value, style, size = None, bold = False)` - No public docstring in the audited version.
+- **function**, line 28: `wrap(value, width, style)` - No public docstring in the audited version.
+
 ## `publication.data`
 
 - **function**, line 191: `field_text(record, field)` - No public docstring in the audited version.
@@ -667,6 +680,11 @@
 - **function**, line 11: `sha256(path)` - No public docstring in the audited version.
 - **function**, line 36: `table_rows(path, sheet = None)` - No public docstring in the audited version.
 - **function**, line 205: `write_json(path, value)` - No public docstring in the audited version.
+
+## `publication.depiction_pose`
+
+- **function**, line 18: `classify_scaffold_policy(mol) -> str` - Return the mutually exclusive canonical 2D scaffold pose policy for ``mol``.
+- **function**, line 248: `molecule_coordinates(mol, bond_length, reference = None, any_bond_order = False)` - No public docstring in the audited version.
 
 ## `publication.house_styles`
 
@@ -685,31 +703,26 @@
 
 ## `publication.layout`
 
-- **function**, line 4961: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
-- **function**, line 1942: `caption_runs(text, bold = False)` - (the text as it reads, runs or None) for a caption line.
-- **function**, line 4991: `check_pages(project, roots, spec)` - No public docstring in the audited version.
-- **function**, line 2063: `chemical_runs(text)` - Runs for a caption or conditions line whose formula digits are subscripts.
-- **function**, line 3680: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
-- **function**, line 29: `font_for(style, size = None, bold = False)` - No public docstring in the audited version.
-- **function**, line 2007: `footnote_runs(footer)` - Format multi-line footnotes with italic superscript leading markers and chemical subscripts.
-- **function**, line 59: `fragment_mol(fragment)` - No public docstring in the audited version.
-- **function**, line 2291: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
-- **function**, line 2518: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
-- **function**, line 2033: `heading_runs(text)` - A group's name with only its locants in italic: *para* substituents, *N*-heterocycles.
-- **function**, line 2146: `label_group(mol, definition, siblings = None)` - The substituent a definition names, to be drawn as its label: {label, atoms, outside}.
-- **function**, line 216: `molecule_coordinates(mol, bond_length, reference = None, any_bond_order = False)` - No public docstring in the audited version.
-- **function**, line 66: `node_text(node)` - No public docstring in the audited version.
-- **function**, line 4987: `overlap(a, b)` - No public docstring in the audited version.
-- **function**, line 2101: `parse_definition(text)` - (label, {element: count}) for a definition such as "Alk = C7H15", else None.
-- **function**, line 3439: `prepare(records, spec)` - No public docstring in the audited version.
-- **function**, line 17: `style_settings(spec)` - No public docstring in the audited version.
-- **function**, line 2296: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
-- **function**, line 42: `text_width(value, style, size = None, bold = False)` - No public docstring in the audited version.
-- **function**, line 47: `wrap(value, width, style)` - No public docstring in the audited version.
+- **function**, line 2782: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
+- **function**, line 2812: `check_pages(project, roots, spec)` - No public docstring in the audited version.
+- **function**, line 1500: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
+- **function**, line 92: `fragment_mol(fragment)` - No public docstring in the audited version.
+- **function**, line 120: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
+- **function**, line 347: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
+- **function**, line 2808: `overlap(a, b)` - No public docstring in the audited version.
+- **function**, line 1259: `prepare(records, spec)` - No public docstring in the audited version.
+- **function**, line 80: `style_settings(spec)` - No public docstring in the audited version.
+- **function**, line 125: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
 
 ## `publication.palettes`
 
 - **function**, line 208: `resolve_palette(name_or_style: Any) -> dict[str, Any]` - Return a semantic palette dict for a palette name, preset, or HouseStyle.
+
+## `publication.scope_mcs`
+
+- **function**, line 122: `find_cluster_mcs(mols: Mapping[str, Any], *, extend_shared_rings: bool = True, prune_multi_varying_hub: bool = False, bond_compare = rdFMCS.BondCompare.CompareOrder, timeout: int = 10) -> tuple[dict[str, set[int]], str | None]` - Compute conserved core atom index sets across a cluster of RDKit ``Mol`` objects.
+- **function**, line 16: `partition_color_clusters(entries: Sequence[Mapping[str, Any]], group_colors: Mapping[str, str] | None, default_color: str, *, group_key: str = 'group') -> dict[str, list[Mapping[str, Any]]]` - Group primary scope entries by their band accent colour when 2+ distinct band colours exist.
+- **function**, line 43: `prune_partial_ring_atoms(mol, core_set: set[int]) -> set[int]` - Strip any partial-ring atom(s) matched outside a complete ring (e.g. a single ipso ring atom attached to an acyclic hub under RDKit ``completeRingsOnly=True``).
 
 ## `publication.update`
 

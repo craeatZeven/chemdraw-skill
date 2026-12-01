@@ -26,7 +26,7 @@ python -m cdxml_toolkit.mcp_runtime --transport streamable-http  # network servi
 
 ## Tool reference
 
-Read `docs/mcp-tools.md` for all generated signatures. The sections below
+Read `docs/mcp-tools.md` for all generated signatures, and [scope-layout-architecture.md](scope-layout-architecture.md) for the four-layer `draw_figure(kind="scope")` architecture and rule-precedence contracts. The sections below
 describe the compatible core tools.
 
 ### resolve_name
