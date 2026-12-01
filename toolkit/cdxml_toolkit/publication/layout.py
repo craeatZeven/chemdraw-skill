@@ -269,6 +269,8 @@ def _shift_obj_x(obj, dx):
     elif t in ('arrow', 'line', 'rectangle'):
         obj['start'] = [obj['start'][0] + dx, obj['start'][1]]
         obj['end'] = [obj['end'][0] + dx, obj['end'][1]]
+    elif t == 'cycle_arrow':
+        obj['center'] = [obj['center'][0] + dx, obj['center'][1]]
 
 
 def _template_mol(tpl):
@@ -531,8 +533,11 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
     alongs = [shape(i, 'alongside', fallback_ref=prod_ref) for i in header.get('alongside', [])]
     above = [caption_runs(t) for t in header.get('above', [])]
     below = [caption_runs(t) for t in header.get('below', [])]
+    arrow_badges = header.get('arrow_badges') or []
+    badge_radii = [round(float(b.get('radius') or (size * 0.955)), 2) for b in arrow_badges]
+    max_badge_r = max(badge_radii, default=0.0)
     line = size * 1.48
-    above_h = len(above) * line + 6
+    above_h = len(above) * line + (max_badge_r + 8.0 if arrow_badges else 6.0)
     tallest = max(s['h'] for s in subs + prods + alongs)
     rxn_tallest = max((s['h'] for s in subs + prods), default=tallest)
     mid = top + max(tallest / 2 + gap, above_h + 6)
@@ -540,7 +545,11 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
     # alongside targets (e.g. Thienamycin beside 3an); decouple only when an alongside target is >2.2x taller.
     unified_labels = (not alongs) or (tallest <= 2.20 * rxn_tallest)
     rxn_label_y = mid + (tallest if unified_labels else rxn_tallest) / 2 + gap * (0.65 if alongs and unified_labels else 0.90) + size
-    arrow_len = max([text_width(p, style) for p, _ in above + below] + [4.8 * style['bond_length']]) + 14
+    badge_gap = 3.2
+    stem_l, stem_r, badge_edge_pad = 15.0, 16.5, 3.8
+    badges_total_w = (sum(2.0 * r for r in badge_radii) + badge_gap * max(0, len(badge_radii) - 1)) if arrow_badges else 0.0
+    min_arrow_w = (stem_l + stem_r + 2.0 * badge_edge_pad + badges_total_w) if arrow_badges else (4.8 * style['bond_length'] + 14.0)
+    arrow_len = max([text_width(p, style) + 14.0 for p, _ in above + below] + [min_arrow_w])
     objects = []; x = left; bottom = mid
     hidden_marks = {}
 
@@ -625,12 +634,58 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
             x += gap
         molecule(s, f'{key_prefix}{i}')
     start = x; end = x + arrow_len
-    objects.append({'type': 'arrow', 'start': [start, mid], 'end': [end, mid]})
+    if arrow_badges:
+        # Split reaction arrow: left stem + centered cycle/circle badges + right full-head arrow
+        center_x = (start + end) / 2.0
+        b_left = center_x - badges_total_w / 2.0
+        b_right = center_x + badges_total_w / 2.0
+        objects.append({'type': 'line', 'start': [start, mid], 'end': [b_left - badge_edge_pad, mid], 'style': 'line'})
+        bx_cur = b_left
+        for bd, br in zip(arrow_badges, badge_radii):
+            bcx = bx_cur + br
+            bcol = bd.get('color') or '#336699'
+            bstyle = bd.get('style') or 'cycle'
+            if bstyle == 'circle':
+                objects.append({
+                    'type': 'ellipse',
+                    'start': [bcx - br, mid - br],
+                    'end': [bcx + br, mid + br],
+                    'color': bcol,
+                    'fill_type': 'none',
+                })
+            else:
+                objects.append({
+                    'type': 'cycle_arrow',
+                    'center': [bcx, mid],
+                    'radius': br,
+                    'color': bcol,
+                    'line_width': 1.14,
+                    'angular_size': -355.8,
+                })
+            plain_b, runs_b = caption_runs(bd['text'])
+            if runs_b:
+                runs_b = [{**r, 'color': bcol} for r in runs_b]
+            objects.append({
+                'type': 'text',
+                'text': plain_b,
+                'align': 'Center',
+                'size': size,
+                'color': bcol,
+                'position': [bcx, mid + size * 0.34],
+                **({'runs': runs_b} if runs_b else {}),
+            })
+            bx_cur += 2.0 * br + badge_gap
+        objects.append({'type': 'arrow', 'start': [b_right + badge_edge_pad, mid], 'end': [end, mid], 'style': 'forward'})
+        bottom = max(bottom, mid + max_badge_r + 4.0)
+    else:
+        objects.append({'type': 'arrow', 'start': [start, mid], 'end': [end, mid]})
+    above_base = mid - (max_badge_r + 7.0 if arrow_badges else 6.0) - size * 0.25
     for n, (plain, runs) in enumerate(reversed(above)):
         objects.append({'type': 'text', 'text': plain, 'align': 'Center', 'size': size,
-                        'position': [(start + end) / 2, mid - 6 - n * line - size * 0.25], **({'runs': runs} if runs else {})})
+                        'position': [(start + end) / 2, above_base - n * line], **({'runs': runs} if runs else {})})
+    below_base = mid + (max_badge_r + 6.0 if arrow_badges else 6.0) + size * 0.90
     for n, (plain, runs) in enumerate(below):
-        by_pos = mid + 6 + size * 0.90 + n * line
+        by_pos = below_base + n * line
         objects.append({'type': 'text', 'text': plain, 'align': 'Center', 'size': size,
                         'position': [(start + end) / 2, by_pos], **({'runs': runs} if runs else {})})
         bottom = max(bottom, by_pos + size * 0.35)
@@ -1499,6 +1554,18 @@ def prepare(records,spec):
     refs={}; global_ref=None; prepared=[]; warnings=[]
     tpl_mol=_template_mol(spec['core_template']) if spec.get('core_template') else None
     core_exit = spec.get('core_exit')
+    cs_bridge = None
+    if spec.get('clean_up'):
+        import os as _os
+        if _os.environ.get('CHEMDRAW_OFFLINE') == '1':
+            warnings.append({'compound_id': 'scope', 'message': 'clean_up requested while CHEMDRAW_OFFLINE=1; using built-in 2D geometry'})
+        else:
+            try:
+                from ..chemdraw.chemscript_bridge import ChemScriptBridge
+                cs_bridge = ChemScriptBridge()
+            except Exception as _cs_exc:
+                warnings.append({'compound_id': 'scope', 'message': f'clean_up requested, but ChemScript runtime is unavailable ({_cs_exc}); using built-in 2D geometry'})
+                cs_bridge = None
     if core_exit and tpl_mol is None:
         hdr = spec.get('header') or {}
         hdr_prods = hdr.get('products') or []
@@ -1625,6 +1692,48 @@ def prepare(records,spec):
         dep_skel, skel_xy, warning = molecule_coordinates(
             skel_mol, style['bond_length'], refs.get(group), **({'exit_dir': core_exit} if core_exit else {}),
         )
+        if cs_bridge is not None and not _find_bicyclo221_cages(skel_mol):
+            try:
+                cleaned_xml = cs_bridge.smiles_to_cdxml(Chem.MolToSmiles(skel_mol))
+                cleaned_root = ET.fromstring(cleaned_xml)
+                c_frag = cleaned_root.find('.//fragment')
+                if c_frag is not None:
+                    c_mol = fragment_mol(c_frag)
+                    if c_mol is not None and c_mol.GetNumAtoms() == skel_mol.GetNumAtoms():
+                        match = c_mol.GetSubstructMatch(skel_mol)
+                        if len(match) == skel_mol.GetNumAtoms():
+                            c_nodes = c_frag.findall('n')
+                            c_pts_raw = [tuple(map(float, c_nodes[i].get('p').split()[:2])) for i in match]
+                            # Rescale ChemScript coords to target bond_length and Kabsch-lock back to skel_xy
+                            c_bls = [
+                                math.hypot(c_pts_raw[b.GetBeginAtomIdx()][0] - c_pts_raw[b.GetEndAtomIdx()][0],
+                                           c_pts_raw[b.GetBeginAtomIdx()][1] - c_pts_raw[b.GetEndAtomIdx()][1])
+                                for b in skel_mol.GetBonds()
+                            ]
+                            c_avg = (sum(c_bls) / len(c_bls)) if c_bls else float(style['bond_length'])
+                            if c_avg > 1e-3:
+                                sf = float(style['bond_length']) / c_avg
+                                c_pts = [(px * sf, py * sf) for px, py in c_pts_raw]
+                                ref_align_idx = list(range(skel_mol.GetNumAtoms()))
+                                if refs.get(group) is not None:
+                                    xm = rdFMCS.FindMCS([refs[group], skel_mol], timeout=2, ringMatchesRingOnly=True, completeRingsOnly=True)
+                                    if not xm.canceled and xm.numAtoms >= 3:
+                                        xq = Chem.MolFromSmarts(xm.smartsString)
+                                        if xq is not None:
+                                            mm = skel_mol.GetSubstructMatch(xq)
+                                            if len(mm) >= 3:
+                                                ref_align_idx = list(mm)
+                                aligned_c, reflected_c, _ = _kabsch_align_2d(
+                                    c_pts, ref_align_idx, [skel_xy[k] for k in ref_align_idx], allow_reflection=False,
+                                )
+                                if not reflected_c:
+                                    skel_xy = aligned_c
+                                    sc_u = float(style['bond_length']) / 1.5
+                                    conf_c = dep_skel.GetConformer()
+                                    for idx_c, (px, py) in enumerate(skel_xy):
+                                        conf_c.SetAtomPosition(idx_c, (px / sc_u, -py / sc_u, 0.0))
+            except Exception:
+                pass
         if (group not in refs and tpl_mol is None and not ref_id
                 and not spec.get('core_mirror') and not float(spec.get('depiction_rotation') or 0)):
             skel_xy = _orient_by_varying_site(dep_skel, skel_xy, records, record, spec, style['bond_length'])
@@ -1751,6 +1860,11 @@ def prepare(records,spec):
                          'caption':caption,'caption_width':max([_line_width(joined,texts,style,runs,line_join=line_join)]+
                                                               [text_width(v,style) for k,v in texts.items() if k not in joined]),
                          'width':width,'height':height,'molecule_bottom':max(y for x,y in coords)})
+    if cs_bridge is not None:
+        try:
+            cs_bridge.close()
+        except Exception:
+            pass
     return prepared,warnings
 
 

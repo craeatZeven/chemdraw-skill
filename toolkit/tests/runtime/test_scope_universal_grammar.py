@@ -2728,6 +2728,79 @@ def test_bridged_norbornene_macrocycle_zigzag_and_fused_ring_wedge_preference(tm
         assert len(o_wedges) == 1, f"{cid}: expected C5 stereo wedge on short 5-ring C-O bond, got {len(o_wedges)}"
 
 
+def test_header_arrow_badges_and_cleanup_graceful_fallback(tmp_path):
+    """Universal header arrow_badges (native ChemDraw circular arc arrows + centered symbols)
+    and opt-in clean_up graceful fallback when offline/ChemScript unavailable:
+    1) header.arrow_badges=[{'text': 'e', 'color': '#336699'}, {'text': 'γ', 'color': '#FF6600'}]
+       emits a split reaction arrow: left stem line + 2 native circular arc arrows
+       (<arrow AngularSize='-355.8'>) with centered colored badge text + right full-head arrow,
+       with zero lint warnings and exact chemical readback;
+    2) clean_up=True is accepted by the schema and falls back cleanly with an honest warning
+       under CHEMDRAW_OFFLINE=1 (and invokes ChemScript cleanup + Kabsch lock when available)."""
+    brief = {
+        "kind": "scope",
+        "style": "acs1996",
+        "title": "",
+        "density": "compact",
+        "band_style": "centered_rule",
+        "core_exit": "left",
+        "rgroup_label_style": "formula",
+        "clean_up": True,
+        "columns": 2,
+        "width_mm": 180,
+        "height_mm": 220,
+        "group_colors": {"scope": "#336699"},
+        "abbreviate": ["Me"],
+        "header": {
+            "bond_scale": 1.1,
+            "substrates": [{"smiles": "C(=C\\[*:2])/[*:1]"}],
+            "products": [{"smiles": "CC1=N[C@H]([*:1])[C@@H]([*:2])O1", "abbreviate": ["Me"]}],
+            "above": ["H2O"],
+            "below": [],
+            "arrow_badges": [
+                {"text": "e", "color": "#336699", "style": "cycle"},
+                {"text": "\u03b3", "color": "#FF6600", "style": "cycle"},
+            ],
+        },
+        "fields": [{"key": "yield", "label": "", "show_label": False, "inline": False}],
+        "species": [
+            {"id": "6", "group": "scope", "label": "6", "smiles": "CC1=N[C@H](c2ccccc2)[C@@H](C)O1", "values": {"yield": "60% yield"}},
+            {"id": "7", "group": "scope", "label": "7", "smiles": "CCC[C@H]1OC(C)=N[C@@H]1c1ccccc1", "values": {"yield": "65% yield"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "arrow_badges_cleanup"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    # Offline clean_up reports an honest fallback warning without failing
+    assert any("clean_up" in str(w) for w in (rep.get("warnings") or [])), rep.get("warnings")
+
+    root = _root(rep)
+    page = root.find("page")
+    arc_arrows = [el for el in page.findall("arrow") if el.get("AngularSize") and abs(float(el.get("AngularSize"))) > 300.0]
+    assert len(arc_arrows) == 2, f"Expected 2 native circular cycle arc arrows, got {len(arc_arrows)}"
+    for arc in arc_arrows:
+        assert arc.get("Center3D") and arc.get("MajorAxisEnd3D") and arc.get("MinorAxisEnd3D")
+        assert arc.get("ArrowheadHead") == "Full"
+    # Verify both badge texts ('e' and 'γ') sit centered inside their respective arc arrows
+    texts = {("".join(t.itertext()).strip()): tuple(map(float, t.get("p").split()[:2])) for t in page.findall("t") if t.get("p")}
+    assert "e" in texts and "\u03b3" in texts, f"Expected 'e' and 'γ' badge texts, got {list(texts)}"
+    for sym, arc in zip(("e", "\u03b3"), arc_arrows):
+        cx, cy = map(float, arc.get("Center3D").split()[:2])
+        tx, ty = texts[sym]
+        assert abs(tx - cx) < 2.5 and abs(ty - cy) < 6.0, f"Badge {sym!r} not centered in arc: text={(tx, ty)}, center={(cx, cy)}"
+    # Verify left stem (headless straight arrow) + right full-head straight arrow flank the two badges
+    hdr_y = float(arc_arrows[0].get("Center3D").split()[1])
+    straight_hdr = [
+        el for el in page.findall("arrow")
+        if not el.get("AngularSize") and el.get("Tail3D") and abs(float(el.get("Tail3D").split()[1]) - hdr_y) < 3.0
+    ]
+    assert len(straight_hdr) == 2, f"Expected left stem + right full-head arrow flanking badges, got {len(straight_hdr)}"
+    assert any(el.get("ArrowheadHead") == "None" for el in straight_hdr)
+    assert any(el.get("ArrowheadHead") == "Full" for el in straight_hdr)
+
+
+
 
 
 

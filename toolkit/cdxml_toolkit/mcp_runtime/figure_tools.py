@@ -939,6 +939,7 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
             },
             'text': {'position', 'text', 'runs', 'size', 'align', 'color', 'line_height'},
             'arrow': {'start', 'end', 'style', 'color', 'line_width'},
+            'cycle_arrow': {'center', 'radius', 'color', 'line_width', 'angular_size'},
             'line': {'start', 'end', 'style', 'color', 'line_width'},
             'curve': {'points', 'color'},
             'electron_arrow': {'points', 'color', 'electrons'},
@@ -1258,6 +1259,39 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                     raise ValueError('Arrow length must be nonzero')
                 sx, sy = -dy / length * 4, dx / length * 4
                 arrow((end[0] + sx, end[1] + sy), (start[0] + sx, start[1] + sy), True)
+            remember(item, node)
+        elif kind == 'cycle_arrow':
+            cx, cy = _point(item['center'])
+            rad = float(item.get('radius', 9.55))
+            if rad <= 0:
+                raise ValueError('cycle_arrow radius must be positive')
+            ang_sz = float(item.get('angular_size', -355.8))
+            lw = str(item['line_width']) if item.get('line_width') is not None else '1.14'
+            # Place arrowhead near +15 deg (4 o'clock) with a tiny 4.2 deg gap to the tail for a crisp cycle icon.
+            head_deg = 15.0
+            tail_deg = head_deg - (ang_sz + 360.0) if ang_sz < 0 else head_deg - (ang_sz - 360.0)
+            hx = cx + rad * math.cos(math.radians(head_deg))
+            hy = cy + rad * math.sin(math.radians(head_deg))
+            tx = cx + rad * math.cos(math.radians(tail_deg))
+            ty = cy + rad * math.sin(math.radians(tail_deg))
+            node = ET.SubElement(page, 'arrow', {
+                'id': uid(),
+                'BoundingBox': f'{cx - rad - 1.2:.2f} {cy - rad - 1.2:.2f} {cx + rad + 1.2:.2f} {cy + rad + 1.2:.2f}',
+                'color': color(item.get('color')),
+                'LineWidth': lw,
+                'FillType': 'None',
+                'ArrowheadType': 'Solid',
+                'ArrowheadHead': 'Full',
+                'HeadSize': '800',
+                'ArrowheadCenterSize': '700',
+                'ArrowheadWidth': '200',
+                'AngularSize': f'{ang_sz:.1f}',
+                'Head3D': f'{hx:.2f} {hy:.2f} 0',
+                'Tail3D': f'{tx:.2f} {ty:.2f} 0',
+                'Center3D': f'{cx:.2f} {cy:.2f} 0',
+                'MajorAxisEnd3D': f'{cx + rad:.2f} {cy:.2f} 0',
+                'MinorAxisEnd3D': f'{cx:.2f} {cy + rad:.2f} 0',
+            })
             remember(item, node)
         elif kind in ('curve', 'electron_arrow'):
             points = [_point(x) for x in item['points']]

@@ -32,11 +32,15 @@ from ..publication.scope_mcs import _extend_core_by_shared_rings  # noqa: F401
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
               "band_style", "band_layout", "border", "fragment_colors", "depiction_rotation", "core_mirror", "core_exit",
-              "rgroup_label_style", "rmark_in_ring", "abbreviate", "core_template", "font_size", "bond_length",
-              "line_width", "bold_width", "hash_spacing", "allene_stereo", "density", "label_separator", "sub_schemes",
-              "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
-HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale", "placeholder_style"}
-SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale", "placeholder_style"}
+              "rgroup_label_style", "clean_up", "rmark_in_ring", "abbreviate", "core_template", "font_size",
+              "bond_length", "line_width", "bold_width", "hash_spacing", "allene_stereo", "density", "label_separator",
+              "sub_schemes", "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles",
+              "band_divider"}
+HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale", "placeholder_style", "arrow_badges"}
+SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale", "placeholder_style",
+                   "arrow_badges"}
+ARROW_BADGE_KEYS = {"text", "color", "style", "radius"}
+ARROW_BADGE_STYLES = ("cycle", "circle")
 HEADER_ITEM_KEYS = {
     "smiles", "name", "label", "color", "rotation", "coords", "flip_x", "flip_y",
     "atom_labels", "atom_colors", "bond_colors", "abbreviate", "placeholder_style",
@@ -113,6 +117,30 @@ def _header_errors(header, *, prefix: str = "header", allowed_keys: set[str] | N
         errors.append(f"{prefix}.title must be a string.")
     if header.get("placeholder_style") is not None and header.get("placeholder_style") not in PLACEHOLDER_STYLES:
         errors.append(f"{prefix}.placeholder_style must be one of {list(PLACEHOLDER_STYLES)}.")
+    if header.get("arrow_badges") is not None:
+        badges = header["arrow_badges"]
+        if not isinstance(badges, list) or not badges or len(badges) > 4:
+            errors.append(f"{prefix}.arrow_badges must be a list of 1 to 4 {{text, color?, style?, radius?}} objects.")
+        else:
+            for bi, bd in enumerate(badges, 1):
+                if not isinstance(bd, dict):
+                    errors.append(f"{prefix}.arrow_badges[{bi}] must be an object.")
+                    continue
+                b_unk = sorted(set(bd) - ARROW_BADGE_KEYS)
+                if b_unk:
+                    errors.append(f"{prefix}.arrow_badges[{bi}] has unknown keys {b_unk}.")
+                if not isinstance(bd.get("text"), str) or not bd["text"].strip():
+                    errors.append(f"{prefix}.arrow_badges[{bi}] needs non-empty text.")
+                if bd.get("color") is not None and not (isinstance(bd["color"], str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", bd["color"])):
+                    errors.append(f"{prefix}.arrow_badges[{bi}].color must be a hex colour like #336699.")
+                if bd.get("style") is not None and bd["style"] not in ARROW_BADGE_STYLES:
+                    errors.append(f"{prefix}.arrow_badges[{bi}].style must be one of {list(ARROW_BADGE_STYLES)}.")
+                if bd.get("radius") is not None and (
+                    isinstance(bd["radius"], bool)
+                    or not isinstance(bd["radius"], (int, float))
+                    or not (5.0 <= float(bd["radius"]) <= 24.0)
+                ):
+                    errors.append(f"{prefix}.arrow_badges[{bi}].radius must be a number from 5 to 24 points.")
     for side in ("substrates", "products", *optional_sides):
         items = header.get(side)
         if side in optional_sides and items is None:
@@ -297,6 +325,8 @@ def _validate(brief: dict) -> list[str]:
     rg_style = brief.get("rgroup_label_style")
     if rg_style is not None and rg_style not in RGROUP_LABEL_STYLES:
         errors.append(f"rgroup_label_style must be one of {list(RGROUP_LABEL_STYLES)}.")
+    if brief.get("clean_up") is not None and not isinstance(brief["clean_up"], bool):
+        errors.append("clean_up must be true or false.")
     band_layout = brief.get("band_layout")
     if band_layout is not None and band_layout not in BAND_LAYOUTS:
         errors.append(f"band_layout must be one of {list(BAND_LAYOUTS)}.")
@@ -662,6 +692,16 @@ def _ground_header(header: dict | None, *, default_abbreviate: list[str] | None 
         out["bond_scale"] = float(header["bond_scale"])
     if header.get("placeholder_style") is not None:
         out["placeholder_style"] = str(header["placeholder_style"])
+    if header.get("arrow_badges"):
+        out["arrow_badges"] = [
+            {
+                "text": str(bd["text"]).strip(),
+                **({"color": bd["color"].upper()} if bd.get("color") else {}),
+                **({"style": str(bd["style"])} if bd.get("style") else {}),
+                **({"radius": float(bd["radius"])} if bd.get("radius") is not None else {}),
+            }
+            for bd in header["arrow_badges"]
+        ]
     errors: list[str] = []
     sides = ("substrates", "products", "alongside") if include_alongside else ("substrates", "products")
     for side in sides:
@@ -834,6 +874,7 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         **({"allene_stereo": brief["allene_stereo"]} if brief.get("allene_stereo") is not None else {}),
         **({"core_exit": brief["core_exit"]} if brief.get("core_exit") is not None else {}),
         **({"rgroup_label_style": brief["rgroup_label_style"]} if brief.get("rgroup_label_style") is not None else {}),
+        **({"clean_up": bool(brief["clean_up"])} if brief.get("clean_up") else {}),
         **({"border": brief["border"]} if brief.get("border") else {}),
         **({"note_position": brief["note_position"]} if brief.get("note_position") else {}),
         **({"note_color": brief["note_color"]} if brief.get("note_color") else {}),
