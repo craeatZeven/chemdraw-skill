@@ -1,0 +1,440 @@
+"""TDD tests for universal mechanism & catalytic-cycle upgrades.
+
+Covers:
+1. Unified species features in kind="mechanism" (color, atom_colors, bond_colors, abbreviate,
+   orientation, caption, box, ts_bracket, ring_fills, atom_halos, panel_label, label_face,
+   styled condition runs).
+2. Universal dashed_bonds (existing bond Display="Dash", partial_double Display2="Dash",
+   non-bonded forming/breaking dashed curve) with preserved chemical readback.
+3. Universal atom_badges (solid circle and rounded-box catalyst/metal badges) with preserved
+   chemical readback.
+4. TS-bracket bounding clearance (no clipping of heteroatom labels or adjacent arrows).
+"""
+from __future__ import annotations
+
+import math
+import xml.etree.ElementTree as ET
+
+import pytest
+
+from cdxml_toolkit.mcp_runtime.figure_draw import draw_figure
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    monkeypatch.setenv("CHEMDRAW_OFFLINE", "1")
+
+
+def _root(report):
+    return ET.parse(report["output_path"]).getroot()
+
+
+def _point(value):
+    x, y, *_ = map(float, value.split())
+    return x, y
+
+
+def _curves(root):
+    out = []
+    for arrow in root.iter("arrow"):
+        if not arrow.get("AngularSize"):
+            continue
+        tail, head = _point(arrow.get("Tail3D")), _point(arrow.get("Head3D"))
+        ends = [tail, head] if arrow.get("ArrowheadHead", "None") != "None" else [head, tail]
+        out.append((arrow, ends))
+    return out
+
+
+def test_mechanism_supports_species_color_abbreviate_box_caption_and_bold_labels(tmp_path):
+    brief = {
+        "kind": "mechanism",
+        "label_face": "bold",
+        "panel_label": "a",
+        "title": "Nucleophilic addition",
+        "species": [
+            {
+                "id": "ester",
+                "smiles": "COC(=O)c1ccccc1",
+                "label": "1",
+                "caption": "substrate",
+                "abbreviate": ["Ph"],
+                "atom_colors": [{"atoms": [2, 3], "color": "#D55E00"}],
+            },
+            {"id": "hyd", "smiles": "[OH-]", "color": "#0072B2"},
+            {
+                "id": "tet",
+                "smiles": "COC([O-])(O)c1ccccc1",
+                "label": "2",
+                "box": {"color": "#1F4E9E", "rounded": True},
+                "abbreviate": ["Ph"],
+            },
+        ],
+        "steps": [
+            {
+                "substrates": ["ester", "hyd"],
+                "products": ["tet"],
+                "above": [{"text": "H2O", "color": "#0072B2", "bold": True}],
+                "moves": [
+                    {"from": {"species": "hyd", "atom": 0}, "to": {"species": "ester", "atom": 2}},
+                    {"from": {"species": "ester", "bond": [2, 3]}, "to": {"species": "ester", "atom": 3}},
+                ],
+            }
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "mech_rich.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+
+    root = _root(report)
+    # Abbreviated Ph group created as a nested Fragment node
+    frag_nodes = [n for n in root.iter("n") if n.get("NodeType") == "Fragment"]
+    assert len(frag_nodes) >= 2
+    # Bold compound number labels ("1" and "2" carry bold bit 1 in face)
+    label_faces = []
+    for t in root.find("page").findall("t"):
+        txt = "".join(t.itertext()).strip()
+        if txt in ("1", "2"):
+            s = t.find("s")
+            assert s is not None
+            label_faces.append(int(s.get("face", "0")) & 1)
+    assert label_faces == [1, 1]
+    # Box graphic emitted for product "2"
+    rects = [g for g in root.iter("graphic") if g.get("GraphicType") == "Rectangle"]
+    assert len(rects) == 1
+    assert rects[0].get("RectangleType") == "RoundEdge"
+    # Caption and panel label present
+    texts = ["".join(t.itertext()).strip() for t in root.find("page").findall("t")]
+    assert any("substrate" in txt for txt in texts)
+    assert any("a" in txt and "Nucleophilic addition" in txt for txt in texts)
+
+
+def test_mechanism_orientation_flips_structure_before_curved_arrows_are_routed(tmp_path):
+    base = {
+        "kind": "mechanism",
+        "species": [
+            {"id": "ald", "smiles": "CC=O", "label": "1"},
+            {"id": "hyd", "smiles": "[OH-]"},
+            {"id": "alk", "smiles": "CC([O-])O", "label": "2"},
+        ],
+        "steps": [
+            {
+                "substrates": ["ald", "hyd"],
+                "products": ["alk"],
+                "moves": [
+                    {"from": {"species": "hyd", "atom": 0}, "to": {"species": "ald", "atom": 1}},
+                    {"from": {"species": "ald", "bond": [1, 2]}, "to": {"species": "ald", "atom": 2}},
+                ],
+            }
+        ],
+    }
+    flipped = {
+        **base,
+        "species": [
+            {"id": "ald", "smiles": "CC=O", "label": "1", "orientation": "flip_horizontal"},
+            {"id": "hyd", "smiles": "[OH-]"},
+            {"id": "alk", "smiles": "CC([O-])O", "label": "2"},
+        ],
+    }
+    r1 = draw_figure(base, output_path=str(tmp_path / "base.cdxml"))
+    r2 = draw_figure(flipped, output_path=str(tmp_path / "flip.cdxml"))
+    assert r1["ok"] is True and r2["ok"] is True
+    assert r2["readback"]["status"] == "matched"
+    assert r2["arrows"]["crossings"] == []
+
+    root2 = _root(r2)
+    ald_pts = [_point(n.get("p")) for n in root2.find("page").findall("fragment")[0].findall("n")]
+    (_, first), (_, second) = _curves(root2)
+    # Arrow 1 still lands on the flipped carbonyl carbon (atom 1), arrow 2 on flipped O (atom 2)
+    assert math.dist(first[-1], ald_pts[1]) <= 12.0
+    assert math.dist(second[-1], ald_pts[2]) <= 12.0
+
+
+def test_mechanism_ts_bracket_and_dashed_bonds_preserve_readback_and_clearance(tmp_path):
+    # Carbene C-H insertion TS: (d)-5 -> [TS]‡ -> (d)-8 (inspired by BJOC 6-121 scheme 4)
+    brief = {
+        "kind": "mechanism",
+        "label_face": "bold",
+        "species": [
+            {"id": "carb", "smiles": "COc1ccccc1[CH]O", "label": "5"},
+            {
+                "id": "ts1",
+                "smiles": "COc1ccccc1[CH]O",
+                "ts_bracket": True,
+                "dashed_bonds": [
+                    {"atoms": [0, 8], "style": "dash"},          # non-bonded forming C---C bond
+                    {"atoms": [8, 9], "style": "partial_double"},  # partial bond styling
+                ],
+            },
+            {"id": "prod", "smiles": "O[C@H]1COc2ccccc21", "label": "8"},
+        ],
+        "steps": [
+            {"substrates": ["carb"], "products": ["ts1"], "above": ["k_ins"]},
+            {"substrates": ["ts1"], "products": ["prod"]},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "ts_mech.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+
+    root = _root(report)
+    # Transition-state bracket + double dagger emitted
+    brackets = [g for g in root.iter("graphic") if g.get("GraphicType") == "Bracket"]
+    assert len(brackets) == 2
+    assert any("\u2021" in "".join(t.itertext()) for t in root.iter("t"))
+    # Dashed forming bond curve emitted in ChemDraw's native (in, anchor, out) triple format
+    dashed_curves = [c for c in root.iter("curve") if c.get("LineType") == "Dashed"]
+    assert len(dashed_curves) >= 1
+    assert all(c.get("CurveType") == "2" for c in dashed_curves)
+    assert all(len((c.get("CurvePoints") or "").split()) == 12 for c in dashed_curves)
+    # Brackets must not overlap adjacent step arrows horizontally
+    left_br, right_br = sorted(brackets, key=lambda g: float(g.get("BoundingBox").split()[0]))
+    br_x1 = float(left_br.get("BoundingBox").split()[0])
+    br_x2 = float(right_br.get("BoundingBox").split()[2])
+    straight_arrows = [a for a in root.iter("arrow") if not a.get("AngularSize")]
+    assert len(straight_arrows) == 2
+    a1_head = _point(straight_arrows[0].get("Head3D"))[0]
+    a2_tail = _point(straight_arrows[1].get("Tail3D"))[0]
+    assert a1_head < br_x1 - 2.0, (a1_head, br_x1)
+    assert a2_tail > br_x2 + 6.0, (a2_tail, br_x2)  # leaves room for dagger superscript too
+
+
+def test_scheme_dashed_bonds_and_atom_badges_preserve_readback(tmp_path):
+    brief = {
+        "species": [
+            {
+                "id": "epox_al",
+                "smiles": "[Al]O1CC1",
+                "label": "I",
+                "dashed_bonds": [[0, 1]],
+                "atom_badges": [{"atom": 0, "shape": "circle", "fill": "#000000", "text_color": "#FFFFFF"}],
+            },
+            {
+                "id": "alkox_al",
+                "smiles": "[Al]OCCBr",
+                "label": "II",
+                "atom_badges": [{"atom": 0, "shape": "rounded_box", "fill": "#FFFFFF", "border": "#000000"}],
+            },
+        ],
+        "steps": [
+            {"substrates": ["epox_al"], "products": ["alkox_al"], "above": ["Br-"]},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "badge_scheme.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+
+    root = _root(report)
+    # Existing Al-O bond marked Display="Dash"
+    dashed_b = [b for b in root.iter("b") if b.get("Display") == "Dash"]
+    assert len(dashed_b) == 1
+    # Circle badge + rounded_box badge emitted as graphics
+    ovals = [g for g in root.iter("graphic") if g.get("GraphicType") == "Oval" and g.get("OvalType") == "Circle Filled"]
+    rects = [g for g in root.iter("graphic") if g.get("GraphicType") == "Rectangle" and g.get("RectangleType") == "RoundEdge"]
+    assert len(ovals) == 1
+    assert len([g for g in rects if g.get("FillType") == "Solid"]) == 1
+    assert len([g for g in rects if g.get("FillType") == "None"]) == 1
+
+
+def test_mechanism_serpentine_wrap_connects_rows_with_vertical_arrow_and_reverses_row2(tmp_path):
+    # 4-step chain forced to wrap after step 2: row 1 L->R, vertical arrow down on right, row 2 R->L.
+    brief = {
+        "kind": "mechanism",
+        "wrap": "serpentine",
+        "max_width": 600,
+        "label_face": "bold",
+        "species": [
+            {"id": "s1", "smiles": "c1ccc([N+]([O-])=Nc2ccccc2)cc1", "label": "103"},
+            {"id": "s2", "smiles": "c1ccc([N+](O)=Nc2ccccc2)cc1", "label": "104"},
+            {"id": "s3", "smiles": "c1ccc([N+]([OH2+])=Nc2ccccc2)cc1", "label": "105"},
+            {"id": "s4", "smiles": "c1ccc([N+]#[N+]c2ccccc2)cc1", "label": "106"},
+            {"id": "s5", "smiles": "Oc1ccc(N=Nc2ccccc2)cc1", "label": "107"},
+        ],
+        "steps": [
+            {"substrates": ["s1"], "products": ["s2"], "arrow": "solid", "above": ["HF-SbF5"],
+             "moves": [{"from": {"species": "s1", "atom": 5}, "to": {"species": "s1", "atom": 4}}]},
+            {"substrates": ["s2"], "products": ["s3"], "arrow": "reversible"},
+            {"substrates": ["s3"], "products": ["s4"], "arrow": "solid", "above": ["-H2O"],
+             "moves": [{"from": {"species": "s3", "bond": [4, 5]}, "to": {"species": "s3", "atom": 5}}]},
+            {"substrates": ["s4"], "products": ["s5"], "arrow": "resonance"},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "serp.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+    assert report["arrows"]["crossings"] == []
+
+    root = _root(report)
+    frags = root.find("page").findall("fragment")
+    # Every intermediate is drawn ONCE (no repeated wrap species)
+    assert len(frags) == 5
+
+    def center(f):
+        pts = [_point(n.get("p")) for n in f.findall("n")]
+        return (min(p[0] for p in pts) + max(p[0] for p in pts)) / 2, (min(p[1] for p in pts) + max(p[1] for p in pts)) / 2
+
+    centers = [center(f) for f in frags]
+    # First row progresses left->right, second row sits below and progresses right->left
+    assert centers[1][0] > centers[0][0]
+    assert centers[-1][1] > centers[0][1] + 40.0
+    assert centers[-1][0] < centers[-2][0]
+
+    # At least one straight vertical downward arrow (tail_x ~= head_x, head_y > tail_y)
+    straight = [a for a in root.iter("arrow") if not a.get("AngularSize")]
+    vertical = [a for a in straight if abs(_point(a.get("Tail3D"))[0] - _point(a.get("Head3D"))[0]) < 2.0
+                and _point(a.get("Head3D"))[1] > _point(a.get("Tail3D"))[1] + 20.0]
+    assert len(vertical) == 1
+    # At least one leftward arrow on row 2 (head_x < tail_x)
+    leftward = [a for a in straight if _point(a.get("Head3D"))[0] < _point(a.get("Tail3D"))[0] - 20.0]
+    assert len(leftward) >= 1
+
+
+def test_mechanism_downward_branch_splits_off_existing_substrate_without_redrawing_it(tmp_path):
+    brief = {
+        "kind": "mechanism",
+        "label_face": "bold",
+        "species": [
+            {"id": "carb", "smiles": "COc1ccccc1[CH]O", "label": "5"},
+            {"id": "ts1", "smiles": "COc1ccccc1[CH]O", "ts_bracket": True, "dashed_bonds": [[0, 8]]},
+            {"id": "p8", "smiles": "O[C@H]1COc2ccccc21", "label": "8"},
+            {"id": "ald7", "smiles": "COc1ccccc1C=O", "label": "7"},
+        ],
+        "steps": [
+            {"substrates": ["carb"], "products": ["ts1"], "above": ["k_ins"]},
+            {"substrates": ["ts1"], "products": ["p8"]},
+            {
+                "substrates": ["carb"],
+                "products": ["ald7"],
+                "direction": "down",
+                "above": ["k_tunnel"],
+                "below": ["2 h"],
+                "moves": [{"from": {"species": "carb", "atom": 9}, "to": {"species": "carb", "bond": [8, 9]}}],
+            },
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "branch.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+
+    root = _root(report)
+    frags = root.find("page").findall("fragment")
+    # carb is drawn ONCE (4 total species, not 5)
+    assert len(frags) == 4
+
+    def center(f):
+        pts = [_point(n.get("p")) for n in f.findall("n")]
+        return (min(p[0] for p in pts) + max(p[0] for p in pts)) / 2, (min(p[1] for p in pts) + max(p[1] for p in pts)) / 2
+
+    c_carb, _, _, c_ald7 = [center(f) for f in frags]
+    # Branch product sits directly below carb with a vertical arrow between them
+    assert abs(c_ald7[0] - c_carb[0]) < 8.0
+    assert c_ald7[1] > c_carb[1] + 50.0
+    straight = [a for a in root.iter("arrow") if not a.get("AngularSize")]
+    vertical = [a for a in straight if abs(_point(a.get("Tail3D"))[0] - _point(a.get("Head3D"))[0]) < 2.0
+                and _point(a.get("Head3D"))[1] > _point(a.get("Tail3D"))[1] + 20.0]
+    assert len(vertical) == 1
+
+
+def test_catalytic_cycle_curved_connectors_and_electron_pushing_moves(tmp_path):
+    # Inspired by BJOC 22-130 scheme 25: Al-catalyzed CO2 + epoxide cycloaddition
+    brief = {
+        "layout": "catalytic-cycle",
+        "connector_style": "curved",
+        "cycle_center_text": ["Al-catalyzed", "cycloaddition"],
+        "species": [
+            {"id": "cat", "smiles": "[Br-].[Al+]", "label": "Cat",
+             "atom_badges": [{"atom": 1, "shape": "circle", "fill": "#000000", "text_color": "#FFFFFF"}]},
+            {"id": "epox", "smiles": "CC1CO1", "label": "epoxide"},
+            {"id": "int1", "smiles": "[Br-].[Al]O1CC1C",
+             "dashed_bonds": [[1, 2]],
+             "atom_badges": [{"atom": 1, "shape": "circle", "fill": "#000000", "text_color": "#FFFFFF"}]},
+            {"id": "int2", "smiles": "CC(CBr)O[Al]",
+             "atom_badges": [{"atom": 5, "shape": "circle", "fill": "#000000", "text_color": "#FFFFFF"}]},
+            {"id": "co2", "smiles": "O=C=O", "label": "CO2"},
+            {"id": "int3", "smiles": "CC(CBr)OC(=O)O[Al]",
+             "atom_badges": [{"atom": 8, "shape": "circle", "fill": "#000000", "text_color": "#FFFFFF"}]},
+            {"id": "carb", "smiles": "CC1COC(=O)O1", "label": "product"},
+        ],
+        "steps": [
+            {"substrates": ["cat", "epox"], "products": ["int1"]},
+            {
+                "substrates": ["int1"],
+                "products": ["int2"],
+                "moves": [
+                    {"from": {"species": "int1", "atom": 0}, "to": {"species": "int1", "atom": 3}, "color": "#1F4E9E"},
+                    {"from": {"species": "int1", "bond": [2, 3]}, "to": {"species": "int1", "atom": 2}},
+                ],
+            },
+            {"substrates": ["int2", "co2"], "products": ["int3"]},
+            {
+                "substrates": ["int3"],
+                "products": ["cat", "carb"],
+                "moves": [
+                    {"from": {"species": "int3", "atom": 7}, "to": {"species": "int3", "atom": 2}},
+                    {"from": {"species": "int3", "bond": [2, 3]}, "to": {"species": "int3", "atom": 3}},
+                ],
+            },
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "cat_moves.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["layout"] == "catalytic-cycle"
+    assert report["readback"]["status"] == "matched"
+
+    root = _root(report)
+    arcs = [a for a in root.iter("arrow") if a.get("AngularSize")]
+    straight = [a for a in root.iter("arrow") if not a.get("AngularSize")]
+    # 4 main cycle arcs + 3 curved entering/leaving connector arcs + 4 electron-pushing arcs = 11 curved arcs, 0 straight!
+    assert len(straight) == 0
+    assert len(arcs) == 11
+    # Center text placed inside the cycle
+    texts = ["".join(t.itertext()) for t in root.find("page").findall("t")]
+    assert any("Al-catalyzed" in txt for txt in texts)
+    # One curved move carried the custom blue colour #1F4E9E
+    table = [tuple(round(float(c.get(k)) * 255) for k in "rgb") for c in root.find("colortable").findall("color")]
+    colored_arcs = [table[int(a.get("color")) - 2] for a in arcs if a.get("color") and int(a.get("color")) >= 2]
+    assert (0x1F, 0x4E, 0x9E) in colored_arcs
+
+
+def test_catalytic_cycle_with_precatalyst_entry_step_places_entry_above_ring(tmp_path):
+    # Inspired by BJOC 22-130 scheme 12: pre-catalyst Al-Cl + activator enters active cycle at 12 o'clock
+    brief = {
+        "layout": "catalytic-cycle",
+        "connector_style": "curved",
+        "species": [
+            {"id": "pre", "smiles": "[Al]Cl", "label": "pre-cat"},
+            {"id": "c1", "smiles": "[Al]O", "label": "I"},
+            {"id": "c2", "smiles": "[Al]OC=C", "label": "II"},
+            {"id": "c3", "smiles": "[Al]OCC#N", "label": "III"},
+        ],
+        "steps": [
+            {"substrates": ["pre"], "products": ["c1"], "above": ["4-PPON"], "entry": True},
+            {"substrates": ["c1"], "products": ["c2"], "above": ["alkene"]},
+            {"substrates": ["c2"], "products": ["c3"], "above": ["TMSCN"]},
+            {"substrates": ["c3"], "products": ["c1"], "above": ["-product"]},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "precat.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["layout"] == "catalytic-cycle"
+    assert report["readback"]["status"] == "matched"
+
+    root = _root(report)
+    frags = root.find("page").findall("fragment")
+    assert len(frags) == 4
+
+    def center(f):
+        pts = [_point(n.get("p")) for n in f.findall("n")]
+        return (min(p[0] for p in pts) + max(p[0] for p in pts)) / 2, (min(p[1] for p in pts) + max(p[1] for p in pts)) / 2
+
+    # Find the highest fragment (lowest y) — that must be pre-cat above c1
+    centers = [center(f) for f in frags]
+    top_y = min(c[1] for c in centers)
+    second_y = sorted(c[1] for c in centers)[1]
+    assert second_y - top_y > 35.0
+    # Vertical entry arrow from pre-cat down into c1
+    straight = [a for a in root.iter("arrow") if not a.get("AngularSize")]
+    vertical = [a for a in straight if abs(_point(a.get("Tail3D"))[0] - _point(a.get("Head3D"))[0]) < 2.0
+                and _point(a.get("Head3D"))[1] > _point(a.get("Tail3D"))[1] + 15.0]
+    assert len(vertical) == 1
+
+

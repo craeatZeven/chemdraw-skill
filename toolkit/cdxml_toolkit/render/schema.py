@@ -45,6 +45,7 @@ class StepDescriptor:
     number: Optional[int] = None     # for numbered steps
     id: Optional[str] = None
     arrow_style: str = "solid"       # "solid", "dashed", "failed" (X on arrow)
+    entry: bool = False              # True for a pre-catalyst activation step entering a catalytic cycle
 
 
 @dataclass
@@ -96,3 +97,5 @@ class SchemeDescriptor:
     run_arrows: list[StepRunArrows] = field(default_factory=list)
     condition_key: Optional[dict[str, str]] = None  # letter conditions: {"a": "..."}
     sections: list[SectionDescriptor] = field(default_factory=list)
+    connector_style: str = "straight"               # "straight" or "curved" for catalytic-cycle enter/exit arrows
+    cycle_center_text: list[str] = field(default_factory=list)  # centered annotation inside a catalytic cycle

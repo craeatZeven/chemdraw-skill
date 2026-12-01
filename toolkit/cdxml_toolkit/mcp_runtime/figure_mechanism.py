@@ -35,17 +35,30 @@ from ..render.schema import StructureRef
 from ..text_formatting import normalize_condition_text
 from . import artifact_safety, figure_draw, figure_house, figure_lint
 
-MECH_KEYS = {"kind", "species", "steps", "max_width", "title", "style", "show_atom_numbers", "charges"}
-SPECIES_KEYS = {"id", "smiles", "name", "label", "newman", "conformer", "generic_rings", "clashes"}
+MECH_KEYS = {
+    "kind", "species", "steps", "max_width", "title", "panel_label", "style",
+    "show_atom_numbers", "charges", "abbreviate", "overlays", "label_face", "wrap",
+}
+SPECIES_KEYS = {
+    "id", "smiles", "name", "label", "newman", "conformer", "generic_rings", "clashes",
+    "orientation", "caption", "box", "ts_bracket", "ring_fills", "atom_halos",
+} | set(figure_house.SPECIES_STYLE_KEYS)
 CLASH_KEYS = {"between", "color"}
 NEWMAN_KEYS = {"front", "rear", "conformation", "dihedral_offset", "attach", "charges", "bond_length"}
 NEWMAN_SPOKE = 1.4 * ACS_BOND_LENGTH   # a projection's spokes, sized beside 14.4 pt bonds
 # Closest a rear spoke may come to a front one; ChemDraw-style eclipsed drawings use 14.
 NEWMAN_MIN_APART = 10.0
-STEP_KEYS = {"substrates", "products", "above", "below", "yield", "arrow", "moves"}
+STEP_KEYS = {"substrates", "products", "above", "below", "yield", "arrow", "moves", "ts_bracket", "direction"}
 MOVE_KEYS = {"from", "to", "electrons", "color"}
 END_KEYS = {"species", "atom", "bond"}
 MECH_ARROWS = ("solid", "reversible", "resonance")
+MECH_WRAPS = ("repeat", "serpentine")
+STEP_DIRECTIONS = ("right", "down")
+TS_LEFT_PAD = 10.0
+TS_RIGHT_PAD = 18.0
+TS_VERT_PAD = 6.0
+BOX_PAD = 8.0
+V_ARROW_MIN_LEN = 36.0
 
 X0 = 100.0                 # left edge of every row
 FIRST_ROW_TOP = 120.0      # page y of the top of the first row
@@ -112,12 +125,24 @@ def _validate(brief: dict) -> list[str]:
         errors.append("max_width must be a positive number of points.")
     if brief.get("show_atom_numbers") is not None and not isinstance(brief["show_atom_numbers"], bool):
         errors.append("show_atom_numbers must be true or false.")
-    if brief.get("title") is not None and not isinstance(brief["title"], str):
-        errors.append("title must be text.")
+    if brief.get("label_face") not in (None, "bold", "plain"):
+        errors.append("label_face must be 'bold' or 'plain'.")
+    if brief.get("wrap", "repeat") not in MECH_WRAPS:
+        errors.append(f"wrap must be one of {list(MECH_WRAPS)}.")
+    if "abbreviate" in brief and brief.get("abbreviate") is not None:
+        if not isinstance(brief["abbreviate"], list):
+            errors.append("abbreviate must be a list of group names, or [] for none.")
+        else:
+            from ..publication.house_styles import ABBREVIATIONS, resolve_abbreviation
+            bad = [g for g in brief["abbreviate"] if resolve_abbreviation(str(g)) is None]
+            if bad:
+                errors.append(f"abbreviate names unknown groups {bad}; known: {', '.join(ABBREVIATIONS)}")
+    errors += figure_house.panel_errors(brief)
 
     species = brief.get("species")
     ids: set[str] = set()
     projection_ids: set[str] = set()
+    ts_ids: set[str] = set()
     if not isinstance(species, list) or not species:
         errors.append("species: list every structure that is drawn, each with an id and a smiles or a name.")
         species = []
@@ -138,13 +163,37 @@ def _validate(brief: dict) -> list[str]:
         if "newman" in entry:
             projection_ids.add(ident)
             errors += _newman_errors(ident, entry["newman"])
+            if entry.get("orientation"):
+                errors.append(f"Species {ident}: orientation is not available for a Newman projection.")
         elif "conformer" in entry:
             projection_ids.add(ident)
             errors += conformer_runtime.conformer_errors(ident, entry["conformer"])
             if entry.get("clashes"):
                 errors.append(f"Species {ident}: clashes need numbered SMILES atoms or a legacy newman projection.")
+            if entry.get("orientation"):
+                errors.append(f"Species {ident}: orientation is not available for a conformer template.")
+        elif entry.get("orientation") not in (None, *R.ORIENTATIONS):
+            errors.append(f"Species {ident}: orientation must be one of {list(R.ORIENTATIONS)}.")
+        if entry.get("ts_bracket"):
+            ts_ids.add(ident)
+        errors += figure_house.species_style_errors(entry)
+        if entry.get("caption") is not None:
+            errors += figure_house.condition_line_errors(entry["caption"], f"Species {ident} caption")
+        if entry.get("box") not in (None, False, True):
+            box = entry["box"]
+            if not isinstance(box, dict) or set(box) - {"color", "fill", "style", "rounded"}:
+                errors.append(f"Species {ident}: box must be true or {{color?, fill?, style?, rounded?}}.")
+            else:
+                for ck in ("color", "fill"):
+                    if box.get(ck) is not None and not (isinstance(box[ck], str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", box[ck])):
+                        errors.append(f"Species {ident}: box.{ck} must be a hex colour like #1F4E9E.")
+                if box.get("style") not in (None, "solid", "dashed"):
+                    errors.append(f"Species {ident}: box.style must be 'solid' or 'dashed'.")
+                if box.get("rounded") is not None and not isinstance(box["rounded"], bool):
+                    errors.append(f"Species {ident}: box.rounded must be true or false.")
         errors += figure_house.generic_ring_errors(entry)
         errors += _clash_errors(ident, entry)
+    errors += figure_house.overlay_errors(brief, ids)
 
     steps = brief.get("steps")
     if not isinstance(steps, list) or not steps:
@@ -158,6 +207,17 @@ def _validate(brief: dict) -> list[str]:
         extra = sorted(set(step) - STEP_KEYS)
         if extra:
             errors.append(f"Step {number}: unknown keys {extra}.")
+        for side_txt in ("above", "below"):
+            for line in figure_draw._as_list(step.get(side_txt)):
+                errors += figure_house.condition_line_errors(line, f"Step {number} {side_txt}")
+        step_ts = step.get("ts_bracket")
+        if isinstance(step_ts, bool) and step_ts:
+            errors.append(f"Step {number}: ts_bracket must name a species id, not true.")
+        elif isinstance(step_ts, str):
+            ts_ids.add(step_ts)
+        elif isinstance(step_ts, (list, tuple)):
+            for sid in step_ts:
+                ts_ids.add(str(sid))
         members: dict[str, list] = {}
         for side in ("substrates", "products"):
             members[side] = _as_ids(step.get(side))
@@ -173,10 +233,13 @@ def _validate(brief: dict) -> list[str]:
             produced.setdefault(product, number)
         if step.get("arrow", "solid") not in MECH_ARROWS:
             errors.append(f"Step {number}: arrow must be one of {list(MECH_ARROWS)}.")
+        if step.get("direction") not in (None, *STEP_DIRECTIONS):
+            errors.append(f"Step {number}: direction must be one of {list(STEP_DIRECTIONS)}.")
         moves = step.get("moves")
         conformers = bool(projection_ids & set(members["substrates"] + members["products"]))
-        if conformers and moves in (None, []):
-            continue  # a change of conformation, or a step drawn on projections, has no arrows to list
+        has_ts = bool(ts_ids & set(members["substrates"] + members["products"]))
+        if (conformers or has_ts) and moves in (None, []):
+            continue  # a change of conformation, projection step, or TS-bracket transition has no arrows to list
         if moves in (None, []) and step.get("arrow") in ("resonance", "reversible"):
             continue  # a relationship arrow (resonance, conformer equilibrium), not an electron flow
         if not isinstance(moves, list) or not moves:
@@ -460,21 +523,73 @@ def _place(inst: _Inst, left: float, row: int) -> float:
     return frag.bbox[2]
 
 
+def _place_right(inst: _Inst, right: float, row: int) -> float:
+    """Put the structure's right edge at ``right`` and its centre on the arrow line; return its left edge."""
+    frag = inst.frag
+    R._shift_atoms(frag.atoms, right - R._bbox_width(frag.bbox) / 2.0 - frag.cx, -frag.cy)
+    frag.bbox = R._fragment_bbox(frag.atoms)
+    frag.cx, frag.cy = R._bbox_center(frag.bbox)
+    inst.row = row
+    return frag.bbox[0]
+
+
+def _place_center(inst: _Inst, cx: float, row: int) -> tuple[float, float]:
+    """Center the structure horizontally at ``cx`` on the arrow line; return (left_edge, right_edge)."""
+    frag = inst.frag
+    R._shift_atoms(frag.atoms, cx - frag.cx, -frag.cy)
+    frag.bbox = R._fragment_bbox(frag.atoms)
+    frag.cx, frag.cy = R._bbox_center(frag.bbox)
+    inst.row = row
+    return frag.bbox[0], frag.bbox[2]
+
+
 def _text_lines(step: dict) -> tuple[list[str], list[str]]:
-    above = [normalize_condition_text(str(t)) for t in figure_draw._as_list(step.get("above"))]
-    below = [normalize_condition_text(str(t)) for t in figure_draw._as_list(step.get("below"))]
+    above = [normalize_condition_text(figure_house.condition_text(t)) for t in figure_draw._as_list(step.get("above"))]
+    below = [normalize_condition_text(figure_house.condition_text(t)) for t in figure_draw._as_list(step.get("below"))]
     if step.get("yield") not in (None, ""):
         below.append(str(step["yield"]))
     return above, below
 
 
+def _ts_species_ids(brief: dict) -> set[str]:
+    ts: set[str] = {str(e["id"]) for e in brief.get("species") or [] if isinstance(e, dict) and e.get("ts_bracket")}
+    for step in brief.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        val = step.get("ts_bracket")
+        if isinstance(val, str):
+            ts.add(val)
+        elif isinstance(val, (list, tuple)):
+            ts.update(str(s) for s in val)
+    return ts
+
+
+def _species_pads(species_id: str, raw_species: dict[str, dict], ts_ids: set[str]) -> tuple[float, float, float, float]:
+    """Extra (left, right, top, bottom) padding needed around a species for TS brackets or boxes."""
+    left = right = top = bottom = 0.0
+    if species_id in ts_ids:
+        left = max(left, TS_LEFT_PAD)
+        right = max(right, TS_RIGHT_PAD)
+        top = max(top, TS_VERT_PAD)
+        bottom = max(bottom, TS_VERT_PAD)
+    if (raw_species.get(species_id) or {}).get("box"):
+        left = max(left, BOX_PAD)
+        right = max(right, BOX_PAD)
+        top = max(top, BOX_PAD)
+        bottom = max(bottom, BOX_PAD)
+    return left, right, top, bottom
+
+
 def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
-    """Place every structure and step arrow in rows; returns (rows, per-step instances, notes)."""
+    """Place every structure and step arrow in rows; returns (rows, step_insts, notes, v_arrows)."""
     bond = ACS_BOND_LENGTH
     frag_gap = bond * LAYOUT_FRAG_GAP_BONDS * gap_scale
     inter_gap = max(bond * LAYOUT_INTER_GAP_BONDS, LAYOUT_PLUS_GAP) * gap_scale
     limit = X0 + width
+    wrap_mode = brief.get("wrap", "repeat")
     by_id = {g["id"]: g for g in grounded}
+    raw_species = {str(e["id"]): e for e in brief.get("species") or [] if isinstance(e, dict) and e.get("id")}
+    ts_ids = _ts_species_ids(brief)
     insts: list[_Inst] = []
     notes: list[str] = []
 
@@ -484,7 +599,8 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             return _newman_frag(species, item["newman"], label)
         if item.get("conformer"):
             return conformer_runtime.fragment(species, item["conformer"], label)
-        return R._resolve_structure(StructureRef(id=species, smiles=item["smiles"], label=label))
+        orient = (raw_species.get(species) or {}).get("orientation")
+        return R._resolve_structure(StructureRef(id=species, smiles=item["smiles"], label=label, orientation=orient))
 
     def new(species: str) -> _Inst:
         item = by_id[species]
@@ -493,66 +609,202 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         insts.append(inst)
         return inst
 
-    def place_group(row_items: list, ids: list[str], cursor: float, row: int) -> tuple[list[_Inst], float]:
+    def place_group(row_items: list, ids: list[str], cursor: float, row: int, direction: int = 1) -> tuple[list[_Inst], float]:
         placed: list[_Inst] = []
         for position, species in enumerate(ids):
             if position:
-                row_items.append({"t": "plus", "x": cursor - inter_gap / 2.0})
+                px = cursor - inter_gap / 2.0 if direction == 1 else cursor + inter_gap / 2.0
+                row_items.append({"t": "plus", "x": px})
+            lpad, rpad, tpad, bpad = _species_pads(species, raw_species, ts_ids)
             inst = new(species)
-            cursor = _place(inst, cursor, row) + inter_gap
-            row_items.append({"t": "frag", "inst": inst})
+            if direction == 1:
+                cursor = _place(inst, cursor + lpad, row) + rpad + inter_gap
+            else:
+                # A single-atom species (e.g. H2O, OH-) prints its label rightward from its node.
+                single_extra = 12.0 if len(inst.frag.atoms) == 1 else 0.0
+                cursor = _place_right(inst, cursor - rpad - single_extra, row) - lpad - inter_gap
+            row_items.append({"t": "frag", "inst": inst, "pads": (lpad, rpad, tpad, bpad)})
             placed.append(inst)
         return placed, cursor
 
+    def place_vertical_target(parent: _Inst, products: list[str], above: list[str], below: list[str],
+                              style: str, new_dir: int, *, insert_after_parent: bool = False) -> list[_Inst]:
+        if insert_after_parent and parent.row + 1 < len(rows):
+            row_idx = parent.row + 1
+            rows.insert(row_idx, [])
+            row_dirs.insert(row_idx, new_dir)
+            for existing in insts:
+                if existing.row >= row_idx:
+                    existing.row += 1
+        else:
+            rows.append([])
+            row_dirs.append(new_dir)
+            row_idx = len(rows) - 1
+        row_items = rows[row_idx]
+        primary = new(products[0])
+        lpad, rpad, tpad, bpad = _species_pads(products[0], raw_species, ts_ids)
+        left_edge, right_edge = _place_center(primary, parent.frag.cx, row_idx)
+        row_items.append({"t": "frag", "inst": primary, "pads": (lpad, rpad, tpad, bpad)})
+        placed = [primary]
+        if len(products) > 1:
+            if new_dir == 1:
+                cursor = right_edge + rpad + inter_gap
+                row_items.append({"t": "plus", "x": cursor - inter_gap / 2.0})
+            else:
+                cursor = left_edge - lpad - inter_gap
+                row_items.append({"t": "plus", "x": cursor + inter_gap / 2.0})
+            extra, _ = place_group(row_items, products[1:], cursor, row_idx, direction=new_dir)
+            placed.extend(extra)
+        v_arrows.append({
+            "from_inst": parent,
+            "from_pads": _species_pads(parent.species, raw_species, ts_ids),
+            "to_inst": primary,
+            "to_pads": (lpad, rpad, tpad, bpad),
+            "above": above,
+            "below": below,
+            "style": style,
+        })
+        return placed
+
     rows: list[list[dict]] = []
+    row_dirs: list[int] = []
+    v_arrows: list[dict] = []
     step_insts: list[dict] = []
     drawn: set[str] = set()
+    drawn_inst: dict[str, _Inst] = {}
     previous_products: list[str] = []
     last_product: _Inst | None = None
 
     for number, step in enumerate(brief["steps"], 1):
         substrates, products = _as_ids(step["substrates"]), _as_ids(step["products"])
         above, below = _text_lines(step)
+        step_dir = step.get("direction")
         arrow_len = max(max(R._estimate_text_width(above), R._estimate_text_width(below)) + 10.0, 5.0 * bond)
         product_widths = []
         for species in products:
             probe = structure(species)
-            product_widths.append(R._bbox_width(probe.bbox))
+            lpad, rpad, _, _ = _species_pads(species, raw_species, ts_ids)
+            product_widths.append(R._bbox_width(probe.bbox) + lpad + rpad)
         after_arrow = 0.3 * frag_gap + arrow_len + frag_gap + sum(product_widths) + inter_gap * (len(products) - 1)
 
+        # Case 1: explicit downward branch or serpentine turn from an already-drawn single substrate
+        if step_dir == "down" and len(substrates) == 1 and substrates[0] in drawn_inst:
+            parent = drawn_inst[substrates[0]]
+            new_dir = -row_dirs[parent.row] if (wrap_mode == "serpentine" and parent is last_product) else 1
+            prod_insts = place_vertical_target(
+                parent, products, above, below, step.get("arrow", "solid"), new_dir,
+                insert_after_parent=(parent is not last_product),
+            )
+            for sp, inst in zip(products, prod_insts):
+                drawn_inst.setdefault(sp, inst)
+            drawn.update(products)
+            step_insts.append({"subs": {substrates[0]: parent}, "prods": dict(zip(products, prod_insts))})
+            previous_products = products
+            last_product = prod_insts[0] if len(prod_insts) == 1 else None
+            continue
+
         chained = number > 1 and substrates == previous_products and len(previous_products) == 1 and last_product
+        # In serpentine mode, a bimolecular step whose first substrate is last_product can stay inline on the row.
+        inline_extra = (
+            wrap_mode == "serpentine" and not chained and number > 1 and last_product is not None
+            and len(previous_products) == 1 and len(substrates) >= 2 and substrates[0] == last_product.species
+        )
+
         sub_insts: list[_Inst]
+        cur_dir = row_dirs[-1] if row_dirs else 1
         if chained:
             row_items = rows[-1]
-            cursor = last_product.frag.bbox[2] + inter_gap
-            if cursor + after_arrow > limit and any(i["t"] == "arrow" for i in row_items):
+            prev_lpad, prev_rpad, _, _ = _species_pads(last_product.species, raw_species, ts_ids)
+            cursor = (last_product.frag.bbox[2] + prev_rpad + inter_gap if cur_dir == 1
+                      else last_product.frag.bbox[0] - prev_lpad - inter_gap)
+            overflows = ((cursor + after_arrow > limit) if cur_dir == 1 else (cursor - after_arrow < X0))
+            if overflows and any(i["t"] == "arrow" for i in row_items):
+                if wrap_mode == "serpentine":
+                    prod_insts = place_vertical_target(
+                        last_product, products, above, below, step.get("arrow", "solid"), -cur_dir
+                    )
+                    for sp, inst in zip(products, prod_insts):
+                        drawn_inst.setdefault(sp, inst)
+                    drawn.update(products)
+                    step_insts.append({"subs": {substrates[0]: last_product}, "prods": dict(zip(products, prod_insts))})
+                    previous_products = products
+                    last_product = prod_insts[0] if len(prod_insts) == 1 else None
+                    continue
                 rows.append([])
+                row_dirs.append(1)
+                cur_dir = 1
                 row_items = rows[-1]
-                sub_insts, cursor = place_group(row_items, substrates, X0, len(rows) - 1)
+                sub_insts, cursor = place_group(row_items, substrates, X0, len(rows) - 1, direction=1)
                 notes.append(f"species {substrates[0]} is drawn again at the start of row {len(rows)} "
                              "because the route does not fit on one row.")
             else:
                 sub_insts = [last_product]
+        elif inline_extra:
+            row_items = rows[-1]
+            prev_lpad, prev_rpad, _, _ = _species_pads(last_product.species, raw_species, ts_ids)
+            cursor = (last_product.frag.bbox[2] + prev_rpad + inter_gap if cur_dir == 1
+                      else last_product.frag.bbox[0] - prev_lpad - inter_gap)
+            px = cursor - inter_gap / 2.0 if cur_dir == 1 else cursor + inter_gap / 2.0
+            row_items.append({"t": "plus", "x": px})
+            extra_insts, cursor = place_group(row_items, substrates[1:], cursor, len(rows) - 1, direction=cur_dir)
+            sub_insts = [last_product] + extra_insts
         else:
             rows.append([])
+            row_dirs.append(1)
+            cur_dir = 1
             row_items = rows[-1]
             for species in substrates:
                 if species in drawn:
                     notes.append(f"species {species} is drawn again in step {number} (row {len(rows)}) because "
                                  "that step has more than one substrate or does not directly follow the previous one.")
-            sub_insts, cursor = place_group(row_items, substrates, X0, len(rows) - 1)
+            sub_insts, cursor = place_group(row_items, substrates, X0, len(rows) - 1, direction=1)
+        for sp, inst in zip(substrates, sub_insts):
+            drawn_inst.setdefault(sp, inst)
         drawn.update(substrates)
 
-        tail = cursor + 0.3 * frag_gap
-        head = tail + arrow_len
+        if cur_dir == 1:
+            tail = cursor + 0.3 * frag_gap
+            head = tail + arrow_len
+            prod_start = head + frag_gap
+        else:
+            tail = cursor - 0.3 * frag_gap
+            head = tail - arrow_len
+            prod_start = head - frag_gap
         row_items.append({"t": "arrow", "tail": tail, "head": head, "above": above, "below": below,
                           "style": step.get("arrow", "solid")})
-        prod_insts, cursor = place_group(row_items, products, head + frag_gap, len(rows) - 1)
+        prod_insts, cursor = place_group(row_items, products, prod_start, len(rows) - 1, direction=cur_dir)
+        for sp, inst in zip(products, prod_insts):
+            drawn_inst.setdefault(sp, inst)
         drawn.update(products)
         step_insts.append({"subs": dict(zip(substrates, sub_insts)), "prods": dict(zip(products, prod_insts))})
         previous_products = products
         last_product = prod_insts[0] if len(prod_insts) == 1 else None
-    return rows, step_insts, notes
+
+    # Normalize left margin if any right-to-left serpentine row extended left of X0.
+    min_x = X0
+    for row in rows:
+        for item in row:
+            if item["t"] == "frag":
+                lpad = item.get("pads", (0.0, 0.0, 0.0, 0.0))[0]
+                min_x = min(min_x, item["inst"].frag.bbox[0] - lpad)
+            elif item["t"] == "arrow":
+                min_x = min(min_x, item["tail"], item["head"])
+    if min_x < X0:
+        shift_x = X0 - min_x
+        for row in rows:
+            for item in row:
+                if item["t"] == "frag":
+                    frag = item["inst"].frag
+                    R._shift_atoms(frag.atoms, shift_x, 0.0)
+                    frag.bbox = R._fragment_bbox(frag.atoms)
+                    frag.cx, frag.cy = R._bbox_center(frag.bbox)
+                elif item["t"] == "plus":
+                    item["x"] += shift_x
+                elif item["t"] == "arrow":
+                    item["tail"] += shift_x
+                    item["head"] += shift_x
+
+    return rows, step_insts, notes, v_arrows
 
 
 def _row_extent(row: list[dict]) -> tuple[float, float]:
@@ -560,8 +812,9 @@ def _row_extent(row: list[dict]) -> tuple[float, float]:
     for item in row:
         if item["t"] == "frag":
             frag = item["inst"].frag
-            top = min(top, frag.bbox[1])
-            bottom = max(bottom, frag.bbox[3] + (20.0 if frag.ref.label else 0.0))
+            _, _, tpad, bpad = item.get("pads", (0.0, 0.0, 0.0, 0.0))
+            top = min(top, frag.bbox[1] - tpad)
+            bottom = max(bottom, frag.bbox[3] + bpad + (20.0 if frag.ref.label else 0.0))
         elif item["t"] == "arrow":
             if item["above"]:
                 lines = len(item["above"])
@@ -820,12 +1073,14 @@ def _arc_xml(curve: dict, ids) -> str:
 
 def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bulge: float,
           numbers: bool) -> _Drawing:
-    rows, step_insts, notes = _arrange(brief, grounded, width, gap_scale)
+    rows, step_insts, notes, v_arrows = _arrange(brief, grounded, width, gap_scale)
     local_curves = _row_curves(brief, step_insts, rows, bulge)
 
-    # Row-local layout -> page coordinates: stack the rows, leaving room for the loops.
-    title = brief.get("title")
-    cursor = FIRST_ROW_TOP + (TITLE_ROOM if title else 0.0)
+    # Row-local layout -> page coordinates: stack the rows, leaving room for loops and vertical arrows.
+    # Plain string title without panel_label is placed directly; rich titles / panel_label are
+    # handled by figure_house.apply_captions_and_title.
+    inline_title = brief.get("title") if (isinstance(brief.get("title"), str) and not brief.get("panel_label")) else None
+    cursor = FIRST_ROW_TOP + (TITLE_ROOM if (inline_title or brief.get("title") or brief.get("panel_label")) else 0.0)
     offsets: list[float] = []
     for row_index, row in enumerate(rows):
         top, bottom = _row_extent(row)
@@ -833,6 +1088,20 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
             ys = [y for _, y in curve["pts"]]
             top, bottom = min(top, min(ys)), max(bottom, max(ys))
         offset = cursor - top
+        for va in v_arrows:
+            if va["to_inst"].row != row_index:
+                continue
+            from_inst = va["from_inst"]
+            from_bpad = va["from_pads"][3]
+            to_tpad = va["to_pads"][2]
+            from_bottom = from_inst.frag.bbox[3] + from_bpad + (22.0 if from_inst.frag.ref.label else 8.0)
+            # Reserve extra room if a downward curved arrow sits below the parent row.
+            for curve in local_curves[from_inst.row]:
+                from_bottom = max(from_bottom, max(y for _, y in curve["pts"]) + 6.0)
+            to_top_local = va["to_inst"].frag.bbox[1] - to_tpad
+            needed_offset = from_bottom + V_ARROW_MIN_LEN + 8.0 - to_top_local
+            if needed_offset > offset:
+                offset = needed_offset
         offsets.append(offset)
         cursor = offset + bottom + ROW_GAP
         for item in row:
@@ -855,8 +1124,8 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
     def build(with_numbers: bool):
         def make(ids) -> str:
             parts: list[str] = []
-            if title:
-                xml, _ = R._build_text_element([str(title)], X0, FIRST_ROW_TOP - 4.0, ids, justification="Left",
+            if inline_title:
+                xml, _ = R._build_text_element([inline_title], X0, FIRST_ROW_TOP - 4.0, ids, justification="Left",
                                                use_formatting=False)
                 parts.append(xml)
             for row_index, row in enumerate(rows):
@@ -877,6 +1146,8 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
                         parts.append(xml)
                     else:
                         parts += _arrow_xml(item, y, ids)
+            for va in v_arrows:
+                parts += _v_arrow_xml(va, ids)
             if with_numbers:
                 for row in rows:
                     for item in row:
@@ -952,6 +1223,36 @@ def _arrow_xml(item: dict, y: float, ids) -> list[str]:
         parts.append(xml)
     if item["below"]:
         xml, _ = R._build_text_element(item["below"], middle, y + LAYOUT_BELOW_GAP + R._CAP_HEIGHT, ids)
+        parts.append(xml)
+    return parts
+
+
+def _v_arrow_xml(va: dict, ids) -> list[str]:
+    """Vertical reaction arrow linking a parent structure down to a serpentine or branched product."""
+    parts: list[str] = []
+    from_frag = va["from_inst"].frag
+    to_frag = va["to_inst"].frag
+    from_bpad = va["from_pads"][3]
+    to_tpad = va["to_pads"][2]
+    x = (from_frag.cx + to_frag.cx) / 2.0
+    y_tail = from_frag.bbox[3] + from_bpad + (22.0 if from_frag.ref.label else 8.0)
+    y_head = to_frag.bbox[1] - to_tpad - 8.0
+    if y_head - y_tail < 14.0:
+        y_head = y_tail + 14.0
+    xml, _ = R._build_arrow(x, y_tail, x, y_head, ids, kind=R._arrow_kind(va["style"]))
+    parts.append(xml)
+    ymid = (y_tail + y_head) / 2.0
+    if va["above"]:
+        lines = va["above"]
+        block_h = (len(lines) - 1) * R._LINE_ADVANCE
+        xml, _ = R._build_text_element(lines, x - 7.0, ymid - block_h / 2.0 + R._CAP_HEIGHT / 2.0,
+                                       ids, justification="Right")
+        parts.append(xml)
+    if va["below"]:
+        lines = va["below"]
+        block_h = (len(lines) - 1) * R._LINE_ADVANCE
+        xml, _ = R._build_text_element(lines, x + 7.0, ymid - block_h / 2.0 + R._CAP_HEIGHT / 2.0,
+                                       ids, justification="Left")
         parts.append(xml)
     return parts
 
@@ -1061,22 +1362,45 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     except Exception as exc:
         return figure_draw._failure([f"The layout failed: {exc}"], kind="mechanism", warnings=warnings)
 
+    house = figure_draw.brief_house(brief)
+    styled_doc: Any = drawing.cdxml
+    house_applied: list[str] = []
     try:
-        ringed, ring_applied, ring_warnings = figure_house.apply_generic_rings(drawing.cdxml, brief, grounded)
+        styled_doc = figure_draw._apply_decorations(styled_doc, brief, grounded)
+    except ValueError as exc:
+        return figure_draw._failure([f"The layout failed: {exc}"], kind="mechanism", warnings=warnings)
+    styled_doc, style_applied, style_warnings = figure_house.apply_species_styling(styled_doc, brief, grounded, house)
+    house_applied += style_applied
+    warnings += style_warnings
+    styled_doc, box_applied = figure_house.apply_species_boxes(styled_doc, brief, grounded)
+    house_applied += box_applied
+    caption_brief = dict(brief)
+    if isinstance(brief.get("title"), str) and not brief.get("panel_label"):
+        caption_brief.pop("title", None)  # already drawn inline in _draw
+    styled_doc, cap_applied, cap_warnings = figure_house.apply_captions_and_title(styled_doc, caption_brief, grounded)
+    house_applied += cap_applied
+    warnings += cap_warnings
+    styled_doc, ov_applied, ov_warnings = figure_house.apply_fragment_overlays(styled_doc, brief, grounded)
+    house_applied += ov_applied
+    warnings += ov_warnings
+    try:
+        ringed, ring_applied, ring_warnings = figure_house.apply_generic_rings(styled_doc, brief, grounded)
         warnings += ring_warnings
     except ValueError as exc:
         return figure_draw._failure([f"The layout failed: {exc}"], kind="mechanism", warnings=warnings)
-    if ring_applied:
+    if ring_applied or ov_applied:
         warnings += [f"Generic ring: {issue}." for issue in overlays_collide(str(ringed))]
-    house = figure_draw.brief_house(brief)
     final = figure_draw.styled(ringed, slug)
-    house_applied: list[str] = []
     house_skipped = ["the reaction-scheme conventions (labels, yields, abbreviations) apply to schemes only"]
     if house is not None:
-        final, house_applied, _ = figure_house.apply_measured_geometry(final, house, slug)
+        final, mg_applied, _ = figure_house.apply_measured_geometry(final, house, slug)
         final, applied, more = figure_house.apply_figure_type_conventions(final, house, "mechanism", slug)
-        house_applied += applied
+        house_applied += mg_applied + applied
         house_skipped += more
+    label_face = brief.get("label_face") or (house.convention("compound_label_face") if house is not None else None)
+    if label_face:
+        final, lf_applied = figure_house.apply_label_face(final, brief, grounded, label_face)
+        house_applied += lf_applied
     final = _color_moves(final, drawing.curves)
     final = _color_marks(final, drawing.marks)
     # Last, on the finished page: no charge symbol within 3 pt of a text, bond or another (P42).
@@ -1171,4 +1495,122 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     return artifact_safety.with_artifacts(report, produced)
 
 
-__all__ = ["MECH_KEYS", "draw_mechanism"]
+def apply_step_moves(cdxml: Any, brief: dict, grounded: list[dict]) -> tuple[Any, list[str], list[str]]:
+    """Inject ChemDraw curved electron-pushing arrows for ``steps[].moves`` onto a laid-out scheme or catalytic cycle."""
+    all_moves = [
+        (step_num, idx, move)
+        for step_num, step in enumerate(brief.get("steps") or [], 1)
+        if isinstance(step, dict)
+        for idx, move in enumerate(step.get("moves") or [], 1)
+    ]
+    if not all_moves:
+        return cdxml, [], []
+
+    root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
+    page = root.find("page")
+    if page is None:
+        return cdxml, [], []
+
+    smiles = {g["id"]: g.get("smiles") for g in grounded}
+    drawn = figure_house._species_fragments(root, str(cdxml), grounded)
+    sp_nodes: dict[str, list[ET.Element]] = {}
+    atom_obstacles: list[dict] = []
+    bond_obstacles: list[dict] = []
+
+    for sp_id, frag_el, frag_mol in drawn:
+        src = Chem.MolFromSmiles(smiles.get(sp_id) or "")
+        nodes = figure_house._atom_nodes(frag_el, frag_mol, src)
+        if nodes is None:
+            continue
+        if sp_id not in sp_nodes:
+            sp_nodes[sp_id] = nodes
+        id_to_idx = {n.get("id"): k for k, n in enumerate(nodes)}
+        for k, n in enumerate(nodes):
+            ax, ay = figure_house._point(n)
+            has_label = n.find("t") is not None or n.get("Charge") not in (None, "", "0")
+            atom_obstacles.append({
+                "key": (sp_id, k),
+                "label": f"{sp_id} atom {k}",
+                "x": ax,
+                "y": ay,
+                "reach": LABEL_REACH if has_label else CARBON_REACH,
+            })
+        for b in frag_el.findall("b"):
+            i = id_to_idx.get(b.get("B"))
+            j = id_to_idx.get(b.get("E"))
+            if i is None or j is None:
+                continue
+            bond_obstacles.append({
+                "key": ("bond", sp_id, min(i, j), max(i, j)),
+                "label": f"the {sp_id} bond {min(i, j)}-{max(i, j)}",
+                "a": figure_house._point(nodes[i]),
+                "b": figure_house._point(nodes[j]),
+                "atoms": {(sp_id, i), (sp_id, j)},
+            })
+
+    for t in page.findall("t"):
+        if t.get("p"):
+            tx, ty = figure_house._point(t)
+            atom_obstacles.append({"key": ("text", id(t)), "label": "a label", "x": tx, "y": ty, "reach": LABEL_OBSTACLE})
+
+    used_ids = [int(v) for el in root.iter() for v in [el.get("id")] if v and v.isdigit()]
+    ids = R._IDGen(max(used_ids, default=1000) + 1)
+    colors = figure_house._Colors(root)
+
+    def _node_anchor(end: dict) -> tuple[tuple[float, float], float, set] | None:
+        sp_id = str(end["species"])
+        nodes = sp_nodes.get(sp_id)
+        if not nodes:
+            return None
+        if end.get("atom") is not None:
+            idx = int(end["atom"])
+            if not (0 <= idx < len(nodes)):
+                return None
+            n = nodes[idx]
+            has_label = n.find("t") is not None or n.get("Charge") not in (None, "", "0")
+            return figure_house._point(n), (LABEL_STANDOFF if has_label else CARBON_STANDOFF), {(sp_id, idx)}
+        i, j = end["bond"]
+        if not (0 <= i < len(nodes) and 0 <= j < len(nodes)):
+            return None
+        ax, ay = figure_house._point(nodes[i])
+        bx, by = figure_house._point(nodes[j])
+        return ((ax + bx) / 2.0, (ay + by) / 2.0), 0.0, {(sp_id, i), (sp_id, j)}
+
+    placed_pts: list[list[tuple[float, float]]] = []
+    warnings: list[str] = []
+    emitted = 0
+    for step_num, move_idx, move in all_moves:
+        src_a = _node_anchor(move["from"])
+        dst_a = _node_anchor(move["to"])
+        if src_a is None or dst_a is None:
+            warnings.append(f"Step {step_num} move {move_idx}: could not locate species atom coordinates on the page.")
+            continue
+        (sx, sy), src_r, src_keys = src_a
+        (tx, ty), dst_r, dst_keys = dst_a
+        skip = src_keys | dst_keys
+        centre = None
+        src_sp = str(move["from"]["species"])
+        if src_sp == str(move["to"]["species"]) and src_sp in sp_nodes:
+            pts = [figure_house._point(n) for n in sp_nodes[src_sp]]
+            centre = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+        arc = _choose_arc(
+            (sx, sy), src_r, (tx, ty), dst_r,
+            atoms=atom_obstacles, bonds=bond_obstacles, skip=skip,
+            placed=placed_pts, bulge=1.0, centre=centre,
+        )
+        curve_rec = {"arc": arc, "electrons": move.get("electrons", 2), "pts": arc["pts"]}
+        arc_el = ET.fromstring(_arc_xml(curve_rec, ids.next))
+        if move.get("color"):
+            arc_el.set("color", colors.index(move["color"]))
+        page.append(arc_el)
+        placed_pts.append(arc["pts"])
+        emitted += 1
+
+    if not emitted:
+        return cdxml, [], warnings
+    wrapped = R._ValidatedCDXML('<?xml version="1.0" encoding="UTF-8" ?>\n' + ET.tostring(root, encoding="unicode"))
+    wrapped.chemistry_validation = getattr(cdxml, "chemistry_validation", None)
+    return wrapped, [f"curved_moves ({emitted})"], warnings
+
+
+__all__ = ["MECH_KEYS", "draw_mechanism", "apply_step_moves"]

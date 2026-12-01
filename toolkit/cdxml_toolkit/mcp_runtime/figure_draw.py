@@ -54,8 +54,9 @@ SPECIES_KEYS = {
 } | set(figure_house.SPECIES_STYLE_KEYS) | set(figure_house.RECORD_KEYS)
 
 BRIEF_KEYS = {"kind", "species", "steps", "max_width", "title", "panel_label", "style", "layout", "overlays",
-              "wrap", "charges"}
+              "wrap", "charges", "label_face", "connector_style", "cycle_center_text"}
 WRAPS = ("continue", "repeat", "serpentine")
+CONNECTOR_STYLES = ("straight", "curved")
 
 JACS_PALETTE = {
     "pastel_blue": "#D6EAF8",
@@ -118,6 +119,14 @@ def _validate(brief: dict) -> list[str]:
         errors.append("max_width must be a positive number of points.")
     if brief.get("wrap", "continue") not in WRAPS:
         errors.append(f"wrap must be one of {list(WRAPS)}: how a long route goes on to its next row.")
+    if brief.get("label_face") not in (None, "bold", "plain"):
+        errors.append("label_face must be 'bold' or 'plain'.")
+    if brief.get("connector_style", "straight") not in CONNECTOR_STYLES:
+        errors.append(f"connector_style must be one of {list(CONNECTOR_STYLES)}.")
+    if brief.get("cycle_center_text") is not None:
+        cct = brief["cycle_center_text"]
+        if not (isinstance(cct, str) or (isinstance(cct, list) and all(isinstance(x, str) for x in cct))):
+            errors.append("cycle_center_text must be a string or a list of strings.")
     errors += figure_house.panel_errors(brief)
 
     species = brief.get("species")
@@ -172,6 +181,17 @@ def _validate(brief: dict) -> list[str]:
                     errors.append(f"Step {number} names {member!r} in {side}, which is not in species.")
         if step.get("arrow", "solid") not in ARROWS:
             errors.append(f"Step {number}: arrow must be one of {list(ARROWS)}.")
+        if step.get("entry") is not None and not isinstance(step["entry"], bool):
+            errors.append(f"Step {number}: entry must be true or false.")
+        if step.get("moves") is not None:
+            from . import figure_mechanism
+            moves = step["moves"]
+            if not isinstance(moves, list):
+                errors.append(f"Step {number}: moves must be a list of electron moves.")
+            else:
+                subs = [str(s) for s in _as_list(step.get("substrates"))]
+                for m_idx, move in enumerate(moves, 1):
+                    errors += figure_mechanism._move_errors(number, m_idx, move, subs, ids)
         for side in ("above", "below"):
             for line in _as_list(step.get(side)):
                 errors += figure_house.condition_line_errors(line, f"Step {number} {side}")
@@ -282,6 +302,7 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
     steps = _step_descriptors(brief, line_chars, house)
     layout, order = _route_layout(steps, brief.get("layout"))
     stacked = house is not None and house.convention("substrate_layout") == "stacked_plus"
+    center_text = [str(t) for t in _as_list(brief.get("cycle_center_text"))]
     return SchemeDescriptor(
         structures=structures, steps=[steps[i] for i in order], layout=layout,
         max_row_width=max_width, gap_scale=gap_scale, title=brief.get("title"),
@@ -289,6 +310,8 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
         # above ended with, so that structure is drawn once.
         wrap=brief.get("wrap", "continue"),
         substrate_layout="stacked_plus" if stacked else "inline",
+        connector_style=brief.get("connector_style", "straight"),
+        cycle_center_text=center_text,
     )
 
 
@@ -333,6 +356,7 @@ def _step_descriptors(brief: dict, line_chars: int | None = None,
             yield_=yield_text,
             arrow_style=step.get("arrow", "solid"),
             id=str(number),
+            entry=bool(step.get("entry", False)),
         ))
     return steps
 
@@ -451,6 +475,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
 
     smiles_by_id = {g["id"]: g.get("smiles") for g in grounded}
     key_to_ids: dict[str, list[str]] = {}
+    flat_to_ids: dict[str, list[str]] = {}
     for g in grounded:
         if g.get("conformer"):
             for key in g.get("inventory") or []:
@@ -459,6 +484,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
         mol = Chem.MolFromSmiles(g["smiles"])
         if mol is not None:
             key_to_ids.setdefault(semantic_key(mol), []).append(g["id"])
+            flat_to_ids.setdefault(Chem.MolToSmiles(mol, isomericSmiles=False), []).append(g["id"])
 
     root = ET.fromstring(str(cdxml))
     page = root.find("page")
@@ -511,6 +537,10 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
             continue
         f_key = semantic_key(frag_mol)
         cand_ids = key_to_ids.get(f_key, [])
+        if not cand_ids:
+            flat = Chem.MolToSmiles(frag_mol, isomericSmiles=False)
+            cand_ids = flat_to_ids.get(flat, [])
+            f_key = f"flat:{flat}"
         if not cand_ids:
             continue
         # Species sharing a structure are consumed in document order, one fragment each.
@@ -604,6 +634,28 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
             lip = float(ts_dict.get("lip_size", 5.0))
             fx1, fy1 = min(p[0] for p in top_pts), min(p[1] for p in top_pts)
             fx2, fy2 = max(p[0] for p in top_pts), max(p[1] for p in top_pts)
+            # Expand to cover terminal atom labels (OH, OMe, D/H, etc.) so brackets never clip text.
+            for t_el in frag_el.iter("t"):
+                bb_raw = t_el.get("BoundingBox")
+                if bb_raw:
+                    parts = [float(v) for v in bb_raw.split()[:4]]
+                    if len(parts) == 4:
+                        fx1, fy1 = min(fx1, parts[0]), min(fy1, parts[1])
+                        fx2, fy2 = max(fx2, parts[2]), max(fy2, parts[3])
+                        continue
+                p_raw = t_el.get("p")
+                if p_raw:
+                    px, py = (float(v) for v in p_raw.split()[:2])
+                    txt = "".join(s.text or "" for s in t_el.iter("s")).strip()
+                    w = max(6.0, len(txt) * 5.2)
+                    just = t_el.get("LabelJustification") or t_el.get("Justification") or "Left"
+                    if just == "Right":
+                        fx1, fx2 = min(fx1, px - w), max(fx2, px + 2.0)
+                    elif just == "Center":
+                        fx1, fx2 = min(fx1, px - w / 2.0), max(fx2, px + w / 2.0)
+                    else:
+                        fx1, fx2 = min(fx1, px - 2.0), max(fx2, px + w)
+                    fy1, fy2 = min(fy1, py - 7.5), max(fy2, py + 2.0)
             bx1, by1, bx2, by2 = fx1 - 5.0, fy1 - 4.0, fx2 + 5.0, fy2 + 4.0
             next_id += 1
             left_id = next_id
@@ -741,6 +793,11 @@ def _draw(brief: dict, grounded: list[dict], layout_width: float, gap_scale: flo
     # The layout drawn, which may differ from the one chosen (a fan too wide is drawn stacked).
     record: dict = {"applied": [], "skipped": [], "warnings": list(getattr(scheme, "layout_warnings", []) or []),
                     "layout": getattr(scheme, "drawn_layout", None)}
+    if any(isinstance(s, dict) and s.get("moves") for s in brief.get("steps") or []):
+        from . import figure_mechanism
+        cdxml, move_applied, move_warnings = figure_mechanism.apply_step_moves(cdxml, brief, grounded)
+        record["applied"] += move_applied
+        record["warnings"] += move_warnings
     if house is not None:
         cdxml, record["applied"], record["skipped"], house_warnings = figure_house.apply_house_conventions(
             cdxml, brief, grounded, house)
@@ -776,6 +833,9 @@ def _draw(brief: dict, grounded: list[dict], layout_width: float, gap_scale: flo
         cdxml, applied, skipped = figure_house.apply_figure_type_conventions(cdxml, house, "catalytic_cycle", slug)
         record["applied"] += applied
         record["skipped"] += skipped
+    if brief.get("label_face"):
+        cdxml, applied = figure_house.apply_label_face(cdxml, brief, grounded, brief.get("label_face"))
+        record["applied"] += applied
     # Last, on the finished page: no charge symbol within 3 pt of a text, bond or another (P42).
     cdxml, moved, crowded = figure_house.clear_charge_symbols(cdxml)
     if moved:

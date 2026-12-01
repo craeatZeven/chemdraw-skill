@@ -67,10 +67,36 @@ def _detect_catalytic_cycle(
     return None
 
 
+def _split_entry_steps(steps: list[StepDescriptor]) -> tuple[list[int], list[int]]:
+    """Separate explicit pre-catalyst entry steps from the main catalytic-cycle steps."""
+    entry = [i for i, s in enumerate(steps) if getattr(s, "entry", False)]
+    ring = [i for i, s in enumerate(steps) if not getattr(s, "entry", False)]
+    return entry, ring
+
+
 def cycle_order(steps: list[StepDescriptor]) -> list[int]:
-    """Return the step order for a catalytic cycle (or sequential order if open)."""
+    """Return the step order for a catalytic cycle (or sequential order if open).
+
+    When pre-catalyst ``entry`` steps feed into a ring intermediate, the ring is rotated so
+    the first entry target sits at index 0 (12 o'clock) and entry steps follow at the end.
+    """
     if not steps:
         raise ValueError("The route has no steps.")
+    entry_idx, ring_idx = _split_entry_steps(steps)
+    if entry_idx and ring_idx:
+        ring_steps = [steps[i] for i in ring_idx]
+        producer, consumers, feeders = _graph(ring_steps)
+        detected = _detect_catalytic_cycle(ring_steps, producer, consumers, feeders, min_steps=2)
+        if detected is not None:
+            ordered_ring = [ring_idx[i] for i in detected]
+            target_sp = steps[entry_idx[0]].products[0] if steps[entry_idx[0]].products else None
+            if target_sp:
+                for pos, step_i in enumerate(ordered_ring):
+                    if steps[step_i].substrates and steps[step_i].substrates[0] == target_sp:
+                        ordered_ring = ordered_ring[pos:] + ordered_ring[:pos]
+                        break
+            return ordered_ring + entry_idx
+        return ring_idx + entry_idx
     producer, consumers, feeders = _graph(steps)
     detected = _detect_catalytic_cycle(steps, producer, consumers, feeders, min_steps=2)
     if detected is not None:
@@ -93,6 +119,12 @@ def classify_route(steps: list[StepDescriptor]) -> tuple[str, list[int]]:
     """Return ``(kind, order)``: kind is linear, convergent, divergent or catalytic-cycle."""
     if not steps:
         raise ValueError("The route has no steps.")
+    entry_idx, ring_idx = _split_entry_steps(steps)
+    if entry_idx and len(ring_idx) >= 3:
+        ring_steps = [steps[i] for i in ring_idx]
+        r_prod, r_cons, r_feed = _graph(ring_steps)
+        if _detect_catalytic_cycle(ring_steps, r_prod, r_cons, r_feed, min_steps=3) is not None:
+            return "catalytic-cycle", cycle_order(steps)
     producer, consumers, feeders = _graph(steps)
     cycle = _detect_catalytic_cycle(steps, producer, consumers, feeders, min_steps=3)
     if cycle is not None:

@@ -154,6 +154,7 @@ def _species_fragments(root: ET.Element, cdxml: str, grounded: list[dict]):
     page = root.find("page")
     frag_els = {f.get("id", ""): f for f in page.iter("fragment")}
     key_to_ids: dict[str, list[str]] = {}
+    flat_to_ids: dict[str, list[str]] = {}
     for g in grounded:
         if g.get("conformer"):
             for key in g.get("inventory") or []:
@@ -164,14 +165,21 @@ def _species_fragments(root: ET.Element, cdxml: str, grounded: list[dict]):
         mol = Chem.MolFromSmiles(g["smiles"])
         if mol is not None:
             key_to_ids.setdefault(semantic_key(mol), []).append(g["id"])
+            flat_to_ids.setdefault(Chem.MolToSmiles(mol, isomericSmiles=False), []).append(g["id"])
     seen: dict[str, int] = {}
     out = []
     for frag_id, frag_mol in read_fragments(cdxml):
         el = frag_els.get(str(frag_id))
-        ids = key_to_ids.get(semantic_key(frag_mol), []) if el is not None else []
-        if not ids:
+        if el is None:
             continue
         key = semantic_key(frag_mol)
+        ids = key_to_ids.get(key, [])
+        if not ids:
+            flat = Chem.MolToSmiles(frag_mol, isomericSmiles=False)
+            ids = flat_to_ids.get(flat, [])
+            key = f"flat:{flat}"
+        if not ids:
+            continue
         n = seen.get(key, 0)
         seen[key] = n + 1
         out.append((ids[min(n, len(ids) - 1)], el, frag_mol))
@@ -218,14 +226,15 @@ def _frag_box(frag_el: ET.Element) -> tuple[float, float, float, float]:
 
 
 def _label_of(page: ET.Element, frag_el: ET.Element, label: str | None) -> ET.Element | None:
-    """The compound-number <t> drawn under a fragment."""
+    """The compound-number <t> drawn under (or above, on a catalytic cycle) a fragment."""
     if not label:
         return None
     x1, y1, x2, y2 = _frag_box(frag_el)
     atom_labels = {id(t) for f in page.iter("fragment") for t in f.iter("t")}
     candidates = [t for t in page.iter("t") if id(t) not in atom_labels and _text_of(t) == label
-                  and x1 - 8 <= _point(t)[0] <= x2 + 8 and _point(t)[1] > y1]
-    return min(candidates, key=lambda t: abs(_point(t)[1] - y2), default=None)
+                  and x1 - 12 <= _point(t)[0] <= x2 + 12
+                  and (y1 - 36 <= _point(t)[1] <= y2 + 44)]
+    return min(candidates, key=lambda t: min(abs(_point(t)[1] - y2), abs(_point(t)[1] - y1)), default=None)
 
 
 def _paint(el: ET.Element, index: str) -> None:
@@ -519,8 +528,13 @@ def apply_house_conventions(cdxml: Any, brief: Mapping, grounded: list[dict],
     return wrapped, applied, skipped, warnings
 
 
-SPECIES_STYLE_KEYS = ("color", "atom_colors", "bond_colors", "abbreviate", "disconnections")
+SPECIES_STYLE_KEYS = (
+    "color", "atom_colors", "bond_colors", "abbreviate", "disconnections",
+    "dashed_bonds", "atom_badges",
+)
 DISCONNECTION_STYLES = ("wavy", "dashed", "colored")
+DASHED_BOND_STYLES = ("dash", "partial_double")
+ATOM_BADGE_SHAPES = ("circle", "rounded_box")
 FACE_BITS = {"bold": 1, "italic": 2}
 
 
@@ -568,6 +582,57 @@ def species_style_errors(entry: Mapping) -> list[str]:
             bad = [g for g in groups if resolve_abbreviation(str(g)) is None]
             if bad:
                 errors.append(f"Species {ident}: abbreviate names unknown groups {bad}; known: {', '.join(ABBREVIATIONS)}")
+    if "dashed_bonds" in entry:
+        raw_db = entry.get("dashed_bonds")
+        if not isinstance(raw_db, list):
+            errors.append(f"Species {ident}: dashed_bonds must be a list of [i, j] pairs or {{atoms: [i, j], style?, color?}}.")
+        else:
+            for item in raw_db:
+                if isinstance(item, (list, tuple)):
+                    pair, style, color = item, "dash", None
+                elif isinstance(item, Mapping):
+                    extra_db = sorted(set(item) - {"atoms", "style", "color"})
+                    if extra_db:
+                        errors.append(f"Species {ident}: dashed_bonds has unknown keys {extra_db}.")
+                    pair = item.get("atoms")
+                    style = item.get("style", "dash")
+                    color = item.get("color")
+                else:
+                    errors.append(f"Species {ident}: each dashed_bonds item must be [i, j] or {{atoms: [i, j], style?, color?}}.")
+                    continue
+                if not (isinstance(pair, (list, tuple)) and len(pair) == 2
+                        and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in pair)
+                        and pair[0] != pair[1]):
+                    errors.append(f"Species {ident}: dashed_bonds atoms must be two distinct non-negative indices [i, j].")
+                if style not in DASHED_BOND_STYLES:
+                    errors.append(f"Species {ident}: dashed_bonds style must be one of {list(DASHED_BOND_STYLES)}.")
+                if color is not None and bad_color(color):
+                    errors.append(f"Species {ident}: dashed_bonds color must be a hex colour like #000000.")
+    if "atom_badges" in entry:
+        raw_ab = entry.get("atom_badges")
+        if not isinstance(raw_ab, list):
+            errors.append(f"Species {ident}: atom_badges must be a list of {{atom, shape?, fill?, text_color?, border?, radius?}}.")
+        else:
+            for item in raw_ab:
+                if not isinstance(item, Mapping):
+                    errors.append(f"Species {ident}: each atom_badges entry must be an object.")
+                    continue
+                extra_ab = sorted(set(item) - {"atom", "shape", "fill", "text_color", "border", "radius", "width", "height"})
+                if extra_ab:
+                    errors.append(f"Species {ident}: atom_badges has unknown keys {extra_ab}.")
+                atom_idx = item.get("atom")
+                if not (isinstance(atom_idx, int) and not isinstance(atom_idx, bool) and atom_idx >= 0):
+                    errors.append(f"Species {ident}: atom_badges.atom must be a non-negative integer.")
+                shape = item.get("shape", "circle")
+                if shape not in ATOM_BADGE_SHAPES:
+                    errors.append(f"Species {ident}: atom_badges.shape must be one of {list(ATOM_BADGE_SHAPES)}.")
+                for ck in ("fill", "text_color", "border"):
+                    if item.get(ck) is not None and bad_color(item[ck]):
+                        errors.append(f"Species {ident}: atom_badges.{ck} must be a hex colour like #000000.")
+                for nk in ("radius", "width", "height"):
+                    val = item.get(nk)
+                    if val is not None and not (isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0):
+                        errors.append(f"Species {ident}: atom_badges.{nk} must be a positive number.")
     return errors
 
 
@@ -707,9 +772,212 @@ def _add_disconnection_mark(
     ET.SubElement(page, "curve", attrs)
 
 
+def _is_dark_hex(hex_color: str) -> bool:
+    h = hex_color.lstrip("#")
+    if len(h) != 6:
+        return True
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 140.0
+
+
+def _cubic_line_curve_points(x1: float, y1: float, x2: float, y2: float) -> str:
+    """Two ChemDraw (in-handle, anchor, out-handle) triples (6 points = 12 floats) for a straight segment."""
+    return (
+        f"{x1:.2f} {y1:.2f} {x1:.2f} {y1:.2f} {x1:.2f} {y1:.2f} "
+        f"{x2:.2f} {y2:.2f} {x2:.2f} {y2:.2f} {x2:.2f} {y2:.2f}"
+    )
+
+
+def _apply_dashed_bond(
+    page: ET.Element,
+    node_a: ET.Element,
+    node_b: ET.Element,
+    bond_el: ET.Element | None,
+    style: str,
+    color_idx: str | None,
+    ids: Any,
+    doc_lw: str | None,
+) -> None:
+    """Render an existing or forming/breaking bond as dashed or partial-double without altering graph readback."""
+    if bond_el is not None:
+        if style == "partial_double" and bond_el.get("Order") == "2":
+            bond_el.set("Display2", "Dash")
+            if color_idx is not None:
+                _paint(bond_el, color_idx)
+            return
+        if style == "partial_double":
+            # Existing single bond styled as partial double: keep Order="1" for exact readback and
+            # add a parallel dashed curve offset to one side.
+            ax, ay = _point(node_a)
+            bx, by = _point(node_b)
+            dx, dy = bx - ax, by - ay
+            length = math.hypot(dx, dy)
+            if length > 1e-3:
+                ux, uy = dx / length, dy / length
+                nx, ny = -uy, ux
+                trim = min(2.2, length * 0.2)
+                off = 2.4
+                p1x, p1y = ax + ux * trim + nx * off, ay + uy * trim + ny * off
+                p2x, p2y = bx - ux * trim + nx * off, by - uy * trim + ny * off
+                attrs = {
+                    "id": str(ids.next()),
+                    "Z": str(ids.next()),
+                    "LineType": "Dashed",
+                    "CurveType": "2",
+                    "BoundingBox": f"{min(p1x, p2x):.2f} {min(p1y, p2y):.2f} {max(p1x, p2x):.2f} {max(p1y, p2y):.2f}",
+                    "CurvePoints": _cubic_line_curve_points(p1x, p1y, p2x, p2y),
+                }
+                if color_idx is not None:
+                    attrs["color"] = color_idx
+                if doc_lw:
+                    attrs["LineWidth"] = doc_lw
+                ET.SubElement(page, "curve", attrs)
+            return
+        bond_el.set("Display", "Dash")
+        if color_idx is not None:
+            _paint(bond_el, color_idx)
+        return
+
+    # Non-bonded pair (forming/breaking TS bond or intramolecular H-bond/coordination): draw a dashed
+    # line trimmed back by atom label reach so heteroatom labels stay legible and readback stays exact.
+    ax, ay = _point(node_a)
+    bx, by = _point(node_b)
+    dx, dy = bx - ax, by - ay
+    length = math.hypot(dx, dy)
+    if length <= 1e-3:
+        return
+    ux, uy = dx / length, dy / length
+    reach_a = 6.5 if node_a.find("t") is not None else 2.5
+    reach_b = 6.5 if node_b.find("t") is not None else 2.5
+    max_trim = 0.35 * length
+    ta, tb = min(reach_a, max_trim), min(reach_b, max_trim)
+    p1x, p1y = ax + ux * ta, ay + uy * ta
+    p2x, p2y = bx - ux * tb, by - uy * tb
+    attrs = {
+        "id": str(ids.next()),
+        "Z": str(ids.next()),
+        "LineType": "Dashed",
+        "CurveType": "2",
+        "BoundingBox": f"{min(p1x, p2x):.2f} {min(p1y, p2y):.2f} {max(p1x, p2x):.2f} {max(p1y, p2y):.2f}",
+        "CurvePoints": _cubic_line_curve_points(p1x, p1y, p2x, p2y),
+    }
+    if color_idx is not None:
+        attrs["color"] = color_idx
+    if doc_lw:
+        attrs["LineWidth"] = doc_lw
+    ET.SubElement(page, "curve", attrs)
+
+
+def _apply_atom_badge(
+    page: ET.Element,
+    node: ET.Element,
+    badge: Mapping,
+    colors: _Colors,
+    ids: Any,
+    doc_lw: str | None,
+) -> None:
+    """Draw a circular or rounded-box catalyst/metal badge behind an atom node."""
+    ax, ay = _point(node)
+    t_el = node.find("t")
+    lbl = _text_of(t_el).strip() if t_el is not None else ""
+    shape = str(badge.get("shape", "circle"))
+    fill_hex = str(badge.get("fill") or ("#000000" if shape == "circle" else "#FFFFFF"))
+    border_hex = badge.get("border")
+    text_hex = str(badge.get("text_color") or ("#FFFFFF" if _is_dark_hex(fill_hex) else "#000000"))
+
+    if shape == "circle":
+        r = float(badge.get("radius") or max(7.2, len(lbl) * 3.1 + 1.5))
+        fill_attrs = {
+            "id": str(ids.next()),
+            "GraphicType": "Oval",
+            "OvalType": "Circle Filled",
+            "FillType": "Solid",
+            "color": colors.index(fill_hex),
+            "Z": "1",
+            "BoundingBox": f"{ax - r:.2f} {ay - r:.2f} {ax + r:.2f} {ay + r:.2f}",
+            "Center3D": f"{ax:.2f} {ay:.2f} 0",
+            "MajorAxisEnd3D": f"{ax + r:.2f} {ay:.2f} 0",
+            "MinorAxisEnd3D": f"{ax:.2f} {ay + r:.2f} 0",
+        }
+        page.insert(0, ET.Element("graphic", fill_attrs))
+        if border_hex and border_hex.upper() != fill_hex.upper():
+            ring_attrs = {
+                "id": str(ids.next()),
+                "GraphicType": "Oval",
+                "OvalType": "Circle",
+                "FillType": "None",
+                "color": colors.index(str(border_hex)),
+                "Z": "2",
+                "BoundingBox": f"{ax - r:.2f} {ay - r:.2f} {ax + r:.2f} {ay + r:.2f}",
+                "Center3D": f"{ax:.2f} {ay:.2f} 0",
+                "MajorAxisEnd3D": f"{ax + r:.2f} {ay:.2f} 0",
+                "MinorAxisEnd3D": f"{ax:.2f} {ay + r:.2f} 0",
+            }
+            if doc_lw:
+                ring_attrs["LineWidth"] = doc_lw
+            page.insert(1, ET.Element("graphic", ring_attrs))
+    else:
+        hw = float(badge.get("width") or max(18.0, len(lbl) * 6.5 + 8.0)) / 2.0
+        hh = float(badge.get("height") or 14.0) / 2.0
+        bbox = f"{ax - hw:.2f} {ay - hh:.2f} {ax + hw:.2f} {ay + hh:.2f}"
+        fill_attrs = {
+            "id": str(ids.next()),
+            "GraphicType": "Rectangle",
+            "RectangleType": "RoundEdge",
+            "FillType": "Solid",
+            "color": colors.index(fill_hex),
+            "Z": "1",
+            "BoundingBox": bbox,
+        }
+        page.insert(0, ET.Element("graphic", fill_attrs))
+        outline_attrs = {
+            "id": str(ids.next()),
+            "GraphicType": "Rectangle",
+            "RectangleType": "RoundEdge",
+            "FillType": "None",
+            "color": colors.index(str(border_hex or "#000000")),
+            "Z": "2",
+            "BoundingBox": bbox,
+        }
+        if doc_lw:
+            outline_attrs["LineWidth"] = doc_lw
+        page.insert(1, ET.Element("graphic", outline_attrs))
+
+    t_cidx = colors.index(text_hex)
+    if t_el is not None:
+        t_el.set("color", t_cidx)
+        for s in t_el.iter("s"):
+            s.set("color", t_cidx)
+
+
+def apply_label_face(cdxml: Any, brief: Mapping, grounded: list[dict], face: str | None) -> tuple[Any, list[str]]:
+    """Set bold or plain weight on compound number labels drawn beneath species."""
+    if face not in ("bold", "plain"):
+        return cdxml, []
+    root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
+    page = root.find("page")
+    if page is None:
+        return cdxml, []
+    labels = {g["id"]: (str(g["label"]) if g.get("label") else None) for g in grounded}
+    bold = face == "bold"
+    updated = 0
+    seen_texts: set[int] = set()
+    for sp_id, frag_el, _ in _species_fragments(root, str(cdxml), grounded):
+        label_t = _label_of(page, frag_el, labels.get(sp_id))
+        if label_t is None or id(label_t) in seen_texts:
+            continue
+        seen_texts.add(id(label_t))
+        for s in label_t.iter("s"):
+            s.set("face", _with_weight(s.get("face"), bold))
+        updated += 1
+    if not updated:
+        return cdxml, []
+    return _wrap(root, cdxml), [f"label_face={face} ({updated})"]
+
+
 def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
                           house: HouseStyle | None = None) -> tuple[Any, list[str], list[str]]:
-    """The brief's own colours, disconnections, abbreviations and condition-text runs; returns (cdxml, applied, warnings).
+    """The brief's own colours, disconnections, dashed bonds, atom badges, abbreviations and condition-text runs; returns (cdxml, applied, warnings).
 
     Runs after the house conventions so a colour the brief asks for wins over the card's.
     Abbreviations come last because they replace atoms that were painted: a species'
@@ -720,8 +988,10 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
     has_brief_abbrev = "abbreviate" in brief and brief.get("abbreviate") is not None
     brief_groups = list(brief.get("abbreviate") or []) if has_brief_abbrev else None
     styled_runs = _styled_runs(brief)
-    wants_paint = any(any(k in sp for k in ("color", "atom_colors", "bond_colors", "disconnections"))
-                      for sp in species.values())
+    wants_paint = any(
+        any(k in sp for k in ("color", "atom_colors", "bond_colors", "disconnections", "dashed_bonds", "atom_badges"))
+        for sp in species.values()
+    )
     wants_abbrev = bool(card_groups) or has_brief_abbrev or any("abbreviate" in sp for sp in species.values())
     if not (wants_paint or wants_abbrev or styled_runs):
         return cdxml, [], []
@@ -745,20 +1015,22 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
 
     painted = 0
     disconnections_drawn = 0
+    dashed_drawn = 0
+    badges_drawn = 0
     for sp_id, frag_el, frag_mol in drawn:
         sp = species.get(sp_id) or {}
-        if not any(k in sp for k in ("color", "atom_colors", "bond_colors", "disconnections")):
+        if not any(k in sp for k in ("color", "atom_colors", "bond_colors", "disconnections", "dashed_bonds", "atom_badges")):
             continue
         if sp.get("color"):
             index = colors.index(sp["color"])
             for el in list(frag_el.findall("n")) + list(frag_el.findall("b")):
                 _paint(el, index)
-        if sp.get("atom_colors") or sp.get("bond_colors") or sp.get("disconnections"):
+        if any(sp.get(k) for k in ("atom_colors", "bond_colors", "disconnections", "dashed_bonds", "atom_badges")):
             src = Chem.MolFromSmiles(smiles[sp_id] or "")
             nodes = _atom_nodes(frag_el, frag_mol, src)
             if nodes is None:
                 warnings.append(f"Species {sp_id}: the drawn structure could not be matched, so atom_colors, "
-                                "bond_colors and disconnections were not applied.")
+                                "bond_colors, disconnections, dashed_bonds and atom_badges were not applied.")
             else:
                 bonds = _bond_elements(frag_el)
                 n_atoms = len(nodes)
@@ -813,12 +1085,38 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
                     else:
                         _add_disconnection_mark(page, _point(nodes[i]), _point(nodes[j]), cidx, dstyle, ids, doc_lw)
                     disconnections_drawn += 1
+                for item in sp.get("dashed_bonds") or []:
+                    if isinstance(item, (list, tuple)):
+                        i, j = item
+                        dstyle, dcolor = "dash", None
+                    else:
+                        i, j = item["atoms"]
+                        dstyle = item.get("style", "dash")
+                        dcolor = item.get("color")
+                    if not (0 <= i < n_atoms and 0 <= j < n_atoms):
+                        warnings.append(f"Species {sp_id}: dashed_bonds names atoms outside 0..{n_atoms - 1}.")
+                        continue
+                    b = bonds.get(frozenset((nodes[i].get("id"), nodes[j].get("id"))))
+                    cidx = colors.index(dcolor) if dcolor else None
+                    _apply_dashed_bond(page, nodes[i], nodes[j], b, dstyle, cidx, ids, doc_lw)
+                    dashed_drawn += 1
+                for badge in sp.get("atom_badges") or []:
+                    idx = badge["atom"]
+                    if not (0 <= idx < n_atoms):
+                        warnings.append(f"Species {sp_id}: atom_badges names atom {idx} outside 0..{n_atoms - 1}.")
+                        continue
+                    _apply_atom_badge(page, nodes[idx], badge, colors, ids, doc_lw)
+                    badges_drawn += 1
         if any(k in sp for k in ("color", "atom_colors", "bond_colors")):
             painted += 1
     if painted:
         applied.append(f"species colours ({painted} structures)")
     if disconnections_drawn:
         applied.append(f"retrosynthesis.disconnection_mark ({disconnections_drawn})")
+    if dashed_drawn:
+        applied.append(f"dashed_bonds ({dashed_drawn})")
+    if badges_drawn:
+        applied.append(f"atom_badges ({badges_drawn})")
 
     if styled_runs:
         texts = list(page.findall("t"))
