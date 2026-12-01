@@ -110,26 +110,26 @@
 ## `render.renderer`
 
 - **function**, line 517: `charge_style(style: str)` - No public docstring in the audited version.
-- **function**, line 3987: `render(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> str` - Render a scheme and retain per-fragment output-derived validation receipts.
-- **function**, line 4017: `render_to_file(scheme: SchemeDescriptor, output_path: str, yaml_dir: Optional[str] = None) -> None` - Render and write to a file.
-- **function**, line 3975: `render_with(build) -> str` - Build page content with ``build(ids) -> inner_xml`` and wrap it like a rendered scheme.
+- **function**, line 4185: `render(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> str` - Render a scheme and retain per-fragment output-derived validation receipts.
+- **function**, line 4215: `render_to_file(scheme: SchemeDescriptor, output_path: str, yaml_dir: Optional[str] = None) -> None` - Render and write to a file.
+- **function**, line 4173: `render_with(build) -> str` - Build page content with ``build(ids) -> inner_xml`` and wrap it like a rendered scheme.
 - **class**, line 151: `ResolvedFragment` - A structure that has been resolved to atom/bond data + XML.
 - **class**, line 166: `ResolvedStep` - A step with all structures resolved and laid out.
 
 ## `render.route_graph`
 
-- **function**, line 92: `classify_route(steps: list[StepDescriptor]) -> tuple[str, list[int]]` - Return ``(kind, order)``: kind is linear, convergent, divergent or catalytic-cycle.
-- **function**, line 116: `convergent_sections(steps: list[StepDescriptor]) -> list[list[StepDescriptor]]` - Rows of a convergent route: each arm first, then the merge row (with any chain after it).
-- **function**, line 70: `cycle_order(steps: list[StepDescriptor]) -> list[int]` - Return the step order for a catalytic cycle (or sequential order if open).
+- **function**, line 118: `classify_route(steps: list[StepDescriptor]) -> tuple[str, list[int]]` - Return ``(kind, order)``: kind is linear, convergent, divergent or catalytic-cycle.
+- **function**, line 148: `convergent_sections(steps: list[StepDescriptor]) -> list[list[StepDescriptor]]` - Rows of a convergent route: each arm first, then the merge row (with any chain after it).
+- **function**, line 77: `cycle_order(steps: list[StepDescriptor]) -> list[int]` - Return the step order for a catalytic cycle (or sequential order if open).
 
 ## `render.schema`
 
 - **class**, line 31: `ArrowContent` - Content placed above or below an arrow.
-- **class**, line 51: `RunArrowEntry` - A single run (one scale) of a reaction step.
-- **class**, line 84: `SchemeDescriptor` - Complete scheme description.
-- **class**, line 76: `SectionDescriptor` - A section in a stacked-rows layout.
+- **class**, line 52: `RunArrowEntry` - A single run (one scale) of a reaction step.
+- **class**, line 85: `SchemeDescriptor` - Complete scheme description.
+- **class**, line 77: `SectionDescriptor` - A section in a stacked-rows layout.
 - **class**, line 38: `StepDescriptor` - A single reaction step.
-- **class**, line 59: `StepRunArrows` - Run arrows for a specific step (may have multiple scales).
+- **class**, line 60: `StepRunArrows` - Run arrows for a specific step (may have multiple scales).
 - **class**, line 15: `StructureRef` - Reference to a chemical structure — resolved later by the renderer.
 
 ## `render.scheme_maker`

@@ -68,4 +68,14 @@ Observed failures and the fix that worked. Read only the relevant row.
 | Multi-line scope captions look cramped or wrap the last word onto an orphan line | Always emit explicit `LineHeight` (`~1.38 × font_size`) on multi-line `<t>` elements and size caption wrap width to the cell's full usable width (`width - cap_pad`). |
 | Native ChemDraw COM PNG export fails (`native_output_invalid`) on an ultra-tall multi-page CDXML | ChemDraw's raster export hits a pixel-height ceiling on multi-page vertical canvases (~3000+ pt tall). Split into per-panel CDXML chunks before rendering PNGs. |
 
+## Mechanism & catalytic cycle
+
+| Symptom | Fix |
+| --- | --- |
+| Dashed forming/breaking TS bond curve fails to open in ChemDraw (`NoneType ... SaveAs`) or renders invisibly | ChemDraw `<curve>` elements require `CurvePoints` as whole `(in-handle, anchor, out-handle)` triples (`6` floats per anchor; `12` floats for a straight segment) and `CurveType="2"` (dashed bit) alongside `LineType="Dashed"`. Use `species[].dashed_bonds` rather than hand-crafting `<curve>` tags. |
+| Bold compound labels or species styling silently skip a molecule containing `N=N` or `C=C` | When an unspecified double-bond SMILES receives 2D E/Z geometry on layout, exact `semantic_key` differs from the unstereotyped source SMILES. Match exact `semantic_key` first and fall back to `isomericSmiles=False` matching. |
+| Bare main-group metal SMILES (`[Al]`) fails readback (`[Al]` vs `[AlH3]`) | Main-group metals have non-zero default valence in RDKit, so unbonded `[Al]` picks up implicit hydrogens on round-trip; use a grounded oxidation/coordinated state (`[Al+]`, `[Al]Cl`, `[Al]O...`) and pair with `atom_badges` (`circle` or `rounded_box`) for clean journal metal badges. |
+| A downward competing mechanism branch (`direction: "down"`) cuts across an intervening wrapped row | Insert the branch row immediately after its parent row (and keep main-chain `max_width` wide enough for the horizontal path) so vertical branch arrows stay clear of every other fragment. |
+| Catalytic-cycle entering/leaving arrows look stiff as straight radial sticks, or cycle intermediates need curved electron pushing | Set `"connector_style": "curved"` for smooth tangent peel-in/peel-out arcs, attach `"moves": [...]` directly on catalytic-cycle steps (dot-separated SMILES like `[Br-].[Al]O1CC1C` place encounter-complex ion pairs naturally beside the active site), and mark pre-catalyst activation steps with `"entry": true`. |
+
 For perspective-bond disagreement and abbreviation hydrogen loss, see [stereo diagnosis](stereo-reconstruction.md). Workflows: [image reconstruction](image-visual-review.md), [figure manifest](publication-figures.md), [saved-file validation](figure-validation.md).
