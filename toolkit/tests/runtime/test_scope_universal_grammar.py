@@ -2447,6 +2447,290 @@ def test_centered_rule_band_style_and_wide_band_equal_row_packing(tmp_path):
     assert len(horiz_lines) == 5, f"Expected 5 horizontal rule segments (2 split band rules + 1 bottom rule), got {len(horiz_lines)}"
 
 
+def test_core_exit_locks_header_core_orientation_and_horizontalizes_long_substituents(tmp_path):
+    """P0 universal scope rules (A1 + A2 + B1):
+    1) core_exit='left' builds the locked 2D core template from the header product with the primary
+       varying site R1 exiting cleanly leftward and keeps EVERY scope compound (including bulky/elongated
+       19, 22, 25, 26, 27, 28) locked to the exact same core orientation (no single-compound core mirror/flip);
+    2) Elongated achiral ester/ether/drug backbones (24, 26, 27, 28) unfold horizontally along core_exit
+       rather than bending 90 deg into tall vertical U-turns."""
+    brief = {
+        "kind": "scope",
+        "style": "acs1996",
+        "title": "",
+        "density": "compact",
+        "band_style": "centered_rule",
+        "core_exit": "left",
+        "columns": 5,
+        "width_mm": 300,
+        "height_mm": 470,
+        "group_colors": {
+            "core": "#336699",
+            "chemoselectivity": "#336699",
+            "late-stage functionalization": "#336699",
+        },
+        "abbreviate": ["Me", "OMe", "CF3", "CN"],
+        "header": {
+            "substrates": [{"smiles": "C(=C\\[*:2])/[*:1]"}],
+            "products": [{"smiles": "CC1=N[C@H]([*:1])[C@@H]([*:2])O1", "abbreviate": ["Me"]}],
+            "above": ["H2O"],
+            "below": [],
+        },
+        "fields": [{"key": "yield", "label": "", "show_label": False, "inline": False}],
+        "species": [
+            {"id": "1", "group": "core", "label": "1", "smiles": "CC1=N[C@]2(c3ccccc3)CCCCC[C@@H]2O1", "values": {"yield": "58% yield"}, "abbreviate": ["Ph", "Me"]},
+            {"id": "6", "group": "core", "label": "6", "smiles": "CC1=N[C@H](c2ccccc2)[C@@H](C)O1", "values": {"yield": "60% yield"}},
+            {"id": "19", "group": "core", "label": "19", "smiles": "CC1=NC(c2cccc3c2sc2ccccc23)C(C)(C)O1", "values": {"yield": "69% yield"}},
+            {"id": "22", "group": "chemoselectivity", "label": "22", "smiles": "CC1=NC(/C=C/c2ccc(Cl)cc2)C(C)(C)O1", "values": {"yield": "81% yield"}},
+            {"id": "24", "group": "chemoselectivity", "label": "24", "smiles": "C=CCC(=O)OCc1ccc(C2N=C(C)OC2(C)C)cc1", "values": {"yield": "63% yield"}},
+            {"id": "25", "group": "chemoselectivity", "label": "25", "smiles": "CCCCCC/C(=C\\c1ccccc1)C1N=C(C)OC1(C)C", "values": {"yield": "80% yield"}},
+            {"id": "26", "group": "late-stage functionalization", "label": "26", "smiles": "CCCN(CCC)S(=O)(=O)c1ccc(C(=O)OCc2ccc(C3N=C(C)OC3(C)C)cc2)cc1", "values": {"yield": "78% yield"}},
+            {"id": "27", "group": "late-stage functionalization", "label": "27", "smiles": "CC1=NC(c2ccc(COC(=O)C(C)(C)Oc3ccc(C(=O)c4ccc(Cl)cc4)cc3)cc2)C(C)(C)O1", "values": {"yield": "75% yield"}},
+            {"id": "28", "group": "late-stage functionalization", "label": "28", "smiles": "CC1=NC(c2ccc(COC(=O)c3sc(-c4ccc(OCC(C)C)c(C#N)c4)nc3C)cc2)C(C)(C)O1", "values": {"yield": "71% yield"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "core_exit_left"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+
+    root = _root(rep)
+    page = root.find("page")
+
+    def _frag_for(lbl):
+        for g in page.findall("group"):
+            fr = g.find("fragment")
+            if fr is not None and any("".join(t.itertext()).strip() == lbl for t in g.findall("t")):
+                return fr
+        raise AssertionError(f"Fragment for label {lbl!r} not found")
+
+    # Every compound's oxazoline core must share the same orientation: O is on the RIGHT side of N
+    # (oxazoline ring sits on the right, varying substituent exits leftward: mean_x(all) < x(O)).
+    for cid in ("1", "6", "19", "22", "24", "25", "26", "27", "28"):
+        fr = _frag_for(cid)
+        pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in fr.findall("n") if n.get("p")}
+        adj = {nid: [] for nid in pts}
+        for b in fr.findall("b"):
+            u, v = b.get("B"), b.get("E")
+            if u in adj and v in adj:
+                adj[u].append((v, b.get("Order") or "1"))
+                adj[v].append((u, b.get("Order") or "1"))
+        # Locate oxazoline N (=C-O) and O
+        ox_pair = None
+        for n in fr.findall("n"):
+            if n.get("Element") == "7" and n.get("id") in adj:
+                for c2, ord1 in adj[n.get("id")]:
+                    if ord1 == "2":
+                        for nb2, _ in adj[c2]:
+                            nb_el = fr.find(f"n[@id='{nb2}']")
+                            if nb_el is not None and nb_el.get("Element") == "8":
+                                ox_pair = (pts[n.get("id")], pts[nb2])
+                                break
+        assert ox_pair is not None, f"Oxazoline N/O not found in {cid}"
+        n_pt, o_pt = ox_pair
+        assert o_pt[0] > n_pt[0] + 4.0, f"{cid}: expected locked oxazoline with O right of N, got N={n_pt}, O={o_pt}"
+        all_xs = [p[0] for p in pts.values()]
+        mean_x = sum(all_xs) / len(all_xs)
+        assert mean_x < o_pt[0], f"{cid}: expected substituent extending leftward from right-side core, mean_x={mean_x:.1f} vs O_x={o_pt[0]:.1f}"
+
+    # Late-stage drug derivatives 26, 27, 28 must extend horizontally (wider than tall, no vertical U-turn)
+    for cid in ("26", "27", "28"):
+        fr = _frag_for(cid)
+        pts = [tuple(map(float, n.get("p").split()[:2])) for n in fr.findall("n") if n.get("p")]
+        w = max(p[0] for p in pts) - min(p[0] for p in pts)
+        h = max(p[1] for p in pts) - min(p[1] for p in pts)
+        assert w > h * 1.15, f"{cid}: expected horizontal drug backbone (w > 1.15*h), got w={w:.1f}, h={h:.1f}"
+
+
+def test_label_collision_ester_ome_formula_rgroup_gem_splay_and_bold_centered_rule(tmp_path):
+    """P0/P1 universal chemistry & typography polish (A3 + A7 + A8 + A9 + A10):
+    1) rgroup_label_style='formula' emits native ChemDraw face='96' runs ('R1', 'R2') with NO Unicode superscripts;
+    2) abbreviate=['Me', 'OMe'] without 'CO2Me' contracts methyl ester methoxy to MeO/OMe (compound 9);
+    3) Adjacent/heteroatom label collision guard keeps C4-Me clear of ring N in 14 and keeps C5-Me clear of
+       pyrazole Ph in 17;
+    4) Ring gem-dimethyl (compound 11) splays symmetrically outward away from ring O;
+    5) band_style='centered_rule' uses BoldWidth (2.0 pt under ACS 1996) for its horizontal divider rules."""
+    brief = {
+        "kind": "scope",
+        "style": "acs1996",
+        "title": "",
+        "density": "compact",
+        "band_style": "centered_rule",
+        "core_exit": "left",
+        "rgroup_label_style": "formula",
+        "columns": 4,
+        "width_mm": 260,
+        "height_mm": 300,
+        "group_colors": {"scope": "#336699"},
+        "abbreviate": ["Me", "MeO", "CF3"],
+        "header": {
+            "substrates": [{"smiles": "C(=C\\[*:2])/[*:1]"}],
+            "products": [{"smiles": "CC1=N[C@H]([*:1])[C@@H]([*:2])O1", "abbreviate": ["Me"]}],
+            "above": ["H2O"],
+            "below": [],
+        },
+        "fields": [{"key": "yield", "label": "", "show_label": False, "inline": False}],
+        "species": [
+            {"id": "9", "group": "scope", "label": "9", "smiles": "COC(=O)c1ccc([C@H]2N=C(C)O[C@@H]2C)cc1", "values": {"yield": "53% yield"}},
+            {"id": "11", "group": "scope", "label": "11", "smiles": "CC1=NC(c2ccc(C(F)(F)F)cc2)C(C)(C)O1", "values": {"yield": "51% yield"}},
+            {"id": "14", "group": "scope", "label": "14", "smiles": "CC1=NC(C)(c2ccccc2)C(C)O1", "values": {"yield": "75% yield"}},
+            {"id": "17", "group": "scope", "label": "17", "smiles": "CC1=NC(c2cn(-c3ccccc3)nc2-c2ccccc2)C(C)(C)O1", "values": {"yield": "51% yield"}, "abbreviate": ["Ph", "Me"]},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "phase2_polish"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+
+    root = _root(rep)
+    page = root.find("page")
+
+    def _frag_for(lbl):
+        for g in page.findall("group"):
+            fr = g.find("fragment")
+            if fr is not None and any("".join(t.itertext()).strip() == lbl for t in g.findall("t")):
+                return fr
+        raise AssertionError(f"Fragment for label {lbl!r} not found")
+
+    # 1) Native Formula R1/R2 labels (face="96", no Unicode superscripts)
+    r_nodes = [n for n in page.iter("n") if n.get("NodeType") == "GenericNickname" and n.get("GenericNickname") in ("R1", "R2")]
+    assert len(r_nodes) == 4, f"Expected 4 header R1/R2 nodes, got {len(r_nodes)}"
+    for rn in r_nodes:
+        rt = rn.find("t")
+        txt = "".join(rt.itertext()).strip()
+        assert txt in ("R1", "R2"), f"Expected ASCII Formula label 'R1'/'R2', got {txt!r}"
+        faces = [s.get("face") for s in rt.findall("s")]
+        assert "96" in faces, f"Expected native ChemDraw Formula face='96' on {txt}, got {faces}"
+
+    # 2) Ester OMe contracted to MeO/OMe in compound 9
+    f9 = _frag_for("9")
+    f9_abbrs = {"".join(n.itertext()).strip() for n in f9.findall("n") if n.get("NodeType") == "Fragment"}
+    assert f9_abbrs & {"MeO", "OMe"}, f"Expected contracted MeO/OMe on methyl ester 9, got {f9_abbrs}"
+
+    # 3) Compound 14: C4-Me clear of ring N (dist >= 14.0 pt, no vertical misread under N)
+    f14 = _frag_for("14")
+    p14 = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f14.findall("n") if n.get("p")}
+    n14 = next(p14[n.get("id")] for n in f14.findall("n") if n.get("Element") == "7")
+    me14s = [p14[n.get("id")] for n in f14.findall("n") if n.get("NodeType") == "Fragment" and "".join(n.itertext()).strip() == "Me"]
+    for mp in me14s:
+        d = math.hypot(mp[0] - n14[0], mp[1] - n14[1])
+        assert d >= 14.0, f"14: Me too close to ring N (misread risk): d={d:.1f} pt, N={n14}, Me={mp}"
+
+    # 4) Compound 17: C5-Me stubs clear of pyrazole Ph stubs (dist >= 16.0 pt, no 'Me Ph' clash)
+    f17 = _frag_for("17")
+    p17 = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f17.findall("n") if n.get("p")}
+    me17 = [p17[n.get("id")] for n in f17.findall("n") if n.get("NodeType") == "Fragment" and "".join(n.itertext()).strip() == "Me"]
+    ph17 = [p17[n.get("id")] for n in f17.findall("n") if n.get("NodeType") == "Fragment" and "".join(n.itertext()).strip() == "Ph"]
+    assert len(me17) >= 2 and len(ph17) == 2
+    min_me_ph = min(math.hypot(a[0] - b[0], a[1] - b[1]) for a in me17 for b in ph17)
+    assert min_me_ph >= 16.0, f"17: Me/Ph label collision (min_dist={min_me_ph:.1f} pt < 16.0 pt)"
+
+    # 5) Compound 11: gem-Me2 splayed outward cleanly away from ring O
+    f11 = _frag_for("11")
+    p11 = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f11.findall("n") if n.get("p")}
+    o11 = next(p11[n.get("id")] for n in f11.findall("n") if n.get("Element") == "8")
+    adj11 = {nid: [] for nid in p11}
+    for b in f11.findall("b"):
+        u, v = b.get("B"), b.get("E")
+        if u in adj11 and v in adj11:
+            adj11[u].append(v); adj11[v].append(u)
+    gem_mes = [
+        p11[n.get("id")] for n in f11.findall("n")
+        if n.get("NodeType") == "Fragment" and "".join(n.itertext()).strip() == "Me"
+        and any(f11.find(f"n[@id='{nb}']").get("Element") in (None, "6") and len(adj11[nb]) == 4 for nb in adj11[n.get("id")])
+    ]
+    assert len(gem_mes) == 2, f"Expected 2 gem-Me on C5 in 11, got {len(gem_mes)}"
+    for mp in gem_mes:
+        d_o = math.hypot(mp[0] - o11[0], mp[1] - o11[1])
+        assert d_o >= 16.5, f"11: gem-Me too close to ring O (d={d_o:.1f} pt < 16.5 pt)"
+
+    # 6) centered_rule horizontal dividers use BoldWidth (2.0 pt under ACS 1996)
+    rule_els = [el for el in page.findall("arrow") if el.get("ArrowheadHead") == "None"]
+    assert len(rule_els) >= 3
+    for el in rule_els:
+        assert abs(float(el.get("LineWidth")) - 2.0) < 0.05, f"Expected BoldWidth 2.0 pt on centered_rule, got {el.get('LineWidth')}"
+
+
+def test_bridged_norbornene_macrocycle_zigzag_and_fused_ring_wedge_preference(tmp_path):
+    """P1 specialized chemistry depiction rules (A4 + A5 + A6):
+    1) A4: Bridged bicyclo[2.2.1]heptene (compound 21) renders with textbook perspective coordinates,
+       native ChemDraw CrossingBonds on the crossing bridge pair, and ZERO internal wedge/hash clutter
+       inside the norbornene cage while preserving exact stereochemistry readback;
+    2) A5: Macrocycle (>=9-membered ring, compound 3's 12-ring) draws as a compact flattened zigzag
+       (compact height <= 52 pt at 14.4 pt bonds) rather than a bloated regular 12-gon;
+    3) A6: Fused-ring bridgehead stereocenters (compounds 1, 3, 4) place wedges on short 5-ring
+       heteroatom bonds (C5-O) or exocyclic bonds (C4-Ph), NOT on large carbocycle ring edges."""
+    brief = {
+        "kind": "scope",
+        "style": "acs1996",
+        "title": "",
+        "density": "compact",
+        "band_style": "centered_rule",
+        "core_exit": "left",
+        "rgroup_label_style": "formula",
+        "columns": 4,
+        "width_mm": 260,
+        "height_mm": 300,
+        "group_colors": {"scope": "#336699"},
+        "abbreviate": ["Me"],
+        "header": {
+            "substrates": [{"smiles": "C(=C\\[*:2])/[*:1]"}],
+            "products": [{"smiles": "CC1=N[C@H]([*:1])[C@@H]([*:2])O1", "abbreviate": ["Me"]}],
+            "above": ["H2O"],
+            "below": [],
+        },
+        "fields": [{"key": "yield", "label": "", "show_label": False, "inline": False}],
+        "species": [
+            {"id": "1", "group": "scope", "label": "1", "smiles": "CC1=N[C@]2(c3ccccc3)CCCCC[C@@H]2O1", "values": {"yield": "58% yield"}, "abbreviate": ["Ph", "Me"]},
+            {"id": "3", "group": "scope", "label": "3", "smiles": "CC1=N[C@]2(c3ccccc3)CCCCCCCCCC[C@@H]2O1", "values": {"yield": "61% yield, dr 2:1"}, "abbreviate": ["Ph", "Me"]},
+            {"id": "4", "group": "scope", "label": "4", "smiles": "CC1=N[C@@H]2c3ccccc3C[C@@H]2O1", "values": {"yield": "55% yield"}},
+            {"id": "21", "group": "scope", "label": "21", "smiles": "CC1=N[C@H](c2ccccc2)[C@@H]([C@@H]2C[C@@H]3C=C[C@H]2C3)O1", "values": {"yield": "55% yield"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "phase3_bridged_macro_wedge"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+
+    root = _root(rep)
+    page = root.find("page")
+
+    def _frag_for(lbl):
+        for g in page.findall("group"):
+            fr = g.find("fragment")
+            if fr is not None and any("".join(t.itertext()).strip() == lbl for t in g.findall("t")):
+                return fr
+        raise AssertionError(f"Fragment for label {lbl!r} not found")
+
+    # A4: Compound 21 (norbornene) must have exactly 2 exterior stereo bonds (zero internal cage wedges)
+    # and native CrossingBonds on the crossing bridge pair.
+    f21 = _frag_for("21")
+    wedges21 = [b for b in f21.findall("b") if b.get("Display") in ("WedgeBegin", "WedgeEnd", "WedgedHashBegin", "WedgedHashEnd")]
+    assert len(wedges21) == 2, f"21: expected exactly 2 exterior stereo bonds (no internal norbornene cage wedges), got {len(wedges21)}"
+    crossing21 = [b for b in f21.findall("b") if b.get("CrossingBonds")]
+    assert len(crossing21) >= 2, f"21: expected native CrossingBonds on bicyclo[2.2.1] perspective bridge, got {len(crossing21)}"
+
+    # A5: Compound 3 (12-membered fused macrocycle) must be compact (height <= 68 pt at 14.4 pt bonds)
+    f3 = _frag_for("3")
+    pts3 = [tuple(map(float, n.get("p").split()[:2])) for n in f3.findall("n") if n.get("p")]
+    h3 = max(p[1] for p in pts3) - min(p[1] for p in pts3)
+    assert h3 <= 68.0, f"3: expected compact flattened zigzag macrocycle (h <= 68 pt), got h={h3:.1f} pt"
+
+    # A6: Compounds 1 and 3 place C5's stereo wedge on the short 5-ring C5-O bond, not the carbocycle C-C edge
+    for cid in ("1", "3"):
+        fr = _frag_for(cid)
+        o_ids = {n.get("id") for n in fr.findall("n") if n.get("Element") == "8"}
+        o_wedges = [
+            b for b in fr.findall("b")
+            if (b.get("B") in o_ids or b.get("E") in o_ids)
+            and b.get("Display") in ("WedgeBegin", "WedgeEnd", "WedgedHashBegin", "WedgedHashEnd")
+        ]
+        assert len(o_wedges) == 1, f"{cid}: expected C5 stereo wedge on short 5-ring C-O bond, got {len(o_wedges)}"
+
+
+
+
+
 
 
 

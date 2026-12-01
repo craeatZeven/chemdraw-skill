@@ -31,10 +31,10 @@ from ..publication.scope_mcs import _extend_core_by_shared_rings  # noqa: F401
 
 SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "style", "width_mm", "height_mm",
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
-              "band_style", "band_layout", "border", "fragment_colors", "depiction_rotation", "core_mirror", "rmark_in_ring",
-              "abbreviate", "core_template", "font_size", "bond_length", "line_width", "bold_width", "hash_spacing",
-              "allene_stereo", "density", "label_separator", "sub_schemes", "note_position", "note_color", "family_layout",
-              "sidebar_group", "band_subtitles", "band_divider"}
+              "band_style", "band_layout", "border", "fragment_colors", "depiction_rotation", "core_mirror", "core_exit",
+              "rgroup_label_style", "rmark_in_ring", "abbreviate", "core_template", "font_size", "bond_length",
+              "line_width", "bold_width", "hash_spacing", "allene_stereo", "density", "label_separator", "sub_schemes",
+              "note_position", "note_color", "family_layout", "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale", "placeholder_style"}
 SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale", "placeholder_style"}
 HEADER_ITEM_KEYS = {
@@ -43,6 +43,8 @@ HEADER_ITEM_KEYS = {
 }
 PLACEHOLDER_STYLES = ("label", "dot", "badge")
 ALLENE_STEREOS = ("H_wedge", "H_hash")
+CORE_EXITS = ("left", "right", "up", "down")
+RGROUP_LABEL_STYLES = ("superscript", "formula")
 ROW_ALIGNS = ("left", "center", "justify")
 BAND_STYLES = ("rule", "pill", "boxed", "overline", "frame", "centered_rule")
 BAND_LAYOUTS = ("stacked", "tiled")
@@ -289,6 +291,12 @@ def _validate(brief: dict) -> list[str]:
     allene_stereo = brief.get("allene_stereo")
     if allene_stereo is not None and allene_stereo not in ALLENE_STEREOS:
         errors.append(f"allene_stereo must be one of {list(ALLENE_STEREOS)}.")
+    core_exit = brief.get("core_exit")
+    if core_exit is not None and core_exit not in CORE_EXITS:
+        errors.append(f"core_exit must be one of {list(CORE_EXITS)}.")
+    rg_style = brief.get("rgroup_label_style")
+    if rg_style is not None and rg_style not in RGROUP_LABEL_STYLES:
+        errors.append(f"rgroup_label_style must be one of {list(RGROUP_LABEL_STYLES)}.")
     band_layout = brief.get("band_layout")
     if band_layout is not None and band_layout not in BAND_LAYOUTS:
         errors.append(f"band_layout must be one of {list(BAND_LAYOUTS)}.")
@@ -824,6 +832,8 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         **({"band_style": brief["band_style"]} if brief.get("band_style") is not None else {}),
         **({"band_layout": brief["band_layout"]} if brief.get("band_layout") is not None else {}),
         **({"allene_stereo": brief["allene_stereo"]} if brief.get("allene_stereo") is not None else {}),
+        **({"core_exit": brief["core_exit"]} if brief.get("core_exit") is not None else {}),
+        **({"rgroup_label_style": brief["rgroup_label_style"]} if brief.get("rgroup_label_style") is not None else {}),
         **({"border": brief["border"]} if brief.get("border") else {}),
         **({"note_position": brief["note_position"]} if brief.get("note_position") else {}),
         **({"note_color": brief["note_color"]} if brief.get("note_color") else {}),

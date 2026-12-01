@@ -56,6 +56,7 @@ from .caption_format import (
 )
 from .depiction_pose import (
     _depict_2d_best,
+    _find_bicyclo221_cages,
     _find_contractable_groups,
     _kabsch_align_2d,
     _orient_canonical_pose,
@@ -69,6 +70,7 @@ from .depiction_pose import (
     _tetrahedral_quaternary_bond_displays,
     classify_scaffold_policy,
     molecule_coordinates,
+    orient_core_for_exit,
 )
 from .scope_mcs import (
     find_cluster_mcs,
@@ -399,6 +401,8 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
                 dep_skel, skel_xy, _ = molecule_coordinates(
                     skel_mol, header_bond, ref, any_bond_order=(ref is fallback_ref and fallback_ref is not None),
                 )
+                if side == 'products' and spec.get('core_exit') and item.get('rotation') is None and any(a.GetAtomicNum() == 0 for a in dep_skel.GetAtoms()):
+                    skel_xy = orient_core_for_exit(dep_skel, skel_xy, spec['core_exit'], scale=header_bond / 1.5)
                 xy = [(0.0, 0.0)] * full_mol.GetNumAtoms()
                 for s_idx, o_idx in s2o.items():
                     xy[o_idx] = skel_xy[s_idx]
@@ -437,6 +441,8 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
                 mol, xy, _ = molecule_coordinates(
                     full_mol, header_bond, ref, any_bond_order=(ref is fallback_ref and fallback_ref is not None),
                 )
+                if side == 'products' and spec.get('core_exit') and item.get('rotation') is None and any(a.GetAtomicNum() == 0 for a in mol.GetAtoms()):
+                    xy = orient_core_for_exit(mol, xy, spec['core_exit'], scale=header_bond / 1.5)
                 dep_skel = mol
         if spec.get('rmark_in_ring') and header_dict is None:
             xy = _shorten_ring_r_bonds(xy, mol, header_bond)
@@ -534,7 +540,7 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
     # alongside targets (e.g. Thienamycin beside 3an); decouple only when an alongside target is >2.2x taller.
     unified_labels = (not alongs) or (tallest <= 2.20 * rxn_tallest)
     rxn_label_y = mid + (tallest if unified_labels else rxn_tallest) / 2 + gap * (0.65 if alongs and unified_labels else 0.90) + size
-    arrow_len = max([text_width(p, style) for p, _ in above + below] + [6 * style['bond_length']]) + 18
+    arrow_len = max([text_width(p, style) for p, _ in above + below] + [4.8 * style['bond_length']]) + 14
     objects = []; x = left; bottom = mid
     hidden_marks = {}
 
@@ -1492,6 +1498,19 @@ def prepare(records,spec):
     usable=style['width_mm']*72/25.4-2*cm['margin']
     refs={}; global_ref=None; prepared=[]; warnings=[]
     tpl_mol=_template_mol(spec['core_template']) if spec.get('core_template') else None
+    core_exit = spec.get('core_exit')
+    if core_exit and tpl_mol is None:
+        hdr = spec.get('header') or {}
+        hdr_prods = hdr.get('products') or []
+        if hdr_prods and isinstance(hdr_prods[0], dict) and hdr_prods[0].get('smiles'):
+            hp_mol = Chem.MolFromSmiles(hdr_prods[0]['smiles'])
+            if hp_mol is not None and any(a.GetAtomicNum() == 0 for a in hp_mol.GetAtoms()):
+                hp_abbr = hdr_prods[0].get('abbreviate')
+                hp_c = _find_contractable_groups(hp_mol, abbr_groups=hp_abbr)
+                hp_skel, _, _ = _skeletonize_for_depiction(hp_mol, hp_c)
+                hp_dep, hp_xy, _ = molecule_coordinates(hp_skel, style['bond_length'], None)
+                orient_core_for_exit(hp_dep, hp_xy, core_exit, scale=float(style['bond_length']) / 1.5)
+                global_ref = hp_dep
     by_id={r['compound_id']:r for r in records}
     siblings_by_lead={}
     for r in records:
@@ -1539,66 +1558,73 @@ def prepare(records,spec):
             rdDepictor.Compute2DCoords(ref_skel)
             refs[group] = ref_skel
         elif group not in refs and global_ref is not None:
-            # Share orientation across groups when they share a common cyclic core (e.g. Imine scope + Acylsilane scope).
-            try:
-                xmcs = rdFMCS.FindMCS([global_ref, skel_mol], timeout=2, ringMatchesRingOnly=True, completeRingsOnly=True)
-                if not xmcs.canceled and xmcs.numAtoms >= 4:
-                    xq = Chem.MolFromSmarts(xmcs.smartsString)
-                    if xq is not None:
-                        xm = skel_mol.GetSubstructMatch(xq)
-                        if any(skel_mol.GetAtomWithIdx(i).IsInRing() for i in xm):
-                            cand_ref = global_ref
-                            # If a secondary band's elongated derivatives (e.g. bioactive steroids/sugars) stand
-                            # upright as tall vertical skyscrapers under global_ref, rotate this band's core copy
-                            # +60 deg clockwise so the bulky varying substituent extends horizontally to the right.
-                            grp_prim = [
-                                r for r in records
-                                if r['group'] == group and r.get('smiles')
-                                and not r.get('secondary_of') and not r.get('drawn_with')
-                            ][:5]
-                            if grp_prim and not spec.get('depiction_rotation'):
-                                bl_f = float(style['bond_length'])
-                                def _grp_max_dims(ref_try):
-                                    max_h, max_w, tall_cnt = 0.0, 0.0, 0
-                                    for gr in grp_prim:
-                                        gm = Chem.MolFromSmiles(gr['smiles'])
-                                        if gm is None:
-                                            continue
-                                        ga = (spec.get('abbreviate_by_id') or {}).get(gr['compound_id'])
-                                        gc = _find_contractable_groups(gm, abbr_groups=ga)
-                                        gs, _, _ = _skeletonize_for_depiction(gm, gc)
-                                        _, gxy, _ = molecule_coordinates(gs, bl_f, ref_try)
-                                        gxs = [p[0] for p in gxy]; gys = [p[1] for p in gxy]
-                                        gw = max(gxs) - min(gxs); gh = max(gys) - min(gys)
-                                        max_w = max(max_w, gw); max_h = max(max_h, gh)
-                                        if gh > 1.25 * max(gw, 1.0) and gh > 9.0 * bl_f:
-                                            tall_cnt += 1
-                                    return max_w, max_h, tall_cnt
-                                orig_w, orig_h, orig_tall = _grp_max_dims(global_ref)
-                                if orig_tall >= 1 and orig_h > 9.0 * bl_f:
-                                    best_h = orig_h * 0.85
-                                    for deg_try in (-60.0, 60.0):
-                                        rot_ref = Chem.Mol(global_ref)
-                                        rconf = rot_ref.GetConformer()
-                                        ang = math.radians(deg_try)
-                                        ca, sa = math.cos(ang), math.sin(ang)
-                                        rpts = [(rconf.GetAtomPosition(i).x, rconf.GetAtomPosition(i).y)
-                                                for i in range(rot_ref.GetNumAtoms())]
-                                        rcx = sum(x for x, _ in rpts) / len(rpts)
-                                        rcy = sum(y for _, y in rpts) / len(rpts)
-                                        for i, (px, py) in enumerate(rpts):
-                                            rconf.SetAtomPosition(i, (rcx + (px - rcx) * ca - (py - rcy) * sa,
-                                                                      rcy + (px - rcx) * sa + (py - rcy) * ca, 0.0))
-                                        Chem.WedgeMolBonds(rot_ref, rconf)
-                                        rot_w, rot_h, _ = _grp_max_dims(rot_ref)
-                                        if rot_h < best_h and rot_w <= usable - 2.0 * size * cm['pad']:
-                                            best_h = rot_h
-                                            cand_ref = rot_ref
-                            refs[group] = cand_ref
-            except Exception:
-                pass
+            if core_exit:
+                # Lock every band cleanly to the oriented core template when core_exit is declared;
+                # elongated substituents unfold horizontally along core_exit without breaking core consistency.
+                refs[group] = global_ref
+            else:
+                # Share orientation across groups when they share a common cyclic core (e.g. Imine scope + Acylsilane scope).
+                try:
+                    xmcs = rdFMCS.FindMCS([global_ref, skel_mol], timeout=2, ringMatchesRingOnly=True, completeRingsOnly=True)
+                    if not xmcs.canceled and xmcs.numAtoms >= 4:
+                        xq = Chem.MolFromSmarts(xmcs.smartsString)
+                        if xq is not None:
+                            xm = skel_mol.GetSubstructMatch(xq)
+                            if any(skel_mol.GetAtomWithIdx(i).IsInRing() for i in xm):
+                                cand_ref = global_ref
+                                # If a secondary band's elongated derivatives (e.g. bioactive steroids/sugars) stand
+                                # upright as tall vertical skyscrapers under global_ref, test +/-60 deg rotations
+                                # so bulky varying substituents extend horizontally along the hexagonal grid.
+                                grp_prim = [
+                                    r for r in records
+                                    if r['group'] == group and r.get('smiles')
+                                    and not r.get('secondary_of') and not r.get('drawn_with')
+                                ][:5]
+                                if grp_prim and not spec.get('depiction_rotation'):
+                                    bl_f = float(style['bond_length'])
+                                    def _grp_max_dims(ref_try):
+                                        max_h, max_w, tall_cnt = 0.0, 0.0, 0
+                                        for gr in grp_prim:
+                                            gm = Chem.MolFromSmiles(gr['smiles'])
+                                            if gm is None:
+                                                continue
+                                            ga = (spec.get('abbreviate_by_id') or {}).get(gr['compound_id'])
+                                            gc = _find_contractable_groups(gm, abbr_groups=ga)
+                                            gs, _, _ = _skeletonize_for_depiction(gm, gc)
+                                            _, gxy, _ = molecule_coordinates(gs, bl_f, ref_try)
+                                            gxs = [p[0] for p in gxy]; gys = [p[1] for p in gxy]
+                                            gw = max(gxs) - min(gxs); gh = max(gys) - min(gys)
+                                            max_w = max(max_w, gw); max_h = max(max_h, gh)
+                                            if gh > 1.25 * max(gw, 1.0) and gh > 9.0 * bl_f:
+                                                tall_cnt += 1
+                                        return max_w, max_h, tall_cnt
+                                    orig_w, orig_h, orig_tall = _grp_max_dims(global_ref)
+                                    if orig_tall >= 1 and orig_h > 9.0 * bl_f:
+                                        best_h = orig_h * 0.85
+                                        for deg_try in (-60.0, 60.0):
+                                            rot_ref = Chem.Mol(global_ref)
+                                            rconf = rot_ref.GetConformer()
+                                            ang = math.radians(deg_try)
+                                            ca, sa = math.cos(ang), math.sin(ang)
+                                            rpts = [(rconf.GetAtomPosition(i).x, rconf.GetAtomPosition(i).y)
+                                                    for i in range(rot_ref.GetNumAtoms())]
+                                            rcx = sum(x for x, _ in rpts) / len(rpts)
+                                            rcy = sum(y for _, y in rpts) / len(rpts)
+                                            for i, (px, py) in enumerate(rpts):
+                                                rconf.SetAtomPosition(i, (rcx + (px - rcx) * ca - (py - rcy) * sa,
+                                                                          rcy + (px - rcx) * sa + (py - rcy) * ca, 0.0))
+                                            Chem.WedgeMolBonds(rot_ref, rconf)
+                                            rot_w, rot_h, _ = _grp_max_dims(rot_ref)
+                                            if rot_h < best_h and rot_w <= usable - 2.0 * size * cm['pad']:
+                                                best_h = rot_h
+                                                cand_ref = rot_ref
+                                refs[group] = cand_ref
+                except Exception:
+                    pass
 
-        dep_skel, skel_xy, warning = molecule_coordinates(skel_mol, style['bond_length'], refs.get(group))
+        dep_skel, skel_xy, warning = molecule_coordinates(
+            skel_mol, style['bond_length'], refs.get(group), **({'exit_dir': core_exit} if core_exit else {}),
+        )
         if (group not in refs and tpl_mol is None and not ref_id
                 and not spec.get('core_mirror') and not float(spec.get('depiction_rotation') or 0)):
             skel_xy = _orient_by_varying_site(dep_skel, skel_xy, records, record, spec, style['bond_length'])
@@ -2835,7 +2861,10 @@ def create_pages(records,spec,stage,start_index=0):
                 gap_l = pill_x1
                 gap_r = pill_x2
                 bcol = '#808080' if band_style == 'centered_rule' else ('#B8B8B8' if band_style == 'frame' else '#CCCCCC')
-                lw_opt = {'line_width': 1.4} if band_style == 'centered_rule' else ({'line_width': 1.0} if band_style == 'frame' else {})
+                lw_opt = (
+                    {'line_width': round(float(style.get('bold_width', 2.0)), 2)} if band_style == 'centered_rule'
+                    else ({'line_width': 1.0} if band_style == 'frame' else {})
+                )
                 t_runs = [{**r, 'bold': True, **({'color': bb['color']} if bb.get('color') else {})}
                           for r in heading_runs(bb['name'])]
                 if band_style == 'centered_rule':
@@ -2925,20 +2954,35 @@ def create_pages(records,spec,stage,start_index=0):
                 key_prefix=f'sub{si}_', contracts=page.get('header_contracts'),
             )
         next_id=_decorate_allenes(native_page, root, next_id, allene_stereo=spec.get('allene_stereo'))
-        # Render superscript digits on numbered GenericNickname labels (R2 -> R²) without formula-mode subscripting.
+        # Render numbered GenericNickname labels either as Formula subscripts (face="96", R1 -> R₁)
+        # when rgroup_label_style='formula' or as superscripts (default R¹/R²) without formula subscripting.
+        _sup_to_ascii = str.maketrans('\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079', '0123456789')
+        rg_style = spec.get('rgroup_label_style', 'superscript')
         for gnode in native_page.iter('n'):
             if gnode.get('NodeType') != 'GenericNickname':
                 continue
             gt = gnode.find('t')
-            if gt is None or not any(ch in '\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079' for ch in ''.join(gt.itertext())):
+            if gt is None:
                 continue
-            gt.set('InterpretChemically', 'no')
-            for gs in gt.findall('s'):
-                gface = gs.get('face')
-                if gface == '96':
-                    gs.attrib.pop('face', None)
-                elif gface == '97':
-                    gs.set('face', '1')
+            raw_txt = ''.join(gt.itertext())
+            if rg_style == 'formula':
+                gn_attr = (gnode.get('GenericNickname') or '').strip()
+                if any(ch.isdigit() for ch in gn_attr) or any(ch in '\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079' for ch in raw_txt):
+                    gt.attrib.pop('InterpretChemically', None)
+                    for gs in gt.findall('s'):
+                        if gs.text:
+                            gs.text = gs.text.translate(_sup_to_ascii)
+                        gs.set('face', '96')
+            else:
+                if not any(ch in '\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079' for ch in raw_txt):
+                    continue
+                gt.set('InterpretChemically', 'no')
+                for gs in gt.findall('s'):
+                    gface = gs.get('face')
+                    if gface == '96':
+                        gs.attrib.pop('face', None)
+                    elif gface == '97':
+                        gs.set('face', '1')
         for entry in page['entries']:
             record=compounds[entry['cid']]; key=entry['key']
             group=ET.SubElement(native_page,'group',{'id':str(next_id)});next_id+=1
@@ -2954,6 +2998,8 @@ def create_pages(records,spec,stage,start_index=0):
                     group.find('fragment'), record['input']['smiles'], entry['named'], next_id,
                     bond_length=float(style['bond_length']),
                 )
+            if not entry.get('text_only'):
+                _apply_bridged_perspective_cdxml(group.find('fragment'), record['input']['smiles'])
             record['objects']=object_ids
             # A compound drawn with another's structure has none of its own to read back.
             record['displayed_identity']=None if entry.get('text_only') else semantic_key(fragment_mol(group.find('fragment')))
@@ -2961,6 +3007,94 @@ def create_pages(records,spec,stage,start_index=0):
         pages.append({'file':name,'width_pt':page['width'],'height_pt':page['height'],
                       **({'grid':page['grid']} if page.get('grid') else {})})
     return pages,compounds,warnings
+
+
+def _apply_bridged_perspective_cdxml(fragment, smiles):
+    """Apply native ChemDraw perspective CrossingBonds and clean BondOrdering tetrahedral encoding
+    to bicyclo[2.2.1]heptane/heptene cages so internal bridgehead wedge clutter is eliminated while
+    preserving 100% exact MolsFromCDXML stereochemical readback."""
+    if fragment is None or not smiles:
+        return
+    full_mol = Chem.MolFromSmiles(smiles)
+    if full_mol is None:
+        return
+    cages = _find_bicyclo221_cages(full_mol)
+    if not cages:
+        return
+    nodes = fragment.findall('n')
+    bonds = fragment.findall('b')
+    if len(nodes) != full_mol.GetNumAtoms():
+        return
+    expected_key = semantic_key(full_mol)
+    Chem.AssignStereochemistry(full_mol, force=True, cleanIt=True)
+
+    by_pair = {}
+    inc_bonds = {n.get('id'): [] for n in nodes}
+    for b in bonds:
+        u, v = b.get('B'), b.get('E')
+        by_pair[(u, v)] = b
+        by_pair[(v, u)] = b
+        if u in inc_bonds:
+            inc_bonds[u].append(b.get('id'))
+        if v in inc_bonds:
+            inc_bonds[v].append(b.get('id'))
+
+    for cage in cages:
+        cage_nids = {nodes[i].get('id') for i in cage['cage_set']}
+        bf = by_pair.get((nodes[cage['bh_far']].get('id'), nodes[cage['c_bridge1']].get('id')))
+        bb = by_pair.get((nodes[cage['bh_near']].get('id'), nodes[cage['c_back_near']].get('id')))
+        if bf is not None and bb is not None:
+            bf.set('CrossingBonds', bb.get('id'))
+            bb.set('CrossingBonds', bf.get('id'))
+
+        # Save & strip internal cage wedge/hash clutter
+        saved_disp = []
+        for b in bonds:
+            if b.get('B') in cage_nids and b.get('E') in cage_nids and b.get('Display'):
+                saved_disp.append((b, b.get('Display')))
+                b.attrib.pop('Display', None)
+
+        chiral_cage_nodes = []
+        for idx in sorted(cage['cage_set']):
+            a = full_mol.GetAtomWithIdx(idx)
+            if a.GetChiralTag() not in (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW):
+                continue
+            nel = nodes[idx]
+            bids = list(inc_bonds.get(nel.get('id'), []))
+            if len(bids) == 3:
+                bids.append('0')
+            if len(bids) != 4:
+                continue
+            cip = a.GetProp('_CIPCode') if a.HasProp('_CIPCode') else 'R'
+            chiral_cage_nodes.append((nel, bids, cip))
+
+        if not chiral_cage_nodes:
+            continue
+
+        # Search exact BondOrdering parity (2^k combinations, k <= 3) verified by MolsFromCDXML readback
+        matched = False
+        k = len(chiral_cage_nodes)
+        for mask in range(1 << k):
+            for bit, (nel, bids, cip) in enumerate(chiral_cage_nodes):
+                order = list(bids)
+                if (mask >> bit) & 1:
+                    order[-2], order[-1] = order[-1], order[-2]
+                nel.set('Geometry', 'Tetrahedral')
+                nel.set('AS', cip)
+                nel.set('BondOrdering', ' '.join(order))
+            try:
+                if semantic_key(fragment_mol(fragment)) == expected_key:
+                    matched = True
+                    break
+            except Exception:
+                pass
+        if not matched:
+            for nel, _, _ in chiral_cage_nodes:
+                nel.attrib.pop('Geometry', None)
+                nel.attrib.pop('AS', None)
+                nel.attrib.pop('BondOrdering', None)
+            for b, disp in saved_disp:
+                b.set('Display', disp)
 
 
 ACS_LABEL_SIZE_FALLBACK = 10.0

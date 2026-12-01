@@ -178,6 +178,8 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "Ac": ("[CX3](=[OX1])[CH3]", "C(C)=O", "Ac", "Ac"),
     # The ether oxygen only: a methyl ester is CO2Me, never C(=O)-OMe.
     "OMe": ("[OX2;!$([OX2][CX3]=[OX1])][CH3]", "OC", "OMe", "MeO"),
+    # General methoxy (contracts both ether and methyl-ester -OMe when MeO-C(=O)- drawing is wanted).
+    "MeO": ("[OX2][CH3]", "OC", "OMe", "MeO"),
     "OBn": ("[OX2][CH2]c1[cH][cH][cH][cH][cH]1", "OCc1ccccc1", "OBn", "BnO"),
     "Cbz": ("[CX3](=[OX1])[OX2][CH2]c1[cH][cH][cH][cH][cH]1", "C(=O)OCc1ccccc1", "Cbz", "Cbz"),
     "PhthN": ("[NX3]1C(=O)c2[cH][cH][cH][cH]c2C1=O", "N1C(=O)c2ccccc2C1=O", "NPhth", "PhthN"),
