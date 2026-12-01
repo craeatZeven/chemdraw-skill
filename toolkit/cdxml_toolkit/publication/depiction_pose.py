@@ -2,11 +2,12 @@
 
 Split from ``publication.layout`` so single-molecule 2D geometry rules remain cohesive and guarded
 by an explicit, mutually exclusive ``classify_scaffold_policy`` precedence hierarchy:
-  1. ``four_ring``                -- 4-membered rings (beta-lactams/lactones/cyclobutanes) + fused 4-5 rings
-  2. ``acyclic_quaternary_aryl``  -- chiral/polar acyclic sp3 quaternary center above a downward aryl ring
-  3. ``acyclic_carbonyl_or_imine``-- 0-ring single acyclic C=O (V-shape) or C=N (horizontal)
-  4. ``acyclic_y_hub``            -- 0-ring compact acyclic sp3 Y-hub (upright 120-deg Y)
-  5. ``general``                  -- standard RDKit/CoordGen + generic rotatable/zigzag/leaf clash cleanup
+  1. ``allene``                   -- acyclic cumulated allene C=C=C (strictly horizontal backbone)
+  2. ``four_ring``                -- 4-membered rings (beta-lactams/lactones/cyclobutanes) + fused 4-5 rings
+  3. ``acyclic_quaternary_aryl``  -- chiral/polar acyclic sp3 quaternary center above a downward aryl ring
+  4. ``acyclic_carbonyl_or_imine``-- 0-ring single acyclic C=O (V-shape) or C=N (horizontal)
+  5. ``acyclic_y_hub``            -- 0-ring compact acyclic sp3 Y-hub (upright 120-deg Y)
+  6. ``general``                  -- standard RDKit/CoordGen + generic rotatable/zigzag/leaf clash cleanup
 """
 from __future__ import annotations
 
@@ -15,8 +16,27 @@ from rdkit import Chem
 from rdkit.Chem import rdDepictor, rdFMCS
 
 
+def _find_linear_allene(mol):
+    """Return ``(c_mid, c1, c2)`` if ``mol`` has a single acyclic cumulated allene C=C=C, else ``None``."""
+    hits = []
+    for a in mol.GetAtoms():
+        if a.GetAtomicNum() != 6 or a.IsInRing() or a.GetDegree() != 2:
+            continue
+        dbl_c = []
+        for b in a.GetBonds():
+            if b.GetBondType() == Chem.BondType.DOUBLE and not b.IsInRing():
+                nb = b.GetOtherAtom(a)
+                if nb.GetAtomicNum() == 6 and not nb.IsInRing():
+                    dbl_c.append(nb.GetIdx())
+        if len(dbl_c) == 2:
+            hits.append((a.GetIdx(), dbl_c[0], dbl_c[1]))
+    return hits[0] if len(hits) == 1 else None
+
+
 def classify_scaffold_policy(mol) -> str:
     """Return the mutually exclusive canonical 2D scaffold pose policy for ``mol``."""
+    if _find_linear_allene(mol) is not None:
+        return 'allene'
     ring_info = mol.GetRingInfo()
     rings = ring_info.AtomRings()
     if any(len(r) == 4 for r in rings):
@@ -381,6 +401,7 @@ def molecule_coordinates(mol, bond_length, reference=None, any_bond_order=False)
         xy = _resolve_2d_pendant_zigzags(cand_mol, xy, float(bond_length))
         xy = _resolve_2d_crowded_terminal_leaves(cand_mol, xy, float(bond_length))
         xy = _regularize_acyclic_quaternary_and_y_hubs(cand_mol, xy, float(bond_length), scale=scale)
+        xy = _regularize_linear_allenes(cand_mol, xy, float(bond_length), scale=scale)
         conf = cand_mol.GetConformer()
         for idx, (px, py) in enumerate(xy):
             conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
@@ -427,6 +448,7 @@ def molecule_coordinates(mol, bond_length, reference=None, any_bond_order=False)
             xy = _resolve_2d_pendant_zigzags(base_mol, xy, float(bond_length))
             xy = _resolve_2d_crowded_terminal_leaves(base_mol, xy, float(bond_length))
             xy = _regularize_acyclic_quaternary_and_y_hubs(base_mol, xy, float(bond_length), scale=scale)
+            xy = _regularize_linear_allenes(base_mol, xy, float(bond_length), scale=scale)
             conf = base_mol.GetConformer()
             for idx, (px, py) in enumerate(xy):
                 conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
@@ -450,6 +472,7 @@ def molecule_coordinates(mol, bond_length, reference=None, any_bond_order=False)
     xy = _resolve_2d_pendant_zigzags(base_mol, xy, float(bond_length))
     xy = _resolve_2d_crowded_terminal_leaves(base_mol, xy, float(bond_length))
     xy = _regularize_acyclic_quaternary_and_y_hubs(base_mol, xy, float(bond_length), scale=scale)
+    xy = _regularize_linear_allenes(base_mol, xy, float(bond_length), scale=scale)
     conf = base_mol.GetConformer()
     for idx, (px, py) in enumerate(xy):
         conf.SetAtomPosition(idx, (px / scale, -py / scale, 0.0))
@@ -510,13 +533,46 @@ def _depict_2d_best(mol):
 
 def _orient_canonical_pose(mol, xy, scale):
     """Apply canonical organic-chemistry 2D posing on independent depictions:
+    - 2-atom / 3-atom dummy aldehydes (e.g. R-CHO): snap R LEFT -> group RIGHT horizontally (0 deg).
+    - Linear cumulated allenes C=C=C: pose strictly horizontal (0 deg) with canonical branch placement.
     - 4-membered rings (beta-lactams, lactones, cyclobutanes): snap edges horizontal/vertical;
       for lactams/lactones C2(=O)-N1/O1, place C2=O top-right and N1/O1 bottom-right (chirality-preserving).
     - Simple acyclic carbonyls (0 rings, single C=O ketone/aldehyde/acylsilane): point C=O straight up (V-shape).
     """
     pts = list(xy)
+    if len(pts) == 2:
+        dummies = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 0]
+        if len(dummies) == 1:
+            d_i = dummies[0]
+            o_i = 1 - d_i
+            bl = math.hypot(pts[o_i][0] - pts[d_i][0], pts[o_i][1] - pts[d_i][1]) or (1.5 * scale)
+            mx = (pts[0][0] + pts[1][0]) / 2.0
+            my = (pts[0][1] + pts[1][1]) / 2.0
+            pts[d_i] = (mx - bl / 2.0, my)
+            pts[o_i] = (mx + bl / 2.0, my)
+        return pts
     if len(pts) < 3:
         return pts
+    if len(pts) == 3:
+        dummies = [a.GetIdx() for a in mol.GetAtoms() if a.GetAtomicNum() == 0]
+        if len(dummies) == 1:
+            d_i = dummies[0]
+            d_nbs = [nb.GetIdx() for nb in mol.GetAtomWithIdx(d_i).GetNeighbors()]
+            if len(d_nbs) == 1:
+                c_i = d_nbs[0]
+                rest = [k for k in range(3) if k not in (d_i, c_i)]
+                if len(rest) == 1:
+                    o_i = rest[0]
+                    vx, vy = pts[c_i][0] - pts[d_i][0], pts[c_i][1] - pts[d_i][1]
+                    cur_a = math.atan2(vy, vx)
+                    ca, sa = math.cos(-cur_a), math.sin(-cur_a)
+                    dx0, dy0 = pts[d_i]
+                    pts = [(dx0 + (px - dx0) * ca - (py - dy0) * sa, dy0 + (px - dx0) * sa + (py - dy0) * ca) for px, py in pts]
+                    if pts[o_i][1] > pts[c_i][1]:
+                        pts[o_i] = (pts[o_i][0], 2.0 * pts[c_i][1] - pts[o_i][1])
+                    return pts
+    if _find_linear_allene(mol) is not None:
+        return _regularize_linear_allenes(mol, pts, 1.5 * scale, scale=scale)
     cx = sum(p[0] for p in pts) / len(pts)
     cy = sum(p[1] for p in pts) / len(pts)
 
@@ -1060,22 +1116,188 @@ def _regularize_acyclic_quaternary_and_y_hubs(mol, xy, bond_length, scale=None):
     return pts
 
 
+def _regularize_linear_allenes(mol, xy, bond_length, scale=None):
+    """Pose acyclic cumulated allenes C=C=C in publication-standard organic chemistry orientation:
+    - C_left=C_mid=C_right strictly horizontal (0 deg, exact bond_length spacing), with the more
+      substituted / chiral-carbinol-bearing terminus on the LEFT and the lower-degree terminus on the RIGHT.
+    - At C_left (degree 3): carbon/chiral/carbinol branch up-left (-120 deg), silyl/lighter branch down-left (+120 deg).
+    - On a secondary carbinol CH(OH)-R at up-left: OH points up-right (-60 deg) and R extends horizontally LEFT (180 deg),
+      steering acyclic CH2-X linkers up-left (-120 deg) so they never crowd the down-left branch (e.g. TIPS).
+    - At C_right (degree 2): substituent extends down-right (+60 deg); if it is an acyclic -CH2-X linker,
+      its next bond turns horizontally RIGHT (0 deg).
+    """
+    found = _find_linear_allene(mol)
+    if found is None:
+        return xy
+    c_mid, c1, c2 = found
+    n = mol.GetNumAtoms()
+    if len(xy) != n:
+        return xy
+    bl = float(bond_length)
+    pts = list(xy)
+    adj = [[] for _ in range(n)]
+    for b in mol.GetBonds():
+        u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        adj[u].append(v)
+        adj[v].append(u)
+
+    def _subtree(root, blocked):
+        seen = {root}
+        stack = [root]
+        while stack:
+            cur = stack.pop()
+            for nb in adj[cur]:
+                if nb == blocked or nb in seen:
+                    continue
+                seen.add(nb)
+                stack.append(nb)
+        return seen
+
+    def _has_carbinol_or_chiral(sub):
+        for k in sub:
+            ak = mol.GetAtomWithIdx(k)
+            if ak.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+                return True
+            if ak.GetAtomicNum() == 6 and not ak.IsInRing():
+                if any(mol.GetAtomWithIdx(nb).GetAtomicNum() in (7, 8) and mol.GetAtomWithIdx(nb).GetDegree() == 1 for nb in adj[k]):
+                    return True
+        return False
+
+    sub1 = _subtree(c1, c_mid)
+    sub2 = _subtree(c2, c_mid)
+    score1 = (mol.GetAtomWithIdx(c1).GetDegree(), int(_has_carbinol_or_chiral(sub1)), len(sub1))
+    score2 = (mol.GetAtomWithIdx(c2).GetDegree(), int(_has_carbinol_or_chiral(sub2)), len(sub2))
+    if score1 >= score2:
+        c_left, c_right, sub_l, sub_r = c1, c2, sub1, sub2
+    else:
+        c_left, c_right, sub_l, sub_r = c2, c1, sub2, sub1
+
+    # 1) Rotate whole molecule around c_mid so c_left -> c_right points strictly +x (0 deg)
+    mx, my = pts[c_mid]
+    cur_ang = math.atan2(pts[c_right][1] - pts[c_left][1], pts[c_right][0] - pts[c_left][0])
+    ca, sa = math.cos(-cur_ang), math.sin(-cur_ang)
+    pts = [(mx + (px - mx) * ca - (py - my) * sa, my + (px - mx) * sa + (py - my) * ca) for px, py in pts]
+
+    # Enforce exact collinearity and bond_length on c_left = c_mid = c_right via rigid branch translation
+    dlx, dly = (mx - bl) - pts[c_left][0], my - pts[c_left][1]
+    drx, dry = (mx + bl) - pts[c_right][0], my - pts[c_right][1]
+    for k in sub_l:
+        pts[k] = (pts[k][0] + dlx, pts[k][1] + dly)
+    for k in sub_r:
+        pts[k] = (pts[k][0] + drx, pts[k][1] + dry)
+
+    def _rot_sub(pivot, sub, child, target_rad):
+        px0, py0 = pts[pivot]
+        vx, vy = pts[child][0] - px0, pts[child][1] - py0
+        d = math.hypot(vx, vy)
+        if d < 1e-6:
+            return
+        rot = target_rad - math.atan2(vy, vx)
+        rc, rs = math.cos(rot), math.sin(rot)
+        for idx in sub:
+            dx, dy = pts[idx][0] - px0, pts[idx][1] - py0
+            pts[idx] = (px0 + dx * rc - dy * rs, py0 + dx * rs + dy * rc)
+
+    def _left_branch_rank(nb):
+        a = mol.GetAtomWithIdx(nb)
+        sub = _subtree(nb, c_left)
+        is_silyl = (a.GetAtomicNum() == 14) or (a.HasProp('_cdx_stub_text') and 'Si' in a.GetProp('_cdx_stub_text'))
+        is_carb = (a.GetAtomicNum() == 6 and not a.IsInRing() and (
+            a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+            or any(mol.GetAtomWithIdx(k).GetAtomicNum() in (7, 8) and mol.GetAtomWithIdx(k).GetDegree() == 1 for k in adj[nb])
+        ))
+        return (1 if is_carb else 0, 0 if is_silyl else 1, 1 if a.GetAtomicNum() == 6 else 0, len(sub))
+
+    # 2) Left terminus c_left (degree 3: c_mid + 2 branches -> up-left -120 deg & down-left +120 deg)
+    left_nbs = [nb for nb in adj[c_left] if nb != c_mid]
+    if len(left_nbs) == 2:
+        a_nb, b_nb = left_nbs
+        if _left_branch_rank(a_nb) >= _left_branch_rank(b_nb):
+            ul_nb, dl_nb = a_nb, b_nb
+        else:
+            ul_nb, dl_nb = b_nb, a_nb
+        sub_ul = _subtree(ul_nb, c_left)
+        sub_dl = _subtree(dl_nb, c_left)
+        _rot_sub(c_left, sub_ul, ul_nb, math.radians(-120.0))
+        _rot_sub(c_left, sub_dl, dl_nb, math.radians(120.0))
+
+        # Secondary carbinol / amine CH(OH)-R at ul_nb: OH up-right (-60 deg), R horizontally LEFT (180 deg)
+        ul_atom = mol.GetAtomWithIdx(ul_nb)
+        if ul_atom.GetAtomicNum() == 6 and not ul_atom.IsInRing() and ul_atom.GetDegree() == 3:
+            ul_others = [nb for nb in adj[ul_nb] if nb != c_left]
+            het_leaves = [nb for nb in ul_others if mol.GetAtomWithIdx(nb).GetAtomicNum() in (7, 8) and mol.GetAtomWithIdx(nb).GetDegree() == 1]
+            if len(het_leaves) == 1:
+                oh_nb = het_leaves[0]
+                r_nb = ul_others[0] if ul_others[1] == oh_nb else ul_others[1]
+                sub_oh = _subtree(oh_nb, ul_nb)
+                sub_r = _subtree(r_nb, ul_nb)
+                _rot_sub(ul_nb, sub_oh, oh_nb, math.radians(-60.0))
+                _rot_sub(ul_nb, sub_r, r_nb, math.radians(180.0))
+                # If r_nb is an acyclic -CH2-X linker bending back right toward TIPS, steer it up-left (-120 deg)
+                ra = mol.GetAtomWithIdx(r_nb)
+                if ra.GetAtomicNum() == 6 and not ra.IsInRing() and ra.GetDegree() == 2:
+                    r_next = [nb for nb in adj[r_nb] if nb != ul_nb][0]
+                    sub_rn = _subtree(r_next, r_nb)
+                    ang_rn = math.degrees(math.atan2(pts[r_next][1] - pts[r_nb][1], pts[r_next][0] - pts[r_nb][0]))
+                    # Bend upward-left (-120 deg) when pointing right or downward toward TIPS
+                    if ang_rn > -90.0:
+                        _rot_sub(r_nb, sub_rn, r_next, math.radians(-120.0))
+                # If r_nb is a ring with exocyclic substituent(s) hanging down toward TIPS (e.g. o-Me or N-Boc proline),
+                # flip sub_r vertically across y(r_nb) so bulky groups sit UP; Chem.WedgeMolBonds below preserves chirality.
+                elif ra.IsInRing():
+                    ry0 = pts[r_nb][1]
+                    exo_dys = [
+                        pts[k][1] - ry0 for k in sub_r
+                        if not mol.GetAtomWithIdx(k).IsInRing() and abs(pts[k][0] - pts[r_nb][0]) < 1.8 * bl
+                    ]
+                    if exo_dys and (sum(exo_dys) / len(exo_dys)) > 0.25 * bl:
+                        for k in sub_r:
+                            pts[k] = (pts[k][0], 2.0 * ry0 - pts[k][1])
+    elif len(left_nbs) == 1:
+        sub_l0 = _subtree(left_nbs[0], c_left)
+        _rot_sub(c_left, sub_l0, left_nbs[0], math.radians(-120.0))
+
+    # 3) Right terminus c_right (degree 2: c_mid + 1 tail -> down-right +60 deg; CH2-X continues horizontally right 0 deg)
+    right_nbs = [nb for nb in adj[c_right] if nb != c_mid]
+    if len(right_nbs) == 1:
+        r_tail = right_nbs[0]
+        sub_tail = _subtree(r_tail, c_right)
+        _rot_sub(c_right, sub_tail, r_tail, math.radians(60.0))
+        ta = mol.GetAtomWithIdx(r_tail)
+        if ta.GetAtomicNum() == 6 and not ta.IsInRing() and ta.GetDegree() == 2:
+            t_next = [nb for nb in adj[r_tail] if nb != c_right][0]
+            sub_tn = _subtree(t_next, r_tail)
+            _rot_sub(r_tail, sub_tn, t_next, 0.0)
+
+    if mol.GetNumConformers():
+        sc_f = scale if scale is not None else (bl / 1.5)
+        conf = mol.GetConformer()
+        for idx, (px, py) in enumerate(pts):
+            conf.SetAtomPosition(idx, (px / sc_f, -py / sc_f, 0.0))
+        Chem.WedgeMolBonds(mol, conf)
+    return pts
+
+
 def _tetrahedral_quaternary_bond_displays(full_mol, xy, bond_length):
-    """Compute exact ChemDraw wedge + hash bond_displays for chiral acyclic quaternary sp3 centers
-    posed in tetrahedral Clean-Up-Structure geometry (down +90 deg & up-left -150 deg in-plane;
-    up-right ~-68 deg & right ~-5 deg carrying opposite wedge/hash stereo bonds verified by RDKit
-    MolBlock roundtrip against full_mol's true CIP configuration)."""
+    """Compute exact ChemDraw wedge + hash bond_displays for:
+    1) Chiral acyclic quaternary sp3 centers posed in tetrahedral Clean-Up-Structure geometry
+       (down +90 deg & up-left -150 deg in-plane; up-right ~-68 deg & right ~-5 deg carrying opposite
+       wedge/hash stereo bonds verified by RDKit MolBlock roundtrip against full_mol's true CIP);
+    2) Chiral secondary carbinol/amine CH(OH/NH2) centers in canonical allene-carbinol pose
+       (R at 180 deg & C_allene at +60 deg in-plane; OH/NH2 leaf at -60 deg carrying the MolBlock-verified
+       hash or wedge stereo bond).
+    """
     bl = float(bond_length)
     scale = bl / 1.5
     if full_mol is None or len(xy) != full_mol.GetNumAtoms():
         return {}
     chiral_map = dict(Chem.FindMolChiralCenters(full_mol, includeUnassigned=False))
-    # Also include explicitly marked chiral generic quaternary centers (e.g. [*:2][C@]([*:3])([*:4])Ar)
-    # whose symmetric dummy neighbors leave CIP unassigned but still depict tetrahedral wedge+hash stereo.
+    # Also include explicitly marked chiral generic centers (e.g. [*:2][C@]([*:3])([*:4])Ar or [*:1][C@@H](O)...)
+    # whose dummy neighbors may leave CIP unassigned.
     generic_chiral = [
         a.GetIdx() for a in full_mol.GetAtoms()
         if a.GetIdx() not in chiral_map
-        and a.GetAtomicNum() == 6 and not a.IsInRing() and a.GetDegree() == 4
+        and a.GetAtomicNum() == 6 and not a.IsInRing() and a.GetDegree() in (3, 4)
         and a.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
         and any(nb.GetAtomicNum() == 0 for nb in a.GetNeighbors())
     ]
@@ -1085,16 +1307,94 @@ def _tetrahedral_quaternary_bond_displays(full_mol, xy, bond_length):
     def _ang_diff(a, b):
         return abs((a - b + 180.0) % 360.0 - 180.0)
 
+    def _verify_single_bond_stereo(hub, target_nb, orig_cip):
+        if orig_cip is None:
+            return True
+        for is_hash in (True, False):
+            rw = Chem.RWMol(full_mol)
+            rw.RemoveAllConformers()
+            conf = Chem.Conformer(rw.GetNumAtoms())
+            for i, (px, py) in enumerate(xy):
+                conf.SetAtomPosition(i, (px / scale, -py / scale, 0.0))
+            rw.AddConformer(conf, assignId=True)
+            for b in rw.GetBonds():
+                if b.GetBondDir() in (Chem.BondDir.BEGINWEDGE, Chem.BondDir.BEGINDASH):
+                    b.SetBondDir(Chem.BondDir.NONE)
+            rb = rw.GetBondBetweenAtoms(hub, target_nb)
+            if rb.GetBeginAtomIdx() != hub:
+                rw.RemoveBond(hub, target_nb)
+                rw.AddBond(hub, target_nb, Chem.BondType.SINGLE)
+                rb = rw.GetBondBetweenAtoms(hub, target_nb)
+            rb.SetBondDir(Chem.BondDir.BEGINDASH if is_hash else Chem.BondDir.BEGINWEDGE)
+            probe = rw.GetMol()
+            try:
+                mb = Chem.MolToMolBlock(probe, kekulize=False)
+                rt_mol = Chem.MolFromMolBlock(mb, sanitize=True, removeHs=False)
+                if rt_mol is not None:
+                    rt_cip = dict(Chem.FindMolChiralCenters(rt_mol, includeUnassigned=False)).get(hub)
+                    if rt_cip == orig_cip:
+                        return is_hash
+            except Exception:
+                continue
+        return None
+
     displays = {}
     targets = list(chiral_map.items()) + [(idx, None) for idx in generic_chiral]
     for hub, orig_cip in targets:
         atom = full_mol.GetAtomWithIdx(hub)
-        if atom.GetAtomicNum() != 6 or atom.IsInRing() or atom.GetDegree() != 4:
+        if atom.GetAtomicNum() != 6 or atom.IsInRing() or atom.GetDegree() not in (3, 4):
             continue
         bonds = list(atom.GetBonds())
         if not all((not b.IsInRing()) and b.GetBondType() == Chem.BondType.SINGLE for b in bonds):
             continue
         hx, hy = xy[hub]
+        if atom.GetDegree() == 3:
+            # 1) Canonical secondary carbinol/amine pose: R at 180 deg, allene/sp2 at +60 deg, OH/NH2 leaf at -60 deg
+            c_slots = {'het': [], 'left': [], 'dr': []}
+            for b in bonds:
+                nb = b.GetOtherAtomIdx(hub)
+                nba = full_mol.GetAtomWithIdx(nb)
+                ang = math.degrees(math.atan2(xy[nb][1] - hy, xy[nb][0] - hx))
+                if _ang_diff(ang, -60.0) <= 22.0 and nba.GetAtomicNum() in (7, 8) and nba.GetDegree() == 1:
+                    c_slots['het'].append((b, nb))
+                elif _ang_diff(ang, 180.0) <= 22.0:
+                    c_slots['left'].append((b, nb))
+                elif _ang_diff(ang, 60.0) <= 22.0 and any(
+                    bb.GetBondType() == Chem.BondType.DOUBLE for bb in nba.GetBonds()
+                ):
+                    c_slots['dr'].append((b, nb))
+            if all(len(v) == 1 for v in c_slots.values()):
+                b_het, nb_het = c_slots['het'][0]
+                b_left, _ = c_slots['left'][0]
+                b_dr, _ = c_slots['dr'][0]
+                het_is_hash = _verify_single_bond_stereo(hub, nb_het, orig_cip)
+                if het_is_hash is not None:
+                    displays[str(b_left.GetIdx())] = 'None'
+                    displays[str(b_dr.GetIdx())] = 'None'
+                    het_kind = 'WedgedHash' if het_is_hash else 'Wedge'
+                    displays[str(b_het.GetIdx())] = het_kind + ('Begin' if b_het.GetBeginAtomIdx() == hub else 'End')
+                continue
+            # 2) General chiral acyclic CH(Het)(R1)(R2) (e.g. alpha-amino CH(NHBoc)Bn): place verified stereo
+            #    wedge/hash on the acyclic C-O/C-N bond so the carbon backbone stays clean in-plane.
+            het_bs = [
+                (b, b.GetOtherAtomIdx(hub)) for b in bonds
+                if full_mol.GetAtomWithIdx(b.GetOtherAtomIdx(hub)).GetAtomicNum() in (7, 8)
+                and not full_mol.GetAtomWithIdx(b.GetOtherAtomIdx(hub)).IsInRing()
+            ]
+            c_bs = [
+                (b, b.GetOtherAtomIdx(hub)) for b in bonds
+                if full_mol.GetAtomWithIdx(b.GetOtherAtomIdx(hub)).GetAtomicNum() in (0, 6)
+            ]
+            if len(het_bs) == 1 and len(c_bs) == 2:
+                b_het, nb_het = het_bs[0]
+                het_is_hash = _verify_single_bond_stereo(hub, nb_het, orig_cip)
+                if het_is_hash is not None:
+                    for cb, _ in c_bs:
+                        displays[str(cb.GetIdx())] = 'None'
+                    het_kind = 'WedgedHash' if het_is_hash else 'Wedge'
+                    displays[str(b_het.GetIdx())] = het_kind + ('Begin' if b_het.GetBeginAtomIdx() == hub else 'End')
+            continue
+
         slots = {'down': [], 'ul': [], 'ur': [], 'rt': []}
         for b in bonds:
             nb = b.GetOtherAtomIdx(hub)

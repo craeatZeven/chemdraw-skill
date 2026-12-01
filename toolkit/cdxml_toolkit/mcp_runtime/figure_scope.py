@@ -33,7 +33,7 @@ SCOPE_KEYS = {"kind", "species", "fields", "conditions", "footnotes", "title", "
               "highlight_varying", "highlight_attaching_bond", "header", "group_colors", "columns", "row_align",
               "band_style", "band_layout", "border", "fragment_colors", "depiction_rotation", "core_mirror", "rmark_in_ring",
               "abbreviate", "core_template", "font_size", "bond_length", "line_width", "bold_width", "hash_spacing",
-              "density", "label_separator", "sub_schemes", "note_position", "note_color", "family_layout",
+              "allene_stereo", "density", "label_separator", "sub_schemes", "note_position", "note_color", "family_layout",
               "sidebar_group", "band_subtitles", "band_divider"}
 HEADER_KEYS = {"substrates", "products", "above", "below", "bond_scale", "placeholder_style"}
 SUB_SCHEME_KEYS = {"title", "substrates", "products", "alongside", "above", "below", "bond_scale", "placeholder_style"}
@@ -41,9 +41,10 @@ HEADER_ITEM_KEYS = {
     "smiles", "name", "label", "color", "rotation", "coords", "flip_x", "flip_y",
     "atom_labels", "atom_colors", "bond_colors", "abbreviate", "placeholder_style",
 }
-PLACEHOLDER_STYLES = ("label", "dot")
+PLACEHOLDER_STYLES = ("label", "dot", "badge")
+ALLENE_STEREOS = ("H_wedge", "H_hash")
 ROW_ALIGNS = ("left", "center", "justify")
-BAND_STYLES = ("rule", "pill", "boxed", "overline")
+BAND_STYLES = ("rule", "pill", "boxed", "overline", "frame")
 BAND_LAYOUTS = ("stacked", "tiled")
 DENSITIES = ("standard", "compact", "balanced")
 NOTE_POSITIONS = ("below", "above")
@@ -284,6 +285,9 @@ def _validate(brief: dict) -> list[str]:
     band_style = brief.get("band_style")
     if band_style is not None and band_style not in BAND_STYLES:
         errors.append(f"band_style must be one of {list(BAND_STYLES)}.")
+    allene_stereo = brief.get("allene_stereo")
+    if allene_stereo is not None and allene_stereo not in ALLENE_STEREOS:
+        errors.append(f"allene_stereo must be one of {list(ALLENE_STEREOS)}.")
     band_layout = brief.get("band_layout")
     if band_layout is not None and band_layout not in BAND_LAYOUTS:
         errors.append(f"band_layout must be one of {list(BAND_LAYOUTS)}.")
@@ -818,6 +822,7 @@ def _write_inputs(work: Path, brief: dict, grounded: list[dict], fields: list[di
         **({"row_align": brief["row_align"]} if brief.get("row_align") is not None else {}),
         **({"band_style": brief["band_style"]} if brief.get("band_style") is not None else {}),
         **({"band_layout": brief["band_layout"]} if brief.get("band_layout") is not None else {}),
+        **({"allene_stereo": brief["allene_stereo"]} if brief.get("allene_stereo") is not None else {}),
         **({"border": brief["border"]} if brief.get("border") else {}),
         **({"note_position": brief["note_position"]} if brief.get("note_position") else {}),
         **({"note_color": brief["note_color"]} if brief.get("note_color") else {}),

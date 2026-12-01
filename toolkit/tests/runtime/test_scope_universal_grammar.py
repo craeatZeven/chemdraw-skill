@@ -2175,6 +2175,177 @@ def test_header_placeholder_style_dot_renders_colored_circles_with_exact_readbac
     assert abs(float(root.get("HashSpacing")) - 2.1) < 0.02, f"Expected HashSpacing=2.1, got {root.get('HashSpacing')}"
 
 
+def test_allene_scaffold_policy_frame_band_badge_placeholder_and_pinb_phth(tmp_path):
+    """Universal asymmetric allene scope (e.g. Nat. Commun. 2022 Fig. 3):
+    1) classify_scaffold_policy detects acyclic cumulated allenes ('allene') and poses C=C=C
+       strictly horizontal (0 deg) with central allene dot, CH(OH)-R up-left (R left, OH hashed up-right),
+       TIPS down-left, and CH2-iPr down-right -> right;
+    2) Opt-in allene_stereo='H_wedge' draws explicit wedged H up-right + hashed CH2-iPr down-right
+       on the allene terminus while keeping 100% exact chemical readback;
+    3) band_style='frame' draws open-gap rectangular band frames with NO filled grey pill;
+    4) header.placeholder_style='badge' draws a coloured filled circle with centered white 'R' text
+       on generic R-atoms while preserving exact readback;
+    5) New abbreviations CHO, PinB (left-reversed Bpin), and Phth contract cleanly."""
+    import math
+    from rdkit import Chem
+    from cdxml_toolkit.publication.depiction_pose import classify_scaffold_policy
+
+    CRIMSON = "#8B1E24"
+    GREEN = "#2E7D32"
+    ALLENE_CORE = "CC(C)CC=C=C([C@@H](O){R})[Si](C(C)C)(C(C)C)C(C)C"
+
+    m3 = Chem.MolFromSmiles(ALLENE_CORE.format(R="c1ccccc1"))
+    assert classify_scaffold_policy(m3) == "allene"
+
+    brief = {
+        "kind": "scope",
+        "title": "",
+        "font_size": 8.8,
+        "bond_length": 16.5,
+        "line_width": 0.72,
+        "bold_width": 2.3,
+        "hash_spacing": 2.0,
+        "density": "compact",
+        "band_style": "frame",
+        "columns": 3,
+        "width_mm": 260,
+        "allene_stereo": "H_wedge",
+        "highlight_varying": CRIMSON,
+        "fragment_colors": [
+            {"smarts": "[CH1]([CH3])[CH3]", "color": GREEN},
+        ],
+        "group_colors": {
+            "Aromatic aldehydes": CRIMSON,
+            "Aliphatic aldehydes": CRIMSON,
+        },
+        "abbreviate": ["TIPS", "PinB", "Phth", "NHBoc", "Boc", "Bn", "iPr", "Me"],
+        "header": {
+            "bond_scale": 1.0,
+            "placeholder_style": "badge",
+            "substrates": [
+                {
+                    "smiles": "[*:1]C=O",
+                    "abbreviate": ["CHO"],
+                    "atom_colors": [{"atoms": [0], "color": CRIMSON}],
+                },
+                {
+                    "smiles": "C=CC#C[Si](C(C)C)(C(C)C)C(C)C",
+                    "abbreviate": ["TIPS"],
+                    "label": "1\n(1.5 equiv)",
+                },
+            ],
+            "products": [
+                {
+                    "smiles": "CC(C)CC=C=C([C@@H](O)[*:1])[Si](C(C)C)(C(C)C)C(C)C",
+                    "abbreviate": ["TIPS", "iPr"],
+                    "atom_colors": [
+                        {"atoms": [9], "color": CRIMSON},
+                        {"atoms": [0, 1, 2], "color": GREEN},
+                    ],
+                },
+            ],
+            "above": ["10 mol% CrCl2", "12 mol% (*S*,*R*)-L1"],
+            "below": ["blue LED, THF, rt"],
+        },
+        "fields": [{"key": "perf", "label": "", "show_label": False}],
+        "species": [
+            {"id": "3", "group": "Aromatic aldehydes", "label": "3", "smiles": ALLENE_CORE.format(R="c1ccccc1"), "values": {"perf": "92%, 20:1 dr, 94% ee"}},
+            {"id": "9", "group": "Aromatic aldehydes", "label": "9", "smiles": ALLENE_CORE.format(R="c1ccc(B2OC(C)(C)C(C)(C)O2)cc1"), "values": {"perf": "48%, 16:1 dr, 95% ee"}},
+            {"id": "29", "group": "Aliphatic aldehydes", "label": "29", "smiles": ALLENE_CORE.format(R="CN1C(=O)c2ccccc2C1=O"), "values": {"perf": "62%, 7:1 dr, 88% ee"}},
+            {"id": "40", "group": "Aliphatic aldehydes", "label": "40", "smiles": ALLENE_CORE.format(R="[C@H](Cc1ccccc1)NC(=O)OC(C)(C)C"), "values": {"perf": "62%, 1:99 dr"}},
+            {"id": "48", "group": "Aliphatic aldehydes", "label": "48", "smiles": ALLENE_CORE.format(R="[C@@H]1CCCN1C(=O)OC(C)(C)C"), "values": {"perf": "45%, 1:99 dr"}},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "allene_s05_grammar"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+
+    root = _root(rep)
+    page = root.find("page")
+
+    def _frag_for(lbl):
+        for g in page.findall("group"):
+            if g.find("fragment") is not None and any("".join(t.itertext()).strip() == lbl for t in g.findall("t")):
+                return g.find("fragment")
+        raise AssertionError(f"Fragment for {lbl} not found")
+
+    # 1) Allene C=C=C in compound 3 is strictly horizontal (|dy| < 1.5 pt) with explicit wedged H + hashed R
+    f3 = _frag_for("3")
+    n3 = {n.get("id"): n for n in f3.findall("n") if n.get("p")}
+    p3 = {nid: tuple(map(float, n.get("p").split()[:2])) for nid, n in n3.items()}
+    dbl_adj = {nid: [] for nid in n3}
+    all_adj = {nid: [] for nid in n3}
+    for b in f3.findall("b"):
+        u, v = b.get("B"), b.get("E")
+        if u in all_adj and v in all_adj:
+            all_adj[u].append((v, b))
+            all_adj[v].append((u, b))
+            if b.get("Order") == "2":
+                dbl_adj[u].append(v)
+                dbl_adj[v].append(u)
+    mid_cs = [nid for nid, nbs in dbl_adj.items() if len(nbs) == 2]
+    assert len(mid_cs) == 1, f"Expected 1 cumulated allene center in 3, got {mid_cs}"
+    cmid = mid_cs[0]
+    c_end1, c_end2 = dbl_adj[cmid]
+    assert abs(p3[c_end1][1] - p3[cmid][1]) < 1.5 and abs(p3[c_end2][1] - p3[cmid][1]) < 1.5, (
+        f"Expected horizontal allene backbone: {p3[c_end1]}, {p3[cmid]}, {p3[c_end2]}"
+    )
+    # Explicit wedged H on the right allene terminus + hashed CH2-iPr
+    h_nodes = [nid for nid, n in n3.items() if n.get("Element") == "1"]
+    assert len(h_nodes) == 1, f"Expected 1 explicit allene H in 3, got {h_nodes}"
+    h_bond = all_adj[h_nodes[0]][0][1]
+    assert h_bond.get("Display") in ("WedgeBegin", "WedgeEnd"), f"Expected wedged allene H, got {h_bond.get('Display')}"
+    c_right = all_adj[h_nodes[0]][0][0]
+    r_bonds = [b for nb, b in all_adj[c_right] if nb not in (cmid, h_nodes[0])]
+    assert len(r_bonds) == 1 and r_bonds[0].get("Display") in ("WedgedHashBegin", "WedgedHashEnd"), (
+        f"Expected hashed allene substituent on right terminus, got {[b.get('Display') for b in r_bonds]}"
+    )
+
+    # 2) Central allene dot graphics present on page
+    ovals = [g for g in page.findall("graphic") if g.get("GraphicType") == "Oval" and "Filled" in (g.get("OvalType") or "")]
+    assert len(ovals) >= 4, f"Expected allene dots + header R badges, got {len(ovals)} filled ovals"
+
+    # 3) band_style='frame' has NO filled grey pill rectangles (#E6E8EC)
+    filled_rects = [
+        g for g in page.findall("graphic")
+        if g.get("GraphicType") == "Rectangle" and g.get("FillType") == "Solid"
+    ]
+    assert len(filled_rects) == 0, f"band_style='frame' must not emit filled pill rectangles, got {len(filled_rects)}"
+
+    # 4) Header badge placeholders: white 'R' text inside crimson circles + CHO on substrate 1
+    hdr_frags = page.findall("fragment")
+    sub1_lbls = {"".join(n.itertext()).strip() for n in hdr_frags[0].findall("n") if n.get("NodeType") == "Fragment"}
+    assert "CHO" in sub1_lbls, f"Expected 'CHO' abbreviation on header substrate 1, got {sub1_lbls}"
+    badge_r_ts = [t for t in page.findall("t") if "".join(t.itertext()).strip() == "R"]
+    assert len(badge_r_ts) == 2, f"Expected 2 centered badge 'R' labels (sub1 + prod1), got {len(badge_r_ts)}"
+
+    # 5) PinB (left-reversed Bpin) in compound 9 and Phth in compound 29
+    f9_lbls = {"".join(n.itertext()).strip() for n in _frag_for("9").findall("n") if n.get("NodeType") == "Fragment"}
+    assert "PinB" in f9_lbls, f"Expected 'PinB' on left of aryl ring in 9, got {f9_lbls}"
+    f29_lbls = {"".join(n.itertext()).strip() for n in _frag_for("29").findall("n") if n.get("NodeType") == "Fragment"}
+    assert "Phth" in f29_lbls, f"Expected 'Phth' in 29, got {f29_lbls}"
+
+    # 6) Chiral amino-acid sidechain (40): stereo hash sits on C-NHBoc bond (not C-Bn)
+    f40 = _frag_for("40")
+    boc_nids = {n.get("id") for n in f40.findall("n") if "BocHN" in "".join(n.itertext()) or "NHBoc" in "".join(n.itertext())}
+    assert boc_nids, "Expected BocHN/NHBoc node in 40"
+    boc_bonds = [b for b in f40.findall("b") if b.get("B") in boc_nids or b.get("E") in boc_nids]
+    assert any(b.get("Display") in ("WedgedHashBegin", "WedgedHashEnd") for b in boc_bonds), (
+        f"Expected hashed C-NHBoc bond in L-Phe adduct 40, got {[b.get('Display') for b in boc_bonds]}"
+    )
+
+    # 7) Chiral N-Boc pyrrolidine (48): bulky N-Boc flips UP away from TIPS (y_boc < y_tips - 10 pt)
+    f48 = _frag_for("48")
+    p48 = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f48.findall("n") if n.get("p")}
+    boc48 = [p48[n.get("id")][1] for n in f48.findall("n") if "Boc" in "".join(n.itertext()) and n.get("id") in p48]
+    tips48 = [p48[n.get("id")][1] for n in f48.findall("n") if "TIPS" in "".join(n.itertext()) and n.get("id") in p48]
+    assert boc48 and tips48 and boc48[0] < tips48[0] - 10.0, (
+        f"Expected N-Boc above TIPS in L-Pro adduct 48 (avoiding clash), got y_boc={boc48}, y_tips={tips48}"
+    )
+
+
+
 
 
 

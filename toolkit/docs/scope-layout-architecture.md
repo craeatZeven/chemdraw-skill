@@ -9,19 +9,20 @@
 | **1. Single-molecule 2D geometry & stereo** | `cdxml_toolkit/publication/depiction_pose.py` | Abbreviation skeletonization, 2D coordinate generation & Kabsch alignment, mutually exclusive scaffold policy posing (`classify_scaffold_policy`), clash resolution, and RDKit-verified tetrahedral wedge/hash `bond_displays`. |
 | **2. Shared MCS & partner-cluster analysis** | `cdxml_toolkit/publication/scope_mcs.py` | Single source of truth for colour-cluster partitioning (`partition_color_clusters`), partial-ring pruning (`prune_partial_ring_atoms`), and cluster MCS core discovery (`find_cluster_mcs`) consumed by both highlighting (`figure_scope.py`) and orientation (`layout.py`). |
 | **3. Typography, rich text & Markush parsing** | `cdxml_toolkit/publication/caption_format.py` | Arial font metrics, inline rich-text runs (`^a` superscript, `_{N}` subscript, `*italic*`, `{#RRGGBB:...}` color, automatic formula digit subscripts), cell metrics, and `label_group` Markush substituent matching. |
-| **4. Header, grid packing & native CDXML assembly** | `cdxml_toolkit/publication/layout.py` & `mcp_runtime/figure_scope.py` | General reaction headers & `sub_schemes` (including `placeholder_style: "dot"`), fixed/variable/tiled-boxed grids, `drawn_with` families, `secondary_of` grey by-products, and layout/chemistry page checks. |
+| **4. Header, grid packing & native CDXML assembly** | `cdxml_toolkit/publication/layout.py` & `mcp_runtime/figure_scope.py` | General reaction headers & `sub_schemes` (including `placeholder_style: "dot" | "badge"`), fixed/variable/tiled-boxed/frame grids, `allene_stereo` axial decoration, `drawn_with` families, `secondary_of` grey by-products, and layout/chemistry page checks. |
 
 `publication/layout.py` re-exports the moved helpers for backward compatibility with existing callers and tests.
 
 ## 2. Mutually Exclusive 2D Scaffold Policy (`classify_scaffold_policy`)
 
-Independent 2D depictions pass through a single precedence-ordered classifier so specialized scaffold rules never fight each other on hybrid molecules (for example, a β-lactam carrying an acyclic quaternary stereocenter):
+Independent 2D depictions pass through a single precedence-ordered classifier so specialized scaffold rules never fight each other on hybrid molecules (for example, a cyclobutyl-substituted allene or a β-lactam carrying an acyclic quaternary stereocenter):
 
-1. **`four_ring`** — Any molecule with a 4-membered ring (β-lactam, β-lactone, cyclobutane): orthogonal 0°/90° ring edges, C2=O top-right, N1/O1 bottom-right, regular 108° fused 4–5 pentagons, and 4-ring geminal fan-out. Acyclic quaternary regularization is skipped when a 4-ring is present.
-2. **`acyclic_quaternary_aryl`** — A single chiral/polar acyclic `sp³` quaternary center bonded to a ring (and no 4-ring): primary aryl/heteroaryl ring straight down (`+90°`, ortho substituents right), Clean-Up-Structure tetrahedral projection (`R'` up-left `-150°` in-plane, carbonyl/ester/amide up-right `-68°`, nitrile/polar right `-5°`), and RDKit MolBlock-verified wedge/hash `bond_displays` on the exterior pair.
-3. **`acyclic_carbonyl_or_imine`** — 0-ring single acyclic `C=O` (pointing straight up `-90°`) or `C=N` (horizontal `0°`).
-4. **`acyclic_y_hub`** — 0-ring compact `sp³` tertiary Y-hub (e.g. `Me–CH(CO2Et)(CN)` or `[*:2]C([*:3])[*:4]`): upright symmetric 120° Y (`-150°`, `-30°`, `+90°`).
-5. **`general`** — Standard RDKit/CoordGen depiction with generic rotatable-ring, zigzag, and crowded terminal-leaf cleanup.
+1. **`allene`** — Any molecule with a single acyclic cumulated allene (`C=C=C`): strictly horizontal `0°` backbone with central `=•=` allene dot, more-substituted/carbinol terminus left (`CH(OH)–R` up-left `-120°`, silyl/other down-left `+120°`), secondary `OH` up-right `-60°` with MolBlock-verified stereo hash/wedge, `R` horizontally left `180°` (bulky exocyclic substituents flipped upward away from down-left groups), and right terminus down-right `+60°` (with opt-in `allene_stereo: "H_wedge" | "H_hash"` adding explicit axial-chiral `H`).
+2. **`four_ring`** — Any molecule with a 4-membered ring (β-lactam, β-lactone, cyclobutane, and no allene): orthogonal 0°/90° ring edges, C2=O top-right, N1/O1 bottom-right, regular 108° fused 4–5 pentagons, and 4-ring geminal fan-out. Acyclic quaternary regularization is skipped when a 4-ring is present.
+3. **`acyclic_quaternary_aryl`** — A single chiral/polar acyclic `sp³` quaternary center bonded to a ring (and no allene or 4-ring): primary aryl/heteroaryl ring straight down (`+90°`, ortho substituents right), Clean-Up-Structure tetrahedral projection (`R'` up-left `-150°` in-plane, carbonyl/ester/amide up-right `-68°`, nitrile/polar right `-5°`), and RDKit MolBlock-verified wedge/hash `bond_displays` on the exterior pair.
+4. **`acyclic_carbonyl_or_imine`** — 0-ring single acyclic `C=O` (pointing straight up `-90°`) or `C=N` (horizontal `0°`).
+5. **`acyclic_y_hub`** — 0-ring compact `sp³` tertiary Y-hub (e.g. `Me–CH(CO2Et)(CN)` or `[*:2]C([*:3])[*:4]`): upright symmetric 120° Y (`-150°`, `-30°`, `+90°`).
+6. **`general`** — Standard RDKit/CoordGen depiction with generic rotatable-ring, zigzag, and crowded terminal-leaf cleanup.
 
 ## 3. Shared Highlighting & Orientation Contract
 

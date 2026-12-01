@@ -467,8 +467,11 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
         kept_pts = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
         xs = [p[0] for p in kept_pts] + [p[0] for p in extra_pts]
         ys = [p[1] for p in kept_pts] + [p[1] for p in extra_pts]
-        use_dot_ph = (item.get('placeholder_style') or header.get('placeholder_style') or 'label') == 'dot'
+        ph_style = item.get('placeholder_style') or header.get('placeholder_style') or 'label'
+        use_dot_ph = (ph_style == 'dot')
+        use_badge_ph = (ph_style == 'badge')
         dot_pad = max(3.5, 0.22 * header_bond)
+        badge_pad = max(6.2, 0.42 * header_bond)
         for atom in mol.GetAtoms():
             idx = atom.GetIdx()
             if idx in marks or idx in dropped_tail:
@@ -477,9 +480,10 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
             if idx not in custom_labels and anum == 6 and not atom.GetFormalCharge():
                 continue
             px, py = xy[idx]
-            if idx not in custom_labels and anum == 0 and use_dot_ph:
-                xs.extend([px - dot_pad, px + dot_pad])
-                ys.extend([py - dot_pad, py + dot_pad])
+            if idx not in custom_labels and anum == 0 and (use_dot_ph or use_badge_ph):
+                pad_ph = badge_pad if use_badge_ph else dot_pad
+                xs.extend([px - pad_ph, px + pad_ph])
+                ys.extend([py - pad_ph, py + pad_ph])
                 continue
             if idx in custom_labels:
                 lbl = custom_labels[idx]
@@ -1008,6 +1012,230 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                     'color': cidx,
                 })
                 next_id += 1
+        elif eff_ps == 'badge':
+            # Nature-style solid coloured circle badge with centered bold white 'R' (or custom generic nickname),
+            # keeping Element="0" Visible="no" on the underlying atom for 100% exact semantic readback.
+            custom_idx_set = {int(k) for k in (item.get('atom_labels') or {}) if str(k).isdigit()}
+            pts_f = {n.get('id'): tuple(map(float, n.get('p').split()[:2])) for n in fragment.findall('n') if n.get('p')}
+            blens_f = [
+                math.hypot(pts_f[b.get('E')][0] - pts_f[b.get('B')][0], pts_f[b.get('E')][1] - pts_f[b.get('B')][1])
+                for b in fragment.findall('b')
+                if b.get('B') in pts_f and b.get('E') in pts_f
+            ]
+            avg_bl = (sum(blens_f) / len(blens_f)) if blens_f else float(root.get('BondLength') or 14.4)
+            badge_r = round(max(5.4, 0.36 * avg_bl), 2)
+            sibling_sizes = [
+                float(s.get('size'))
+                for n in atoms
+                for t in n.findall('t')
+                for s in t.iter('s')
+                if s.get('size')
+            ]
+            base_sz = (sum(sibling_sizes) / len(sibling_sizes)) if sibling_sizes else float(root.get('LabelSize') or 9.0)
+            badge_sz = round(max(7.2, min(base_sz, badge_r * 1.48)), 1)
+            white_cidx = _ensure_cdxml_color(root, '#FFFFFF') or '2'
+            max_z = max((int(el.get('Z', '0')) for el in page.iter() if str(el.get('Z', '')).isdigit()), default=0)
+            bond_col_by_node = {}
+            for b in fragment.findall('b'):
+                bc = b.get('color')
+                if bc and bc != '0':
+                    bond_col_by_node.setdefault(b.get('B'), bc)
+                    bond_col_by_node.setdefault(b.get('E'), bc)
+            gen_nodes = [
+                (idx_n, n) for idx_n, n in enumerate(atoms)
+                if idx_n not in custom_idx_set
+                and ((n.get('NodeType') == 'GenericNickname') or (n.get('Element') == '0' and n.get('NodeType') != 'Fragment'))
+                and n.get('p')
+            ]
+            single_gen = (len(gen_nodes) == 1)
+            for _idx_n, n in gen_nodes:
+                px, py = map(float, n.get('p').split()[:2])
+                raw_nick = (n.get('GenericNickname') or '').strip()
+                if single_gen and (not raw_nick or re.fullmatch(r'R\d*', raw_nick)):
+                    badge_lbl = 'R'
+                else:
+                    badge_lbl = raw_nick or 'R'
+                cidx = n.get('color')
+                if not cidx or cidx == '0':
+                    cidx = bond_col_by_node.get(n.get('id')) or fragment.get('color') or '3'
+                for old_t in list(n.findall('t')):
+                    n.remove(old_t)
+                n.attrib.pop('NodeType', None)
+                n.attrib.pop('GenericNickname', None)
+                n.set('Element', '0')
+                n.set('Visible', 'no')
+                max_z += 1
+                x1, y1, x2, y2 = px - badge_r, py - badge_r, px + badge_r, py + badge_r
+                ET.SubElement(page, 'graphic', {
+                    'id': str(next_id),
+                    'Z': str(max_z),
+                    'GraphicType': 'Oval',
+                    'OvalType': 'Circle Filled',
+                    'FillType': 'Solid',
+                    'BoundingBox': f'{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}',
+                    'Center3D': f'{px:.2f} {py:.2f} 0',
+                    'MajorAxisEnd3D': f'{x2:.2f} {py:.2f} 0',
+                    'MinorAxisEnd3D': f'{px:.2f} {y2:.2f} 0',
+                    'color': cidx,
+                })
+                next_id += 1
+                max_z += 1
+                t_el = ET.SubElement(page, 't', {
+                    'id': str(next_id),
+                    'Z': str(max_z),
+                    'p': f'{px:.2f} {py + badge_sz * 0.36:.2f}',
+                    'Justification': 'Center',
+                    'CaptionJustification': 'Center',
+                    'InterpretChemically': 'no',
+                })
+                next_id += 1
+                s_el = ET.SubElement(t_el, 's', {
+                    'font': '3',
+                    'size': f'{badge_sz:g}',
+                    'face': '1',
+                    'color': white_cidx,
+                })
+                s_el.text = badge_lbl
+    return next_id
+
+
+def _decorate_allenes(page, root, next_id, allene_stereo=None):
+    """Decorate cumulated linear allenes (C=C=C) across all top-level fragments on ``page``:
+    1) Place a crisp central allene dot (white mask + dark filled dot) on the sp central carbon
+       for classic publication ``=•=`` styling without altering chemical connectivity.
+    2) When opt-in ``allene_stereo`` is ``'H_wedge'`` or ``'H_hash'``, add the explicit terminal
+       ``H`` atom on any degree-2 allene terminus opposite its substituent with wedge/hash axial
+       stereo display (100% preserved by RDKit readback since semantic_key strips explicit H).
+    """
+    white_cidx = _ensure_cdxml_color(root, '#FFFFFF') or '2'
+    black_cidx = _ensure_cdxml_color(root, '#000000') or '3'
+    max_z = max((int(el.get('Z', '0')) for el in page.iter() if str(el.get('Z', '')).isdigit()), default=0)
+
+    for fragment in list(page.findall('fragment')):
+        nodes = {n.get('id'): n for n in fragment.findall('n') if n.get('id') and n.get('p')}
+        if len(nodes) < 3:
+            continue
+        pts = {nid: tuple(map(float, n.get('p').split()[:2])) for nid, n in nodes.items()}
+        all_adj = {nid: [] for nid in nodes}
+        dbl_adj = {nid: [] for nid in nodes}
+        for b in fragment.findall('b'):
+            u, v = b.get('B'), b.get('E')
+            if u in all_adj and v in all_adj:
+                all_adj[u].append((v, b))
+                all_adj[v].append((u, b))
+                if b.get('Order') == '2':
+                    dbl_adj[u].append(v)
+                    dbl_adj[v].append(u)
+
+        sibling_sizes = [
+            float(s.get('size'))
+            for n in nodes.values()
+            for t in n.findall('t')
+            for s in t.iter('s')
+            if s.get('size')
+        ]
+        lbl_sz = (sum(sibling_sizes) / len(sibling_sizes)) if sibling_sizes else float(root.get('LabelSize') or 9.0)
+
+        for mid_id, d_nbs in dbl_adj.items():
+            if len(d_nbs) != 2 or len(all_adj[mid_id]) != 2:
+                continue
+            mid_n = nodes[mid_id]
+            if mid_n.get('Element') not in (None, '6') or mid_n.get('NodeType') not in (None, 'Unspecified'):
+                continue
+            u_id, v_id = d_nbs
+            if nodes[u_id].get('Element') not in (None, '6') or nodes[v_id].get('Element') not in (None, '6'):
+                continue
+            mx, my = pts[mid_id]
+            ux, uy = pts[u_id][0] - mx, pts[u_id][1] - my
+            vx, vy = pts[v_id][0] - mx, pts[v_id][1] - my
+            du, dv = math.hypot(ux, uy), math.hypot(vx, vy)
+            if du < 1e-3 or dv < 1e-3:
+                continue
+            dot_uv = (ux * vx + uy * vy) / (du * dv)
+            if dot_uv > -0.92:
+                continue
+            avg_bl = (du + dv) / 2.0
+            r_mask = round(max(2.0, 0.145 * avg_bl), 2)
+            r_dot = round(max(1.35, 0.095 * avg_bl), 2)
+            dot_col = mid_n.get('color') or fragment.get('color') or black_cidx
+            if dot_col == '0':
+                dot_col = black_cidx
+            for rad, col in ((r_mask, white_cidx), (r_dot, dot_col)):
+                max_z += 1
+                x1, y1, x2, y2 = mx - rad, my - rad, mx + rad, my + rad
+                ET.SubElement(page, 'graphic', {
+                    'id': str(next_id),
+                    'Z': str(max_z),
+                    'GraphicType': 'Oval',
+                    'OvalType': 'Circle Filled',
+                    'FillType': 'Solid',
+                    'BoundingBox': f'{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}',
+                    'Center3D': f'{mx:.2f} {my:.2f} 0',
+                    'MajorAxisEnd3D': f'{x2:.2f} {my:.2f} 0',
+                    'MinorAxisEnd3D': f'{mx:.2f} {y2:.2f} 0',
+                    'color': col,
+                })
+                next_id += 1
+
+            if allene_stereo not in ('H_wedge', 'H_hash'):
+                continue
+            for end_id in (u_id, v_id):
+                if len(all_adj[end_id]) != 2:
+                    continue
+                other_pair = [(nb, b) for nb, b in all_adj[end_id] if nb != mid_id]
+                if len(other_pair) != 1:
+                    continue
+                sub_id, b_sub = other_pair[0]
+                if b_sub.get('Order') not in (None, '1'):
+                    continue
+                if nodes[sub_id].get('Element') == '1':
+                    continue
+                ex, ey = pts[end_id]
+                ax_x, ax_y = ex - mx, ey - my
+                da = math.hypot(ax_x, ax_y)
+                if da < 1e-3:
+                    continue
+                ax_x /= da; ax_y /= da
+                sx, sy = pts[sub_id][0] - ex, pts[sub_id][1] - ey
+                cross = ax_x * sy - ax_y * sx
+                # Place explicit H at 60 deg on the opposite vertical side of the allene axis from sub_id
+                # (for ax=(1,0) and sub down-right +60 deg -> cross > 0 -> perp=(0, -1) -> H up-right -60 deg)
+                if cross >= 0:
+                    perp_x, perp_y = ax_y, -ax_x
+                else:
+                    perp_x, perp_y = -ax_y, ax_x
+                h_len = 0.78 * avg_bl
+                hx = ex + h_len * (0.5 * ax_x + 0.8660254 * perp_x)
+                hy = ey + h_len * (0.5 * ax_y + 0.8660254 * perp_y)
+                h_nid = str(next_id); next_id += 1
+                t_id = str(next_id); next_id += 1
+                hb_id = str(next_id); next_id += 1
+                end_col = nodes[end_id].get('color') or fragment.get('color')
+                h_attrs = {'id': h_nid, 'p': f'{hx:.2f} {hy:.2f}', 'Element': '1'}
+                if end_col and end_col != '0':
+                    h_attrs['color'] = end_col
+                h_node = ET.SubElement(fragment, 'n', h_attrs)
+                just = 'Left' if hx >= ex else 'Right'
+                t_el = ET.SubElement(h_node, 't', {
+                    'id': t_id,
+                    'p': f'{hx:.2f} {hy + lbl_sz * 0.35:.2f}',
+                    'LabelJustification': just,
+                    'LabelAlignment': just,
+                })
+                s_attrs = {'font': '3', 'size': f'{lbl_sz:g}'}
+                if end_col and end_col != '0':
+                    s_attrs['color'] = end_col
+                ET.SubElement(t_el, 's', s_attrs).text = 'H'
+
+                h_disp = 'WedgeBegin' if allene_stereo == 'H_wedge' else 'WedgedHashBegin'
+                hb_attrs = {'id': hb_id, 'B': end_id, 'E': h_nid, 'Display': h_disp}
+                if end_col and end_col != '0':
+                    hb_attrs['color'] = end_col
+                ET.SubElement(fragment, 'b', hb_attrs)
+
+                sub_kind = 'WedgedHash' if allene_stereo == 'H_wedge' else 'Wedge'
+                sub_dir = 'Begin' if b_sub.get('B') == end_id else 'End'
+                b_sub.set('Display', sub_kind + sub_dir)
     return next_id
 
 
@@ -1019,7 +1247,7 @@ def _orient_by_varying_site(dep_skel, skel_xy, records, record, spec, bond_lengt
     3) Right-flank ester/carbonyl C=O points straight DOWN (+90 deg) so -OR/-OtBu points up-RIGHT;
     4) Left-flank achiral -CH2-R zigzag folds up-LEFT rather than hanging straight down.
     Always synchronizes dep_skel's conformer and recomputes Chem.WedgeMolBonds."""
-    if any(len(r) == 4 for r in dep_skel.GetRingInfo().AtomRings()):
+    if classify_scaffold_policy(dep_skel) in ('allene', 'four_ring'):
         return skel_xy
     # Sample up to 8 diverse primary compounds across groups sharing the same accent colour cluster
     # (via shared publication.scope_mcs.partition_color_clusters), so highlighting and orientation
@@ -1627,7 +1855,7 @@ def create_pages(records,spec,stage,start_index=0):
                     break
             objects+=drawn; right=max(right,header_right)
             header_info=(drawn,header_right)
-            if band_style == 'boxed' and any(p['input']['group'] for p in prepared):
+            if band_style in ('boxed', 'frame') and any(p['input']['group'] for p in prepared):
                 top = header_bottom + size * 0.9 + 4
             else:
                 rule={'type':'line','start':[margin,header_bottom+4],'end':[width-margin,header_bottom+4],'style':'line'}
@@ -1686,7 +1914,7 @@ def create_pages(records,spec,stage,start_index=0):
                 right_edge = sub_x + text_width(sub_plain, style)
             current['right'] = max(current['right'], right_edge)
             return baseline + heading.count('\n') * size * 1.45 + size * 0.45 + (13.0 if spec.get('density') == 'balanced' else 10.0)
-        if band_style == 'boxed':
+        if band_style in ('boxed', 'frame'):
             if current['rows']:
                 y += 8.0
             band_top = y + size * 0.65
@@ -2046,7 +2274,7 @@ def create_pages(records,spec,stage,start_index=0):
         y += row_height + row_gap
         row_buffer.clear()
     band_layout = spec.get('band_layout', 'stacked')
-    use_tiled_boxes = bool(columns and band_style == 'boxed' and band_layout == 'tiled' and not has_sidebar)
+    use_tiled_boxes = bool(columns and band_style in ('boxed', 'frame') and band_layout == 'tiled' and not has_sidebar)
 
     def _balance_band_rows(row_list, max_cols):
         """Eliminate single-item orphan bottom rows inside a multi-row band when shifting 1 cell down fits."""
@@ -2523,17 +2751,20 @@ def create_pages(records,spec,stage,start_index=0):
                 for sy1, sy2 in merged_y:
                     page['objects'].append({'type': 'line', 'start': [vx, sy1], 'end': [vx, sy2], 'style': 'line', 'color': bcol})
 
-            # Emit soft-grey rounded pills + bold headings
+            # Emit soft-grey rounded pills + bold headings (or open-gap heading only for band_style='frame')
             for py, pill_x1, pill_x2, cx, baseline, heading, bcolor in pill_cuts:
                 pill_y1 = baseline - size * 1.05
                 pill_y2 = baseline + size * 0.38
                 t_runs = [{**r, 'bold': True, **({'color': bcolor} if bcolor else {})} for r in heading_runs(heading)]
-                page['objects'].extend([
-                    {'type': 'rectangle', 'start': [pill_x1, pill_y1], 'end': [pill_x2, pill_y2],
-                     'color': '#E6E8EC', 'fill_type': 'solid', 'round_edge': True, 'background': True},
+                if band_style != 'frame':
+                    page['objects'].append(
+                        {'type': 'rectangle', 'start': [pill_x1, pill_y1], 'end': [pill_x2, pill_y2],
+                         'color': '#E6E8EC', 'fill_type': 'solid', 'round_edge': True, 'background': True}
+                    )
+                page['objects'].append(
                     {'type': 'text', 'text': heading, 'runs': t_runs,
-                     'position': [cx, baseline], 'size': size, 'align': 'Center'},
-                ])
+                     'position': [cx, baseline], 'size': size, 'align': 'Center'}
+                )
         elif boxed:
             for bi, bb in enumerate(boxed):
                 next_idx = boxed[bi + 1]['first_row_idx'] if bi + 1 < len(boxed) else len(page['rows'])
@@ -2544,27 +2775,34 @@ def create_pages(records,spec,stage,start_index=0):
                 by2 = max((r['bottom'] for r in band_rows), default=bb['baseline'] + size * 1.2) + 6.0
                 cx = (bx1 + bx2) / 2.0
                 tw = text_width(bb['name'], style, bold=True)
-                pill_pad_x = 10.0
+                pill_pad_x = 8.0 if band_style == 'frame' else 10.0
                 pill_x1 = max(bx1 + 6.0, cx - tw / 2.0 - pill_pad_x)
                 pill_x2 = min(bx2 - 6.0, cx + tw / 2.0 + pill_pad_x)
                 pill_y1 = bb['baseline'] - size * 1.05
                 pill_y2 = bb['baseline'] + size * 0.38
                 gap_l = pill_x1
                 gap_r = pill_x2
-                bcol = '#CCCCCC'
+                bcol = '#B8B8B8' if band_style == 'frame' else '#CCCCCC'
+                lw_opt = {'line_width': 1.0} if band_style == 'frame' else {}
                 t_runs = [{**r, 'bold': True, **({'color': bb['color']} if bb.get('color') else {})}
                           for r in heading_runs(bb['name'])]
-                page['objects'].extend([
-                    {'type': 'line', 'start': [bx1, by1], 'end': [gap_l, by1], 'style': 'line', 'color': bcol},
-                    {'type': 'line', 'start': [gap_r, by1], 'end': [bx2, by1], 'style': 'line', 'color': bcol},
-                    {'type': 'line', 'start': [bx1, by1], 'end': [bx1, by2], 'style': 'line', 'color': bcol},
-                    {'type': 'line', 'start': [bx2, by1], 'end': [bx2, by2], 'style': 'line', 'color': bcol},
-                    {'type': 'line', 'start': [bx1, by2], 'end': [bx2, by2], 'style': 'line', 'color': bcol},
-                    {'type': 'rectangle', 'start': [pill_x1, pill_y1], 'end': [pill_x2, pill_y2],
-                     'color': '#E6E8EC', 'fill_type': 'solid', 'round_edge': True, 'background': True},
+                frame_objs = [
+                    {'type': 'line', 'start': [bx1, by1], 'end': [gap_l, by1], 'style': 'line', 'color': bcol, **lw_opt},
+                    {'type': 'line', 'start': [gap_r, by1], 'end': [bx2, by1], 'style': 'line', 'color': bcol, **lw_opt},
+                    {'type': 'line', 'start': [bx1, by1], 'end': [bx1, by2], 'style': 'line', 'color': bcol, **lw_opt},
+                    {'type': 'line', 'start': [bx2, by1], 'end': [bx2, by2], 'style': 'line', 'color': bcol, **lw_opt},
+                    {'type': 'line', 'start': [bx1, by2], 'end': [bx2, by2], 'style': 'line', 'color': bcol, **lw_opt},
+                ]
+                if band_style != 'frame':
+                    frame_objs.append(
+                        {'type': 'rectangle', 'start': [pill_x1, pill_y1], 'end': [pill_x2, pill_y2],
+                         'color': '#E6E8EC', 'fill_type': 'solid', 'round_edge': True, 'background': True}
+                    )
+                frame_objs.append(
                     {'type': 'text', 'text': bb['name'], 'runs': t_runs,
-                     'position': [cx, bb['baseline']], 'size': size, 'align': 'Center'},
-                ])
+                     'position': [cx, bb['baseline']], 'size': size, 'align': 'Center'}
+                )
+                page['objects'].extend(frame_objs)
                 page_bottom = max(page_bottom, by2 + 2.0)
         if page['index'] == 0 and sidebar_sep_line is not None:
             sidebar_sep_line['end'][1] = page_bottom
@@ -2621,6 +2859,7 @@ def create_pages(records,spec,stage,start_index=0):
                 native_page, ids, sub, root, next_id,
                 key_prefix=f'sub{si}_', contracts=page.get('header_contracts'),
             )
+        next_id=_decorate_allenes(native_page, root, next_id, allene_stereo=spec.get('allene_stereo'))
         # Render superscript digits on numbered GenericNickname labels (R2 -> R²) without formula-mode subscripting.
         for gnode in native_page.iter('n'):
             if gnode.get('NodeType') != 'GenericNickname':

@@ -424,7 +424,7 @@
 
 ## `mcp_runtime.figure_scope`
 
-- **function**, line 863: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
+- **function**, line 868: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
 
 ## `mcp_runtime.figure_table`
 
@@ -683,34 +683,34 @@
 
 ## `publication.depiction_pose`
 
-- **function**, line 18: `classify_scaffold_policy(mol) -> str` - Return the mutually exclusive canonical 2D scaffold pose policy for ``mol``.
-- **function**, line 248: `molecule_coordinates(mol, bond_length, reference = None, any_bond_order = False)` - No public docstring in the audited version.
+- **function**, line 36: `classify_scaffold_policy(mol) -> str` - Return the mutually exclusive canonical 2D scaffold pose policy for ``mol``.
+- **function**, line 268: `molecule_coordinates(mol, bond_length, reference = None, any_bond_order = False)` - No public docstring in the audited version.
 
 ## `publication.house_styles`
 
-- **function**, line 230: `group_name(name: str) -> str` - The table name of an abbreviation, resolving accepted spellings.
-- **function**, line 444: `house_style(name: str, directory: str | Path | None = None) -> HouseStyle` - One house style by slug or display name (any case).
-- **function**, line 472: `house_style_summary(style: HouseStyle) -> dict` - The fields ``cdx.py styles`` lists.
-- **class**, line 249: `HouseStyle` - No public docstring in the audited version.
-- **method**, line 270: `HouseStyle.as_dict() -> dict` - No public docstring in the audited version.
-- **method**, line 260: `HouseStyle.convention(key: str, default: Any = None) -> Any` - No public docstring in the audited version.
-- **method**, line 264: `HouseStyle.figure_convention(figure_type: str, key: str, default: Any = None) -> Any` - A convention of one figure type (``mechanism``, ``catalytic_cycle`` ...), or ``default``.
-- **function**, line 440: `list_house_styles(directory: str | Path | None = None) -> list[HouseStyle]` - No public docstring in the audited version.
-- **function**, line 416: `load_house_styles(directory: str | Path | None = None) -> dict[str, HouseStyle]` - Every card in the data folder (or ``directory``), validated, by slug.
-- **function**, line 235: `resolve_abbreviation(name: str) -> tuple[str, str, str, str] | None` - Resolve an abbreviation from built-in ABBREVIATIONS first, then local ChemDraw Nicknames/*.cdxml.
-- **function**, line 454: `resolve_style(name: str, directory: str | Path | None = None) -> tuple[str, Any]` - ("preset", preset dict) for a measurement preset, ("house", HouseStyle) for a house style.
-- **function**, line 280: `validate_card(card: Any, *, source: str = 'card') -> HouseStyle` - A :class:`HouseStyle` from one card; ValueError listing every problem otherwise.
+- **function**, line 233: `group_name(name: str) -> str` - The table name of an abbreviation, resolving accepted spellings.
+- **function**, line 447: `house_style(name: str, directory: str | Path | None = None) -> HouseStyle` - One house style by slug or display name (any case).
+- **function**, line 475: `house_style_summary(style: HouseStyle) -> dict` - The fields ``cdx.py styles`` lists.
+- **class**, line 252: `HouseStyle` - No public docstring in the audited version.
+- **method**, line 273: `HouseStyle.as_dict() -> dict` - No public docstring in the audited version.
+- **method**, line 263: `HouseStyle.convention(key: str, default: Any = None) -> Any` - No public docstring in the audited version.
+- **method**, line 267: `HouseStyle.figure_convention(figure_type: str, key: str, default: Any = None) -> Any` - A convention of one figure type (``mechanism``, ``catalytic_cycle`` ...), or ``default``.
+- **function**, line 443: `list_house_styles(directory: str | Path | None = None) -> list[HouseStyle]` - No public docstring in the audited version.
+- **function**, line 419: `load_house_styles(directory: str | Path | None = None) -> dict[str, HouseStyle]` - Every card in the data folder (or ``directory``), validated, by slug.
+- **function**, line 238: `resolve_abbreviation(name: str) -> tuple[str, str, str, str] | None` - Resolve an abbreviation from built-in ABBREVIATIONS first, then local ChemDraw Nicknames/*.cdxml.
+- **function**, line 457: `resolve_style(name: str, directory: str | Path | None = None) -> tuple[str, Any]` - ("preset", preset dict) for a measurement preset, ("house", HouseStyle) for a house style.
+- **function**, line 283: `validate_card(card: Any, *, source: str = 'card') -> HouseStyle` - A :class:`HouseStyle` from one card; ValueError listing every problem otherwise.
 
 ## `publication.layout`
 
-- **function**, line 2782: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
-- **function**, line 2812: `check_pages(project, roots, spec)` - No public docstring in the audited version.
-- **function**, line 1500: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
+- **function**, line 3021: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
+- **function**, line 3051: `check_pages(project, roots, spec)` - No public docstring in the audited version.
+- **function**, line 1728: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
 - **function**, line 92: `fragment_mol(fragment)` - No public docstring in the audited version.
 - **function**, line 120: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
 - **function**, line 347: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
-- **function**, line 2808: `overlap(a, b)` - No public docstring in the audited version.
-- **function**, line 1259: `prepare(records, spec)` - No public docstring in the audited version.
+- **function**, line 3047: `overlap(a, b)` - No public docstring in the audited version.
+- **function**, line 1487: `prepare(records, spec)` - No public docstring in the audited version.
 - **function**, line 80: `style_settings(spec)` - No public docstring in the audited version.
 - **function**, line 125: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
 
