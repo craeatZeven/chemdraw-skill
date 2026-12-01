@@ -2291,12 +2291,15 @@ def test_allene_scaffold_policy_frame_band_badge_placeholder_and_pinb_phth(tmp_p
     assert abs(p3[c_end1][1] - p3[cmid][1]) < 1.5 and abs(p3[c_end2][1] - p3[cmid][1]) < 1.5, (
         f"Expected horizontal allene backbone: {p3[c_end1]}, {p3[cmid]}, {p3[c_end2]}"
     )
-    # Explicit wedged H on the right allene terminus + hashed CH2-iPr
+    # Explicit wedged H on the right allene terminus (full standard bond length) + hashed CH2-iPr
     h_nodes = [nid for nid, n in n3.items() if n.get("Element") == "1"]
     assert len(h_nodes) == 1, f"Expected 1 explicit allene H in 3, got {h_nodes}"
     h_bond = all_adj[h_nodes[0]][0][1]
     assert h_bond.get("Display") in ("WedgeBegin", "WedgeEnd"), f"Expected wedged allene H, got {h_bond.get('Display')}"
     c_right = all_adj[h_nodes[0]][0][0]
+    bl_allene = math.hypot(p3[c_right][0] - p3[cmid][0], p3[c_right][1] - p3[cmid][1])
+    bl_ch = math.hypot(p3[h_nodes[0]][0] - p3[c_right][0], p3[h_nodes[0]][1] - p3[c_right][1])
+    assert bl_ch >= 0.95 * bl_allene, f"Expected full-length C-H wedge (>=0.95*bl), got {bl_ch:.2f} vs {bl_allene:.2f}"
     r_bonds = [b for nb, b in all_adj[c_right] if nb not in (cmid, h_nodes[0])]
     assert len(r_bonds) == 1 and r_bonds[0].get("Display") in ("WedgedHashBegin", "WedgedHashEnd"), (
         f"Expected hashed allene substituent on right terminus, got {[b.get('Display') for b in r_bonds]}"

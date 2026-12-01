@@ -1205,7 +1205,7 @@ def _decorate_allenes(page, root, next_id, allene_stereo=None):
                     perp_x, perp_y = ax_y, -ax_x
                 else:
                     perp_x, perp_y = -ax_y, ax_x
-                h_len = 0.78 * avg_bl
+                h_len = 1.0 * avg_bl
                 hx = ex + h_len * (0.5 * ax_x + 0.8660254 * perp_x)
                 hy = ey + h_len * (0.5 * ax_y + 0.8660254 * perp_y)
                 h_nid = str(next_id); next_id += 1
