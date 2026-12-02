@@ -38,6 +38,7 @@ from . import artifact_safety, figure_draw, figure_house, figure_lint
 MECH_KEYS = {
     "kind", "species", "steps", "max_width", "title", "panel_label", "style",
     "show_atom_numbers", "charges", "abbreviate", "overlays", "label_face", "wrap",
+    "electrochemical_cell",
 }
 SPECIES_KEYS = {
     "id", "smiles", "name", "label", "newman", "conformer", "generic_rings", "clashes",
@@ -50,7 +51,7 @@ NEWMAN_SPOKE = 1.4 * ACS_BOND_LENGTH   # a projection's spokes, sized beside 14.
 NEWMAN_MIN_APART = 10.0
 STEP_KEYS = {
     "substrates", "products", "above", "below", "yield", "arrow", "moves",
-    "ts_bracket", "direction", "above_arc",
+    "ts_bracket", "direction", "above_arc", "side_arc",
 }
 MOVE_KEYS = {"from", "to", "electrons", "color"}
 END_KEYS = {"species", "atom", "bond"}
@@ -141,6 +142,7 @@ def _validate(brief: dict) -> list[str]:
             if bad:
                 errors.append(f"abbreviate names unknown groups {bad}; known: {', '.join(ABBREVIATIONS)}")
     errors += figure_house.panel_errors(brief)
+    errors += figure_house.electrochemical_cell_errors(brief)
 
     species = brief.get("species")
     ids: set[str] = set()
@@ -184,8 +186,8 @@ def _validate(brief: dict) -> list[str]:
             errors += figure_house.condition_line_errors(entry["caption"], f"Species {ident} caption")
         if entry.get("box") not in (None, False, True):
             box = entry["box"]
-            if not isinstance(box, dict) or set(box) - {"color", "fill", "style", "rounded"}:
-                errors.append(f"Species {ident}: box must be true or {{color?, fill?, style?, rounded?}}.")
+            if not isinstance(box, dict) or set(box) - figure_house.BOX_KEYS:
+                errors.append(f"Species {ident}: box must be true or {{color?, fill?, style?, rounded?, line_width?}}.")
             else:
                 for ck in ("color", "fill"):
                     if box.get(ck) is not None and not (isinstance(box[ck], str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", box[ck])):
@@ -194,6 +196,11 @@ def _validate(brief: dict) -> list[str]:
                     errors.append(f"Species {ident}: box.style must be 'solid' or 'dashed'.")
                 if box.get("rounded") is not None and not isinstance(box["rounded"], bool):
                     errors.append(f"Species {ident}: box.rounded must be true or false.")
+                if box.get("line_width") is not None and not (
+                    isinstance(box["line_width"], (int, float)) and not isinstance(box["line_width"], bool)
+                    and box["line_width"] > 0
+                ):
+                    errors.append(f"Species {ident}: box.line_width must be a positive number.")
         errors += figure_house.generic_ring_errors(entry)
         errors += _clash_errors(ident, entry)
     errors += figure_house.overlay_errors(brief, ids)
@@ -244,11 +251,23 @@ def _validate(brief: dict) -> list[str]:
                 errors.append(f"Step {number}: above_arc must be {{from?, to?}} with text labels.")
             elif not any(isinstance(arc_spec.get(k), str) and arc_spec[k].strip() for k in ("from", "to")):
                 errors.append(f"Step {number}: above_arc needs at least one non-empty 'from' or 'to' label.")
+        if step.get("side_arc") is not None:
+            sarc = step["side_arc"]
+            if not isinstance(sarc, dict) or set(sarc) - {"text", "kind", "side"}:
+                errors.append(f"Step {number}: side_arc must be {{text, kind: 'in'|'out', side?: 'left'|'right'}}.")
+            else:
+                if not (isinstance(sarc.get("text"), str) and sarc["text"].strip()):
+                    errors.append(f"Step {number}: side_arc.text must be a non-empty string.")
+                if sarc.get("kind", "out") not in ("in", "out"):
+                    errors.append(f"Step {number}: side_arc.kind must be 'in' or 'out'.")
+                if sarc.get("side", "left") not in ("left", "right"):
+                    errors.append(f"Step {number}: side_arc.side must be 'left' or 'right'.")
         moves = step.get("moves")
         conformers = bool(projection_ids & set(members["substrates"] + members["products"]))
         has_ts = bool(ts_ids & set(members["substrates"] + members["products"]))
-        if (conformers or has_ts) and moves in (None, []):
-            continue  # a change of conformation, projection step, or TS-bracket transition has no arrows to list
+        has_reagent_arc = bool(step.get("above_arc") or step.get("side_arc") or brief.get("electrochemical_cell"))
+        if (conformers or has_ts or has_reagent_arc) and moves in (None, []):
+            continue  # a change of conformation, projection step, TS-bracket, or reagent-arc/electrochemical step
         if moves in (None, []) and step.get("arrow") in ("resonance", "reversible"):
             continue  # a relationship arrow (resonance, conformer equilibrium), not an electron flow
         if not isinstance(moves, list) or not moves:
@@ -637,7 +656,8 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         return placed, cursor
 
     def place_vertical_target(parent: _Inst, products: list[str], above: list[str], below: list[str],
-                              style: str, new_dir: int, *, insert_after_parent: bool = False) -> list[_Inst]:
+                              style: str, new_dir: int, *, insert_after_parent: bool = False,
+                              side_arc: dict | None = None) -> list[_Inst]:
         if insert_after_parent and parent.row + 1 < len(rows):
             row_idx = parent.row + 1
             rows.insert(row_idx, [])
@@ -672,6 +692,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             "above": above,
             "below": below,
             "style": style,
+            "side_arc": side_arc,
         })
         return placed
 
@@ -709,6 +730,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             prod_insts = place_vertical_target(
                 parent, products, above, below, step.get("arrow", "solid"), new_dir,
                 insert_after_parent=(parent is not last_product),
+                side_arc=step.get("side_arc"),
             )
             for sp, inst in zip(products, prod_insts):
                 drawn_inst.setdefault(sp, inst)
@@ -736,7 +758,8 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             if overflows and any(i["t"] == "arrow" for i in row_items):
                 if wrap_mode == "serpentine":
                     prod_insts = place_vertical_target(
-                        last_product, products, above, below, step.get("arrow", "solid"), -cur_dir
+                        last_product, products, above, below, step.get("arrow", "solid"), -cur_dir,
+                        side_arc=step.get("side_arc"),
                     )
                     for sp, inst in zip(products, prod_insts):
                         drawn_inst.setdefault(sp, inst)
@@ -1097,7 +1120,8 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
     # Plain string title without panel_label is placed directly; rich titles / panel_label are
     # handled by figure_house.apply_captions_and_title.
     inline_title = brief.get("title") if (isinstance(brief.get("title"), str) and not brief.get("panel_label")) else None
-    cursor = FIRST_ROW_TOP + (TITLE_ROOM if (inline_title or brief.get("title") or brief.get("panel_label")) else 0.0)
+    cell_room = 84.0 if brief.get("electrochemical_cell") else 0.0
+    cursor = FIRST_ROW_TOP + cell_room + (TITLE_ROOM if (inline_title or brief.get("title") or brief.get("panel_label")) else 0.0)
     offsets: list[float] = []
     for row_index, row in enumerate(rows):
         top, bottom = _row_extent(row)
@@ -1284,6 +1308,33 @@ def _v_arrow_xml(va: dict, ids) -> list[str]:
     xml, _ = R._build_arrow(x, y_tail, x, y_head, ids, kind=R._arrow_kind(va["style"]))
     parts.append(xml)
     ymid = (y_tail + y_head) / 2.0
+    side_arc = va.get("side_arc")
+    if isinstance(side_arc, dict):
+        s_side = side_arc.get("side", "left")
+        s_kind = side_arc.get("kind", "out")
+        sign = -1.0 if s_side == "left" else 1.0
+        txt = normalize_condition_text(str(side_arc["text"])).strip()
+        if s_kind == "out":
+            p0 = (x, ymid - 10.0)
+            p1 = (x + sign * 13.0, ymid + 4.0)
+            arc = _arc(p0, 0.0, p1, 0.0, -sign, 0.50)
+            parts.append(_arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next))
+            tx = p1[0] + sign * 4.0
+            tjust = "Right" if s_side == "left" else "Left"
+            t_xml, _ = R._build_text_element([txt], tx, p1[1] + 3.0, ids, justification=tjust)
+            parts.append(t_xml)
+        else:
+            p0 = (x + sign * 12.0, ymid - 9.0)
+            p1 = (x, ymid + 5.0)
+            arc = _arc(p0, 0.0, p1, 0.0, sign, 0.55)
+            arc_el = ET.fromstring(_arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next))
+            arc_el.set("ArrowheadHead", "None")
+            arc_el.set("ArrowheadTail", "None")
+            parts.append(ET.tostring(arc_el, encoding="unicode"))
+            tx = p0[0] + sign * 4.0
+            tjust = "Right" if s_side == "left" else "Left"
+            t_xml, _ = R._build_text_element([txt], tx, p0[1] + 3.0, ids, justification=tjust)
+            parts.append(t_xml)
     if va["above"]:
         lines = va["above"]
         block_h = (len(lines) - 1) * R._LINE_ADVANCE
@@ -1416,6 +1467,8 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     warnings += style_warnings
     styled_doc, box_applied = figure_house.apply_species_boxes(styled_doc, brief, grounded)
     house_applied += box_applied
+    styled_doc, cell_applied = figure_house.apply_electrochemical_cell(styled_doc, brief)
+    house_applied += cell_applied
     caption_brief = dict(brief)
     if isinstance(brief.get("title"), str) and not brief.get("panel_label"):
         caption_brief.pop("title", None)  # already drawn inline in _draw

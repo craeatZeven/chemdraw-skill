@@ -1009,14 +1009,14 @@ def draw_figure(brief: dict | str, output_path: str | None = None, render: bool 
     dagger; a step's ts_bracket names the bracketed species id (true is refused). Atom and
     ring indices are RDKit indices of the species SMILES. A species may also be painted:
     color (hex) for the whole structure, atom_colors [{atoms [i...], color}] (a bond between
-    two listed atoms takes the colour too) and bond_colors [{bonds [[i, j]...], color}];
+    two listed atoms takes the colour too) and bond_colors [{bonds [[i, j]...], color, bold?}];
     abbreviate lists groups to contract (e.g. ["OTf", "Bpin"]; it replaces the house style's
     list for that species, and [] keeps it unabbreviated); orientation flip_horizontal,
-    flip_vertical or rotate_180 mirrors or turns the structure about its centre, wedges kept
+    flip_vertical, rotate_90, rotate_180 or rotate_270 mirrors or turns the structure about its centre, wedges kept
     correct. A condition line may be text, a run {text, color?, bold?, italic?} or a list of
     runs that make one line, so a catalyst can be coloured or a reagent set in italics; the
     title and a species' caption (a line under its compound number) take the same forms. A
-    species' box (true, or {color, fill, style solid|dashed, rounded}) frames the structure
+    species' box (true, or {color, fill, style solid|dashed, rounded, line_width}) frames the structure
     and its number, with an optional fill drawn behind it. charges "circled" (scheme, mechanism
     and panels briefs) draws each charge of one as ChemDraw's circled sign beside the atom, a
     charged carbon unlabelled; the default "superscript" writes the sign in the label.

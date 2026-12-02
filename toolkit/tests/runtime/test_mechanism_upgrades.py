@@ -525,4 +525,94 @@ def test_mechanism_step_above_arc_draws_curved_reagent_arc_and_labels(tmp_path):
     assert len(arcs) == 2
 
 
+def test_mechanism_electrochemical_cell_side_arc_and_bold_box(tmp_path):
+    # Inspired by Stahl (2019) electrophotochemical Hofmann-Loffler-Freytag mechanism
+    brief = {
+        "kind": "mechanism",
+        "wrap": "serpentine",
+        "max_width": 480,
+        "label_face": "bold",
+        "title": "B. Proposed mechanism",
+        "electrochemical_cell": {
+            "anode": {"label": "anode", "from": "2I-", "to": "I2", "color": "#336699", "full_height": True, "join_first": True},
+            "cathode": {"label": "cathode", "from": "2BH+", "to": "2B: + H2", "color": "#336699", "full_height": False},
+            "legend": {"text": "B: = CF3CH2O-", "fill": "#E5F3F1"},
+        },
+        "species": [
+            {"id": "s1", "smiles": "c1ccccc1CCCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
+            {"id": "s2", "smiles": "c1ccccc1CCCCN(I)S(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
+            {"id": "s3", "smiles": "c1ccccc1CCCC[N]S(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
+            {"id": "s4", "smiles": "c1ccccc1[CH]CCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
+            {"id": "s5", "smiles": "c1ccccc1C(I)CCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
+            {
+                "id": "s6",
+                "smiles": "c1ccccc1C2CCCN2S(=O)(=O)c3ccc(C)cc3",
+                "label": "X",
+                "abbreviate": ["Ph", "Ts"],
+                "orientation": "rotate_270",
+                "bond_colors": [{"bonds": [[6, 10]], "color": "#CC0000", "bold": True}],
+                "box": {"color": "#999999", "line_width": 1.44},
+            },
+        ],
+        "steps": [
+            {"substrates": ["s1"], "products": ["s2"], "above_arc": {"from": "B:", "to": "BH+ + I-"}},
+            {
+                "substrates": ["s2"],
+                "products": ["s3"],
+                "direction": "down",
+                "below": [{"text": "light", "color": "#FF6600", "italic": True}],
+                "side_arc": {"text": "1/2 I2", "kind": "out", "side": "left"},
+            },
+            {"substrates": ["s3"], "products": ["s4"], "above": ["1,5-HAT"]},
+            {
+                "substrates": ["s4"],
+                "products": ["s5"],
+                "direction": "down",
+                "side_arc": {"text": "1/2 I2", "kind": "in", "side": "left"},
+            },
+            {"substrates": ["s5"], "products": ["s6"], "above_arc": {"from": "B:", "to": "BH+ + I-"}},
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "stahl_hlf.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["checks_passed"] is True, report.get("warnings")
+    assert report["readback"]["status"] == "matched"
+
+    root = _root(report)
+    page = root.find("page")
+    # Shaded electrode bars (anode + cathode)
+    shaded = [g for g in page.findall("graphic") if g.get("GraphicType") == "Rectangle" and g.get("RectangleType") == "Shaded"]
+    assert len(shaded) == 2
+    # Filled pastel legend pill using native ChemDraw RectangleType="Filled"
+    filled_pills = [
+        g for g in page.findall("graphic")
+        if g.get("GraphicType") == "Rectangle" and g.get("RectangleType") == "Filled" and g.get("Center3D")
+    ]
+    assert len(filled_pills) == 1
+    # Thick grey product box with LineWidth="1.44"
+    thick_boxes = [g for g in page.findall("graphic") if g.get("GraphicType") == "Rectangle" and g.get("LineWidth") == "1.44"]
+    assert len(thick_boxes) == 1
+    # Bold red newly formed C-N bond
+    bold_red = [b for b in root.iter("b") if b.get("Display") == "Bold" and b.get("color")]
+    assert len(bold_red) == 1
+    # Two visible radical dots (N• on s3 and benzylic C• on s4)
+    dots = [g for g in root.iter("graphic") if g.get("GraphicType") == "Symbol" and g.get("SymbolType") == "Electron"]
+    assert len(dots) == 2
+    # Curved arcs: 2 above_arc + 2 side_arc + 2 electrode arcs = 6 curved arcs
+    arcs = [a for a in root.iter("arrow") if a.get("AngularSize")]
+    assert len(arcs) == 6
+    # Incoming left side_arc curves clockwise (up-right tangent into vertical arrow -> negative AngularSize)
+    in_arcs = [a for a in arcs if a.get("ArrowheadHead") == "None"]
+    assert len(in_arcs) == 1
+    assert float(in_arcs[0].get("AngularSize")) > 0 or float(in_arcs[0].get("Center3D").split()[0]) < float(in_arcs[0].get("Head3D").split()[0])
+    # Key text labels present
+    texts = ["".join(t.itertext()).strip() for t in page.findall("t")]
+    assert "anode" in texts
+    assert "cathode" in texts
+    assert any("CF3CH2O" in txt for txt in texts)
+    assert any("1,5-HAT" in txt for txt in texts)
+    assert any("light" in txt for txt in texts)
+
+
+
 

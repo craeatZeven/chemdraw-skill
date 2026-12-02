@@ -1227,28 +1227,37 @@ def _estimate_text_height(lines: List[str]) -> float:
 # Structure resolver
 # ---------------------------------------------------------------------------
 
-ORIENTATIONS = ("flip_horizontal", "flip_vertical", "rotate_180")
+ORIENTATIONS = ("flip_horizontal", "flip_vertical", "rotate_90", "rotate_180", "rotate_270")
 
 
 def _orient_fragment(frag: ResolvedFragment, orientation: Optional[str]) -> ResolvedFragment:
     """Mirror or turn a resolved structure about its centre, keeping its stereochemistry.
 
     A mirror image swaps wedges and hashes and the side of ring double bonds, so the
-    drawn molecule is the same compound; a half turn needs neither.
+    drawn molecule is the same compound; pure rotations (90°, 180°, 270°) need neither.
     """
     if not orientation:
         return frag
     if orientation not in ORIENTATIONS:
         raise ValueError(f"orientation must be one of {list(ORIENTATIONS)}, not {orientation!r}")
     cx, cy = _bbox_center(_fragment_bbox(frag.atoms))
-    flip_x = orientation in ("flip_horizontal", "rotate_180")
-    flip_y = orientation in ("flip_vertical", "rotate_180")
-    for atom in frag.atoms:
-        if flip_x:
-            atom["x"] = 2 * cx - atom["x"]
-        if flip_y:
-            atom["y"] = 2 * cy - atom["y"]
-    if orientation != "rotate_180":
+    if orientation == "rotate_90":
+        for atom in frag.atoms:
+            dx, dy = atom["x"] - cx, atom["y"] - cy
+            atom["x"], atom["y"] = cx - dy, cy + dx
+    elif orientation == "rotate_270":
+        for atom in frag.atoms:
+            dx, dy = atom["x"] - cx, atom["y"] - cy
+            atom["x"], atom["y"] = cx + dy, cy - dx
+    else:
+        flip_x = orientation in ("flip_horizontal", "rotate_180")
+        flip_y = orientation in ("flip_vertical", "rotate_180")
+        for atom in frag.atoms:
+            if flip_x:
+                atom["x"] = 2 * cx - atom["x"]
+            if flip_y:
+                atom["y"] = 2 * cy - atom["y"]
+    if orientation in ("flip_horizontal", "flip_vertical"):
         swap_cfg = {1: 6, 6: 1}
         swap_side = {"Left": "Right", "Right": "Left"}
         for bond in frag.bonds:

@@ -115,7 +115,7 @@ def test_a_species_list_overrides_the_card(tmp_path, monkeypatch):
     assert report["readback"]["status"] == "matched"
 
 
-@pytest.mark.parametrize("orientation", ["flip_horizontal", "flip_vertical", "rotate_180"])
+@pytest.mark.parametrize("orientation", ["flip_horizontal", "flip_vertical", "rotate_90", "rotate_180", "rotate_270"])
 def test_orientation_moves_atoms_and_keeps_stereo(tmp_path, orientation):
     base = {"species": [{"id": "A", "smiles": "C[C@H](N)c1ccccc1", "label": "1"},
                         {"id": "B", "smiles": "C[C@H](NC(C)=O)c1ccccc1", "label": "2"}],
@@ -134,10 +134,16 @@ def test_orientation_moves_atoms_and_keeps_stereo(tmp_path, orientation):
 
     before, after = relative(plain), relative(turned)
     assert len(before) == len(after)
-    sx = -1 if orientation in ("flip_horizontal", "rotate_180") else 1
-    sy = -1 if orientation in ("flip_vertical", "rotate_180") else 1
     for (xb, yb), (xa, ya) in zip(before, after):
-        assert xa == pytest.approx(sx * xb, abs=0.6) and ya == pytest.approx(sy * yb, abs=0.6)
+        if orientation == "rotate_90":
+            ex, ey = -yb, xb
+        elif orientation == "rotate_270":
+            ex, ey = yb, -xb
+        else:
+            sx = -1 if orientation in ("flip_horizontal", "rotate_180") else 1
+            sy = -1 if orientation in ("flip_vertical", "rotate_180") else 1
+            ex, ey = sx * xb, sy * yb
+        assert xa == pytest.approx(ex, abs=0.6) and ya == pytest.approx(ey, abs=0.6)
     drawn = [Chem.MolToSmiles(m) for _, m in read_fragments(Path(report["output_path"]).read_text(encoding="utf-8"))]
     assert Chem.MolToSmiles(Chem.MolFromSmiles("C[C@H](N)c1ccccc1")) in drawn
 
@@ -161,7 +167,7 @@ def test_condition_runs_take_colour_and_face(tmp_path):
 
 @pytest.mark.parametrize("species_keys, message", [
     ({"color": "red"}, "hex colour"),
-    ({"orientation": "rotate_90"}, "orientation must be one of"),
+    ({"orientation": "rotate_45"}, "orientation must be one of"),
     ({"abbreviate": ["Xyz"]}, "unknown groups"),
     ({"atom_colors": [{"atoms": ["a"], "color": "#000000"}]}, "atom indices"),
     ({"bond_colors": [{"bonds": [[1]], "color": "#000000"}]}, "pairs of atom indices"),
