@@ -617,7 +617,10 @@ def species_style_errors(entry: Mapping) -> list[str]:
                 if not isinstance(item, Mapping):
                     errors.append(f"Species {ident}: each atom_badges entry must be an object.")
                     continue
-                extra_ab = sorted(set(item) - {"atom", "shape", "fill", "text_color", "border", "radius", "width", "height"})
+                extra_ab = sorted(set(item) - {
+                    "atom", "shape", "fill", "text_color", "border", "radius", "width", "height",
+                    "suffix", "suffix_side",
+                })
                 if extra_ab:
                     errors.append(f"Species {ident}: atom_badges has unknown keys {extra_ab}.")
                 atom_idx = item.get("atom")
@@ -626,6 +629,10 @@ def species_style_errors(entry: Mapping) -> list[str]:
                 shape = item.get("shape", "circle")
                 if shape not in ATOM_BADGE_SHAPES:
                     errors.append(f"Species {ident}: atom_badges.shape must be one of {list(ATOM_BADGE_SHAPES)}.")
+                if item.get("suffix") is not None and not (isinstance(item["suffix"], str) and item["suffix"].strip()):
+                    errors.append(f"Species {ident}: atom_badges.suffix must be a non-empty string.")
+                if item.get("suffix_side") not in (None, "right", "left"):
+                    errors.append(f"Species {ident}: atom_badges.suffix_side must be 'right' or 'left'.")
                 for ck in ("fill", "text_color", "border"):
                     if item.get(ck) is not None and bad_color(item[ck]):
                         errors.append(f"Species {ident}: atom_badges.{ck} must be a hex colour like #000000.")
@@ -887,6 +894,7 @@ def _apply_atom_badge(
 
     if shape == "circle":
         r = float(badge.get("radius") or max(7.2, len(lbl) * 3.1 + 1.5))
+        badge_hw = r
         fill_attrs = {
             "id": str(ids.next()),
             "GraphicType": "Oval",
@@ -919,6 +927,7 @@ def _apply_atom_badge(
     else:
         hw = float(badge.get("width") or max(18.0, len(lbl) * 6.5 + 8.0)) / 2.0
         hh = float(badge.get("height") or 14.0) / 2.0
+        badge_hw = hw
         bbox = f"{ax - hw:.2f} {ay - hh:.2f} {ax + hw:.2f} {ay + hh:.2f}"
         fill_attrs = {
             "id": str(ids.next()),
@@ -948,6 +957,101 @@ def _apply_atom_badge(
         t_el.set("color", t_cidx)
         for s in t_el.iter("s"):
             s.set("color", t_cidx)
+
+    suffix = badge.get("suffix")
+    if suffix:
+        side = str(badge.get("suffix_side") or "right")
+        sx = (ax + badge_hw + 3.0) if side == "right" else (ax - badge_hw - 3.0)
+        sy = ay + 3.3
+        just = "Left" if side == "right" else "Right"
+        est_w = max(8.0, len(str(suffix)) * 5.2)
+        bx1 = sx if side == "right" else sx - est_w
+        bx2 = sx + est_w if side == "right" else sx
+        t_suf = ET.Element("t", {
+            "id": str(ids.next()),
+            "p": f"{sx:.2f} {sy:.2f}",
+            "BoundingBox": f"{bx1:.2f} {sy - 7.5:.2f} {bx2:.2f} {sy + 2.0:.2f}",
+            "Z": str(ids.next()),
+            "CaptionJustification": just,
+            "Justification": just,
+            "InterpretChemically": "no",
+        })
+        s_suf = ET.SubElement(t_suf, "s", {
+            "font": str(ACS_LABEL_FONT),
+            "size": str(ACS_LABEL_SIZE),
+            "color": "0",
+            "face": "0",
+        })
+        s_suf.text = str(suffix)
+        page.append(t_suf)
+
+
+def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
+    """Attach visible native ChemDraw Electron symbols to visible ``Radical="Doublet"`` atoms."""
+    root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
+    page = root.find("page")
+    if page is None:
+        return cdxml, 0
+    hidden = {id(inner) for n in root.iter("n") for frag in n.findall("fragment") for inner in frag.iter()}
+    existing_dots = [
+        tuple(float(v) for v in g.get("BoundingBox").split()[:2])
+        for g in root.iter("graphic")
+        if g.get("GraphicType") == "Symbol" and g.get("SymbolType") == "Electron" and g.get("BoundingBox")
+    ]
+    ids = _new_ids(root)
+    added = 0
+    # Candidate unit directions: directly above preferred first (per ChemDraw convention)
+    dirs = [
+        (0.0, -1.0),
+        (0.707, -0.707),
+        (-0.707, -0.707),
+        (0.0, 1.0),
+        (1.0, 0.0),
+        (-1.0, 0.0),
+    ]
+    for frag in page.findall("fragment"):
+        nodes = [n for n in frag.findall("n") if id(n) not in hidden and n.get("p")]
+        node_by_id = {n.get("id"): n for n in nodes}
+        neighbors: dict[str, list[tuple[float, float]]] = {}
+        for b in frag.findall("b"):
+            na, nb = node_by_id.get(b.get("B")), node_by_id.get(b.get("E"))
+            if na is not None and nb is not None:
+                pa, pb = _point(na), _point(nb)
+                neighbors.setdefault(b.get("B"), []).append(pb)
+                neighbors.setdefault(b.get("E"), []).append(pa)
+        for n in nodes:
+            if n.get("Radical") != "Doublet":
+                continue
+            ax, ay = _point(n)
+            if any(math.hypot(dx - ax, dy - ay) < 14.0 for dx, dy in existing_dots):
+                continue
+            has_label = n.find("t") is not None
+            dist = 9.0 if has_label else 6.0
+            nbs = neighbors.get(n.get("id"), [])
+            best_pt = (ax, ay - dist)
+            best_score = -1e9
+            for rank, (ux, uy) in enumerate(dirs):
+                px, py = ax + ux * dist, ay + uy * dist
+                min_nb = min((math.hypot(px - nx, py - ny) for nx, ny in nbs), default=30.0)
+                score = min_nb - rank * 0.25
+                if score > best_score:
+                    best_score = score
+                    best_pt = (px, py)
+            dx, dy = best_pt
+            g = ET.Element("graphic", {
+                "id": str(ids.next()),
+                "BoundingBox": f"{dx:.2f} {dy:.2f} {ax:.2f} {ay:.2f}",
+                "Z": str(ids.next()),
+                "GraphicType": "Symbol",
+                "SymbolType": "Electron",
+            })
+            ET.SubElement(g, "represent", {"attribute": "Radical"})
+            frag.append(g)
+            existing_dots.append((dx, dy))
+            added += 1
+    if not added:
+        return cdxml, 0
+    return _wrap(root, cdxml), added
 
 
 def apply_label_face(cdxml: Any, brief: Mapping, grounded: list[dict], face: str | None) -> tuple[Any, list[str]]:
@@ -1383,7 +1487,9 @@ def _charge_obstacles(root: ET.Element):
                                             or "Left", size_of(t)), _written_box(t))))
     segments = [(at[b.get("B")], at[b.get("E")]) for b in root.iter("b") if b.get("B") in at and b.get("E") in at]
     symbols = [g for g in root.iter("graphic") if g.get("GraphicType") == "Symbol"
-               and g.find("represent") is not None and g.get("BoundingBox")]
+               and g.find("represent") is not None
+               and g.find("represent").get("attribute") == "Charge"
+               and g.get("BoundingBox")]
     return at, boxes, segments, symbols
 
 

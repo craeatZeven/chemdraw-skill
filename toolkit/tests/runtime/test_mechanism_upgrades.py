@@ -438,3 +438,91 @@ def test_catalytic_cycle_with_precatalyst_entry_step_places_entry_above_ring(tmp
     assert len(vertical) == 1
 
 
+def test_atom_badge_suffix_places_oxidation_state_beside_badge(tmp_path):
+    brief = {
+        "species": [
+            {
+                "id": "al1",
+                "smiles": "[Al]Cl",
+                "label": "14",
+                "atom_badges": [{
+                    "atom": 0, "shape": "rounded_box", "fill": "#FFFFFF", "border": "#000000",
+                    "suffix": "(III)", "suffix_side": "right",
+                }],
+            },
+            {
+                "id": "al2",
+                "smiles": "[Al]O",
+                "label": "I",
+                "atom_badges": [{
+                    "atom": 0, "shape": "rounded_box", "fill": "#FFFFFF", "border": "#000000",
+                    "suffix": "(III)", "suffix_side": "left",
+                }],
+            },
+        ],
+        "steps": [{"substrates": ["al1"], "products": ["al2"]}],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "badge_suffix.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+    root = _root(report)
+    suffixes = ["".join(t.itertext()).strip() for t in root.find("page").findall("t") if "(III)" in "".join(t.itertext())]
+    assert len(suffixes) == 2
+
+
+def test_radical_doublet_emits_visible_native_electron_symbol(tmp_path):
+    brief = {
+        "kind": "mechanism",
+        "charges": "circled",
+        "species": [
+            {"id": "rad", "smiles": "Cl[Al-](Cl)(Cl)[N]c1ccccc1", "label": "13", "abbreviate": ["Ph"]},
+            {"id": "am", "smiles": "Cl[Al-](Cl)(Cl)Nc1ccccc1", "label": "14", "abbreviate": ["Ph"]},
+        ],
+        "steps": [
+            {
+                "substrates": ["rad"],
+                "products": ["am"],
+                "above": ["RH"],
+                "moves": [{"from": {"species": "rad", "atom": 4}, "to": {"species": "rad", "bond": [1, 4]}, "electrons": 1}],
+            }
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "rad_dot.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+    root = _root(report)
+    # Visible ChemDraw SymbolType="Electron" graphic placed beside the radical nitrogen
+    dots = [g for g in root.iter("graphic") if g.get("GraphicType") == "Symbol" and g.get("SymbolType") == "Electron"]
+    assert len(dots) == 1
+    assert not any("Charge symbol" in w for w in report["warnings"])
+
+
+def test_mechanism_step_above_arc_draws_curved_reagent_arc_and_labels(tmp_path):
+    brief = {
+        "kind": "mechanism",
+        "species": [
+            {"id": "s1", "smiles": "CCCCN", "label": "1"},
+            {"id": "s2", "smiles": "CCCCNI", "label": "2"},
+        ],
+        "steps": [
+            {
+                "substrates": ["s1"],
+                "products": ["s2"],
+                "above_arc": {"from": "B:", "to": "BH+ + I-"},
+                "moves": [{"from": {"species": "s1", "atom": 4}, "to": {"species": "s1", "bond": [3, 4]}}],
+            }
+        ],
+    }
+    report = draw_figure(brief, output_path=str(tmp_path / "above_arc.cdxml"))
+    assert report["ok"] is True, report.get("errors")
+    assert report["readback"]["status"] == "matched"
+    root = _root(report)
+    texts = ["".join(t.itertext()).strip() for t in root.find("page").findall("t")]
+    assert any("B:" in txt for txt in texts)
+    assert any("BH+" in txt for txt in texts)
+    # 1 electron-pushing curved arrow + 1 curved reagent arc above the step arrow = 2 curved arcs
+    arcs = [a for a in root.iter("arrow") if a.get("AngularSize")]
+    assert len(arcs) == 2
+
+
+

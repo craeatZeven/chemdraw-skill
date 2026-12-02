@@ -48,7 +48,10 @@ NEWMAN_KEYS = {"front", "rear", "conformation", "dihedral_offset", "attach", "ch
 NEWMAN_SPOKE = 1.4 * ACS_BOND_LENGTH   # a projection's spokes, sized beside 14.4 pt bonds
 # Closest a rear spoke may come to a front one; ChemDraw-style eclipsed drawings use 14.
 NEWMAN_MIN_APART = 10.0
-STEP_KEYS = {"substrates", "products", "above", "below", "yield", "arrow", "moves", "ts_bracket", "direction"}
+STEP_KEYS = {
+    "substrates", "products", "above", "below", "yield", "arrow", "moves",
+    "ts_bracket", "direction", "above_arc",
+}
 MOVE_KEYS = {"from", "to", "electrons", "color"}
 END_KEYS = {"species", "atom", "bond"}
 MECH_ARROWS = ("solid", "reversible", "resonance")
@@ -235,6 +238,12 @@ def _validate(brief: dict) -> list[str]:
             errors.append(f"Step {number}: arrow must be one of {list(MECH_ARROWS)}.")
         if step.get("direction") not in (None, *STEP_DIRECTIONS):
             errors.append(f"Step {number}: direction must be one of {list(STEP_DIRECTIONS)}.")
+        if step.get("above_arc") is not None:
+            arc_spec = step["above_arc"]
+            if not isinstance(arc_spec, dict) or set(arc_spec) - {"from", "to"}:
+                errors.append(f"Step {number}: above_arc must be {{from?, to?}} with text labels.")
+            elif not any(isinstance(arc_spec.get(k), str) and arc_spec[k].strip() for k in ("from", "to")):
+                errors.append(f"Step {number}: above_arc needs at least one non-empty 'from' or 'to' label.")
         moves = step.get("moves")
         conformers = bool(projection_ids & set(members["substrates"] + members["products"]))
         has_ts = bool(ts_ids & set(members["substrates"] + members["products"]))
@@ -678,8 +687,14 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
     for number, step in enumerate(brief["steps"], 1):
         substrates, products = _as_ids(step["substrates"]), _as_ids(step["products"])
         above, below = _text_lines(step)
+        above_arc = step.get("above_arc")
+        arc_text_w = 0.0
+        if isinstance(above_arc, dict):
+            from_t = normalize_condition_text(str(above_arc.get("from") or ""))
+            to_t = normalize_condition_text(str(above_arc.get("to") or ""))
+            arc_text_w = R._estimate_text_width([from_t] if from_t else []) + R._estimate_text_width([to_t] if to_t else []) + 28.0
         step_dir = step.get("direction")
-        arrow_len = max(max(R._estimate_text_width(above), R._estimate_text_width(below)) + 10.0, 5.0 * bond)
+        arrow_len = max(max(R._estimate_text_width(above), R._estimate_text_width(below), arc_text_w) + 10.0, 5.0 * bond)
         product_widths = []
         for species in products:
             probe = structure(species)
@@ -771,7 +786,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             head = tail - arrow_len
             prod_start = head - frag_gap
         row_items.append({"t": "arrow", "tail": tail, "head": head, "above": above, "below": below,
-                          "style": step.get("arrow", "solid")})
+                          "style": step.get("arrow", "solid"), "above_arc": above_arc})
         prod_insts, cursor = place_group(row_items, products, prod_start, len(rows) - 1, direction=cur_dir)
         for sp, inst in zip(products, prod_insts):
             drawn_inst.setdefault(sp, inst)
@@ -816,6 +831,8 @@ def _row_extent(row: list[dict]) -> tuple[float, float]:
             top = min(top, frag.bbox[1] - tpad)
             bottom = max(bottom, frag.bbox[3] + bpad + (20.0 if frag.ref.label else 0.0))
         elif item["t"] == "arrow":
+            if item.get("above_arc"):
+                top = min(top, -36.0)
             if item["above"]:
                 lines = len(item["above"])
                 top = min(top, -LAYOUT_BELOW_GAP - ((lines - 1) * R._LINE_ADVANCE + R._DESCENT) - R._CAP_HEIGHT)
@@ -1217,9 +1234,34 @@ def _arrow_xml(item: dict, y: float, ids) -> list[str]:
     xml, _ = R._build_arrow(item["tail"], y, item["head"], y, ids, kind=R._arrow_kind(style))
     parts.append(xml)
     middle = (item["tail"] + item["head"]) / 2.0
+    above_arc = item.get("above_arc")
+    if isinstance(above_arc, dict):
+        # Smooth downward-dipping U-arc above the reaction arrow (e.g., B: ↷ BH+ + I-).
+        going_right = item["head"] >= item["tail"]
+        span = min(abs(item["head"] - item["tail"]) * 0.52, 46.0)
+        half_span = max(span / 2.0, 14.0)
+        p_tail = (middle - half_span, y - 16.0) if going_right else (middle + half_span, y - 16.0)
+        p_head = (middle + half_span, y - 16.0) if going_right else (middle - half_span, y - 16.0)
+        # Side +1 for L->R or -1 for R->L bulges DOWN (+y) toward the straight arrow shaft
+        side = 1.0 if going_right else -1.0
+        arc = _arc(p_tail, 0.0, p_head, 0.0, side, 0.72)
+        parts.append(_arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next))
+        from_txt = normalize_condition_text(str(above_arc.get("from") or "")).strip()
+        to_txt = normalize_condition_text(str(above_arc.get("to") or "")).strip()
+        if from_txt:
+            fx = p_tail[0] - 4.0 if going_right else p_tail[0] + 4.0
+            fjust = "Right" if going_right else "Left"
+            t_xml, _ = R._build_text_element([from_txt], fx, p_tail[1] - 2.0, ids, justification=fjust)
+            parts.append(t_xml)
+        if to_txt:
+            tx = p_head[0] + 4.0 if going_right else p_head[0] - 4.0
+            tjust = "Left" if going_right else "Right"
+            t_xml, _ = R._build_text_element([to_txt], tx, p_head[1] - 2.0, ids, justification=tjust)
+            parts.append(t_xml)
     if item["above"]:
         below_baseline = (len(item["above"]) - 1) * R._LINE_ADVANCE + R._DESCENT
-        xml, _ = R._build_text_element(item["above"], middle, y - LAYOUT_BELOW_GAP - below_baseline, ids)
+        extra_up = 26.0 if isinstance(above_arc, dict) else 0.0
+        xml, _ = R._build_text_element(item["above"], middle, y - LAYOUT_BELOW_GAP - below_baseline - extra_up, ids)
         parts.append(xml)
     if item["below"]:
         xml, _ = R._build_text_element(item["below"], middle, y + LAYOUT_BELOW_GAP + R._CAP_HEIGHT, ids)
@@ -1403,6 +1445,9 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
         house_applied += lf_applied
     final = _color_moves(final, drawing.curves)
     final = _color_marks(final, drawing.marks)
+    final, rad_dots = figure_house.apply_radical_dots(final)
+    if rad_dots:
+        house_applied.append(f"radical_dots ({rad_dots})")
     # Last, on the finished page: no charge symbol within 3 pt of a text, bond or another (P42).
     final, moved, crowded = figure_house.clear_charge_symbols(final)
     house_applied += ring_applied

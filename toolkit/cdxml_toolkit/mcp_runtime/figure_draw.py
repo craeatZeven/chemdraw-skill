@@ -836,6 +836,9 @@ def _draw(brief: dict, grounded: list[dict], layout_width: float, gap_scale: flo
     if brief.get("label_face"):
         cdxml, applied = figure_house.apply_label_face(cdxml, brief, grounded, brief.get("label_face"))
         record["applied"] += applied
+    cdxml, rad_dots = figure_house.apply_radical_dots(cdxml)
+    if rad_dots:
+        record["applied"].append(f"radical_dots ({rad_dots})")
     # Last, on the finished page: no charge symbol within 3 pt of a text, bond or another (P42).
     cdxml, moved, crowded = figure_house.clear_charge_symbols(cdxml)
     if moved:
