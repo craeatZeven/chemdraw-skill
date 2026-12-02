@@ -61,12 +61,13 @@ STEP_DIRECTIONS = ("right", "down")
 TS_LEFT_PAD = 10.0
 TS_RIGHT_PAD = 18.0
 TS_VERT_PAD = 6.0
-BOX_PAD = 8.0
-V_ARROW_MIN_LEN = 36.0
+BOX_PAD_X = figure_house.BOX_PAD_X
+BOX_PAD_Y = figure_house.BOX_PAD_Y
+V_ARROW_MIN_LEN = 30.0
 
 X0 = 100.0                 # left edge of every row
 FIRST_ROW_TOP = 120.0      # page y of the top of the first row
-ROW_GAP = 18.0
+ROW_GAP = 14.0
 TITLE_ROOM = 18.0
 BULGE_MIN, BULGE_MAX = 9.0, 28.0
 RELAYOUT_BULGE = 1.35
@@ -541,12 +542,99 @@ def _reach(atom: dict) -> float:
     return CARBON_REACH if plain else LABEL_REACH
 
 
+def _recompute_bbox(frag: Any) -> tuple[float, float, float, float]:
+    """Compute fragment bounding box using post-abbreviation visible atoms + label extents when known."""
+    vis_atoms = getattr(frag, "_vis_atoms", None)
+    if vis_atoms:
+        vis_labels = getattr(frag, "_vis_labels", {})
+        xs: list[float] = []
+        ys: list[float] = []
+        for idx in vis_atoms:
+            a = frag.atoms[idx]
+            ax, ay = a["x"], a["y"]
+            dx_l, dx_r, dy_u, dy_d = vis_labels.get(idx, (0.0, 0.0, 0.0, 0.0))
+            xs.extend([ax - dx_l, ax + dx_r])
+            ys.extend([ay - dy_u, ay + dy_d])
+        if xs and ys:
+            frag.bbox = (min(xs), min(ys), max(xs), max(ys))
+            frag.cx, frag.cy = R._bbox_center(frag.bbox)
+            return frag.bbox
+    frag.bbox = R._fragment_bbox(frag.atoms)
+    frag.cx, frag.cy = R._bbox_center(frag.bbox)
+    return frag.bbox
+
+
+def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | None) -> None:
+    """Pre-compute which atoms survive abbreviation and their visible text label extents for layout."""
+    if not smiles or not getattr(frag, "atoms", None):
+        return
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None or mol.GetNumAtoms() != len(frag.atoms):
+        return
+    hidden: set[int] = set()
+    label_pads: dict[int, tuple[float, float, float, float]] = {}
+    if groups:
+        resolved: dict[str, tuple[str, str, str, str]] = {}
+        for raw in groups:
+            key = figure_house.group_name(str(raw))
+            if key in resolved:
+                continue
+            spec = figure_house.resolve_abbreviation(str(raw))
+            if spec is not None:
+                resolved[key] = spec
+        order = sorted(resolved, key=lambda g: -Chem.MolFromSmarts(resolved[g][0]).GetNumAtoms())
+        used: set[int] = set()
+        for name in order:
+            smarts, _exp, left_label, right_label = resolved[name]
+            for match in mol.GetSubstructMatches(Chem.MolFromSmarts(smarts)):
+                group = set(match)
+                if group & used:
+                    continue
+                external = [
+                    (a, nb.GetIdx())
+                    for a in match
+                    for nb in mol.GetAtomWithIdx(a).GetNeighbors()
+                    if nb.GetIdx() not in group
+                ]
+                if not external or any(a != match[0] for a, _ in external):
+                    continue
+                head_atom = mol.GetAtomWithIdx(match[0])
+                if len(external) == 2 and not (head_atom.GetAtomicNum() == 7 and _exp.startswith("N")):
+                    continue
+                if len(external) > 2:
+                    continue
+                used |= group
+                head_idx = match[0]
+                hidden.update(match[1:])
+                ax = frag.atoms[head_idx]["x"]
+                mean_nx = sum(frag.atoms[o]["x"] for _, o in external) / len(external)
+                rest_on_left = (mean_nx <= ax)
+                txt = left_label if rest_on_left else right_label
+                w = figure_house._label_width(txt)
+                if rest_on_left:
+                    label_pads[head_idx] = (3.5, max(3.5, w - 2.5), 5.0, 5.0)
+                else:
+                    label_pads[head_idx] = (max(3.5, w - 2.5), 3.5, 5.0, 5.0)
+    if not hidden:
+        return
+    vis = [i for i in range(len(frag.atoms)) if i not in hidden]
+    for i in vis:
+        if i in label_pads:
+            continue
+        atom = frag.atoms[i]
+        sym = atom.get("symbol", "C")
+        if sym != "C" or atom.get("charge") or atom.get("radical"):
+            label_pads[i] = (4.0, 4.0, 5.0, 5.0)
+    frag._vis_atoms = vis
+    frag._vis_labels = label_pads
+    _recompute_bbox(frag)
+
+
 def _place(inst: _Inst, left: float, row: int) -> float:
     """Put the structure's left edge at ``left`` and its centre on the arrow line; return its right edge."""
     frag = inst.frag
     R._shift_atoms(frag.atoms, left + R._bbox_width(frag.bbox) / 2.0 - frag.cx, -frag.cy)
-    frag.bbox = R._fragment_bbox(frag.atoms)
-    frag.cx, frag.cy = R._bbox_center(frag.bbox)
+    _recompute_bbox(frag)
     inst.row = row
     return frag.bbox[2]
 
@@ -555,8 +643,7 @@ def _place_right(inst: _Inst, right: float, row: int) -> float:
     """Put the structure's right edge at ``right`` and its centre on the arrow line; return its left edge."""
     frag = inst.frag
     R._shift_atoms(frag.atoms, right - R._bbox_width(frag.bbox) / 2.0 - frag.cx, -frag.cy)
-    frag.bbox = R._fragment_bbox(frag.atoms)
-    frag.cx, frag.cy = R._bbox_center(frag.bbox)
+    _recompute_bbox(frag)
     inst.row = row
     return frag.bbox[0]
 
@@ -565,8 +652,7 @@ def _place_center(inst: _Inst, cx: float, row: int) -> tuple[float, float]:
     """Center the structure horizontally at ``cx`` on the arrow line; return (left_edge, right_edge)."""
     frag = inst.frag
     R._shift_atoms(frag.atoms, cx - frag.cx, -frag.cy)
-    frag.bbox = R._fragment_bbox(frag.atoms)
-    frag.cx, frag.cy = R._bbox_center(frag.bbox)
+    _recompute_bbox(frag)
     inst.row = row
     return frag.bbox[0], frag.bbox[2]
 
@@ -601,11 +687,114 @@ def _species_pads(species_id: str, raw_species: dict[str, dict], ts_ids: set[str
         top = max(top, TS_VERT_PAD)
         bottom = max(bottom, TS_VERT_PAD)
     if (raw_species.get(species_id) or {}).get("box"):
-        left = max(left, BOX_PAD)
-        right = max(right, BOX_PAD)
-        top = max(top, BOX_PAD)
-        bottom = max(bottom, BOX_PAD)
+        left = max(left, BOX_PAD_X)
+        right = max(right, BOX_PAD_X)
+        top = max(top, BOX_PAD_Y)
+        bottom = max(bottom, BOX_PAD_Y)
     return left, right, top, bottom
+
+
+def _snap_serpentine_grid(
+    rows: list[list[dict]],
+    row_dirs: list[int],
+    v_arrows: list[dict],
+    bond: float,
+) -> None:
+    """Two-pass column grid alignment for serpentine rows: shared column centerlines and unified arrow x-bounds."""
+    if len(rows) < 2:
+        return
+    # Abort grid snap if any row contains a multi-species '+' group (keep freeform spacing there).
+    if any(item["t"] == "plus" for row in rows for item in row):
+        return
+    # Map each inst uid -> (row_idx, col_idx) by walking rows + vertical arrows.
+    inst_col: dict[int, int] = {}
+    v_by_to: dict[int, int] = {va["to_inst"].uid: va["from_inst"].uid for va in v_arrows}
+    row_slots: list[list[tuple[int, dict]]] = []
+    arrow_spans: list[tuple[int, int, dict]] = []  # (min_col, max_col, arrow_item)
+
+    for r_idx, row in enumerate(rows):
+        cur_dir = row_dirs[r_idx]
+        frags_in_row = [it for it in row if it["t"] == "frag"]
+        arrows_in_row = [it for it in row if it["t"] == "arrow"]
+        if not frags_in_row:
+            row_slots.append([])
+            continue
+        first_uid = frags_in_row[0]["inst"].uid
+        if first_uid in v_by_to and v_by_to[first_uid] in inst_col:
+            start_col = inst_col[v_by_to[first_uid]]
+        else:
+            start_col = 0
+        cols_here: list[tuple[int, dict]] = []
+        col = start_col
+        for k, f_it in enumerate(frags_in_row):
+            if k > 0:
+                col += cur_dir
+            inst_col[f_it["inst"].uid] = col
+            cols_here.append((col, f_it))
+        row_slots.append(cols_here)
+        if len(arrows_in_row) == len(cols_here) - 1:
+            for k, a_it in enumerate(arrows_in_row):
+                c0, c1 = cols_here[k][0], cols_here[k + 1][0]
+                if abs(c1 - c0) == 1:
+                    arrow_spans.append((min(c0, c1), max(c0, c1), a_it))
+                else:
+                    return
+        elif arrows_in_row:
+            return
+
+    if not inst_col:
+        return
+    min_c = min(inst_col.values())
+    max_c = max(inst_col.values())
+    n_cols = max_c - min_c + 1
+    if n_cols < 2:
+        return
+
+    # Collect per-column max visible width (with pads) and per-gap max arrow length
+    col_w = [0.0] * n_cols
+    for cols_here in row_slots:
+        for col, f_it in cols_here:
+            c = col - min_c
+            lpad, rpad, _, _ = f_it.get("pads", (0.0, 0.0, 0.0, 0.0))
+            w = R._bbox_width(f_it["inst"].frag.bbox) + lpad + rpad
+            if w > col_w[c]:
+                col_w[c] = w
+
+    gap_len = [5.0 * bond] * (n_cols - 1)
+    for c_lo, c_hi, a_it in arrow_spans:
+        g = c_lo - min_c
+        gap_len[g] = max(gap_len[g], abs(a_it["head"] - a_it["tail"]))
+
+    arrow_margin = 0.85 * bond
+    col_left = [0.0] * n_cols
+    col_cx = [0.0] * n_cols
+    arrow_x: list[tuple[float, float]] = []
+    cursor = X0
+    for c in range(n_cols):
+        col_left[c] = cursor
+        col_cx[c] = cursor + col_w[c] / 2.0
+        if c < n_cols - 1:
+            a_left = cursor + col_w[c] + arrow_margin
+            a_right = a_left + gap_len[c]
+            arrow_x.append((a_left, a_right))
+            cursor = a_right + arrow_margin
+
+    # Pass 2: center every species in its column and snap every horizontal arrow to shared [a_left, a_right]
+    for cols_here in row_slots:
+        for col, f_it in cols_here:
+            c = col - min_c
+            frag = f_it["inst"].frag
+            dx = col_cx[c] - frag.cx
+            if abs(dx) > 1e-6:
+                R._shift_atoms(frag.atoms, dx, 0.0)
+                _recompute_bbox(frag)
+    for c_lo, c_hi, a_it in arrow_spans:
+        g = c_lo - min_c
+        a_left, a_right = arrow_x[g]
+        if a_it["head"] >= a_it["tail"]:
+            a_it["tail"], a_it["head"] = a_left, a_right
+        else:
+            a_it["tail"], a_it["head"] = a_right, a_left
 
 
 def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
@@ -627,8 +816,12 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             return _newman_frag(species, item["newman"], label)
         if item.get("conformer"):
             return conformer_runtime.fragment(species, item["conformer"], label)
-        orient = (raw_species.get(species) or {}).get("orientation")
-        return R._resolve_structure(StructureRef(id=species, smiles=item["smiles"], label=label, orientation=orient))
+        sp_cfg = raw_species.get(species) or {}
+        orient = sp_cfg.get("orientation")
+        frag = R._resolve_structure(StructureRef(id=species, smiles=item["smiles"], label=label, orientation=orient))
+        groups = sp_cfg["abbreviate"] if ("abbreviate" in sp_cfg and sp_cfg["abbreviate"] is not None) else brief.get("abbreviate")
+        _init_visible_footprint(frag, item.get("smiles"), groups)
+        return frag
 
     def new(species: str) -> _Inst:
         item = by_id[species]
@@ -818,6 +1011,9 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         previous_products = products
         last_product = prod_insts[0] if len(prod_insts) == 1 else None
 
+    if wrap_mode == "serpentine":
+        _snap_serpentine_grid(rows, row_dirs, v_arrows, bond)
+
     # Normalize left margin if any right-to-left serpentine row extended left of X0.
     min_x = X0
     for row in rows:
@@ -834,8 +1030,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                 if item["t"] == "frag":
                     frag = item["inst"].frag
                     R._shift_atoms(frag.atoms, shift_x, 0.0)
-                    frag.bbox = R._fragment_bbox(frag.atoms)
-                    frag.cx, frag.cy = R._bbox_center(frag.bbox)
+                    _recompute_bbox(frag)
                 elif item["t"] == "plus":
                     item["x"] += shift_x
                 elif item["t"] == "arrow":
@@ -1116,11 +1311,12 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
     rows, step_insts, notes, v_arrows = _arrange(brief, grounded, width, gap_scale)
     local_curves = _row_curves(brief, step_insts, rows, bulge)
 
+    raw_species = {str(e["id"]): e for e in brief.get("species") or [] if isinstance(e, dict) and e.get("id")}
     # Row-local layout -> page coordinates: stack the rows, leaving room for loops and vertical arrows.
     # Plain string title without panel_label is placed directly; rich titles / panel_label are
     # handled by figure_house.apply_captions_and_title.
     inline_title = brief.get("title") if (isinstance(brief.get("title"), str) and not brief.get("panel_label")) else None
-    cell_room = 84.0 if brief.get("electrochemical_cell") else 0.0
+    cell_room = 76.0 if brief.get("electrochemical_cell") else 0.0
     cursor = FIRST_ROW_TOP + cell_room + (TITLE_ROOM if (inline_title or brief.get("title") or brief.get("panel_label")) else 0.0)
     offsets: list[float] = []
     for row_index, row in enumerate(rows):
@@ -1135,20 +1331,23 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
             from_inst = va["from_inst"]
             from_bpad = va["from_pads"][3]
             to_tpad = va["to_pads"][2]
-            from_bottom = from_inst.frag.bbox[3] + from_bpad + (22.0 if from_inst.frag.ref.label else 8.0)
+            from_bottom = from_inst.frag.bbox[3] + (16.0 if from_inst.frag.ref.label else 0.0) + from_bpad + 7.0
             # Reserve extra room if a downward curved arrow sits below the parent row.
             for curve in local_curves[from_inst.row]:
                 from_bottom = max(from_bottom, max(y for _, y in curve["pts"]) + 6.0)
             to_top_local = va["to_inst"].frag.bbox[1] - to_tpad
-            needed_offset = from_bottom + V_ARROW_MIN_LEN + 8.0 - to_top_local
+            needed_offset = from_bottom + V_ARROW_MIN_LEN + 7.0 - to_top_local
             if needed_offset > offset:
                 offset = needed_offset
         offsets.append(offset)
         cursor = offset + bottom + ROW_GAP
         for item in row:
             if item["t"] == "frag":
-                R._shift_atoms(item["inst"].frag.atoms, 0.0, offset)
-                item["inst"].frag.bbox = R._fragment_bbox(item["inst"].frag.atoms)
+                frag = item["inst"].frag
+                # Center boxed+labeled species (structure + label as one visual unit) on the row arrow midline
+                box_dy = -7.0 if ((raw_species.get(item["inst"].species) or {}).get("box") and frag.ref.label) else 0.0
+                R._shift_atoms(frag.atoms, 0.0, offset + box_dy)
+                _recompute_bbox(frag)
         for curve in local_curves[row_index]:
             curve["arc"] = _shift_arc(curve["arc"], offset)
             curve["pts"] = curve["arc"]["pts"]
@@ -1260,27 +1459,40 @@ def _arrow_xml(item: dict, y: float, ids) -> list[str]:
     middle = (item["tail"] + item["head"]) / 2.0
     above_arc = item.get("above_arc")
     if isinstance(above_arc, dict):
-        # Smooth downward-dipping U-arc above the reaction arrow (e.g., B: ↷ BH+ + I-).
+        # Gentle downward-dipping reagent arc above the reaction arrow (e.g., B: ↷ BH+ + I-).
         going_right = item["head"] >= item["tail"]
-        span = min(abs(item["head"] - item["tail"]) * 0.52, 46.0)
-        half_span = max(span / 2.0, 14.0)
-        p_tail = (middle - half_span, y - 16.0) if going_right else (middle + half_span, y - 16.0)
-        p_head = (middle + half_span, y - 16.0) if going_right else (middle - half_span, y - 16.0)
-        # Side +1 for L->R or -1 for R->L bulges DOWN (+y) toward the straight arrow shaft
-        side = 1.0 if going_right else -1.0
-        arc = _arc(p_tail, 0.0, p_head, 0.0, side, 0.72)
-        parts.append(_arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next))
+        x_lo, x_hi = min(item["tail"], item["head"]), max(item["tail"], item["head"])
+        arrow_span = x_hi - x_lo
         from_txt = normalize_condition_text(str(above_arc.get("from") or "")).strip()
         to_txt = normalize_condition_text(str(above_arc.get("to") or "")).strip()
+        from_w = R._estimate_text_width([from_txt]) if from_txt else 0.0
+        to_w = R._estimate_text_width([to_txt]) if to_txt else 0.0
+        # Keep labels flush inside [tail, head] so neither side overhangs past the arrow ends
+        if going_right:
+            arc_x0 = x_lo + min(max(from_w * 0.55, 8.0), arrow_span * 0.28)
+            arc_x1 = x_hi - min(max(to_w * 0.52, 8.0), arrow_span * 0.30)
+            if arc_x1 - arc_x0 < 28.0:
+                arc_x0, arc_x1 = middle - 16.0, middle + 16.0
+            p_tail, p_head = (arc_x0, y - 15.0), (arc_x1, y - 15.0)
+        else:
+            arc_x0 = x_hi - min(max(from_w * 0.55, 8.0), arrow_span * 0.28)
+            arc_x1 = x_lo + min(max(to_w * 0.52, 8.0), arrow_span * 0.30)
+            if arc_x0 - arc_x1 < 28.0:
+                arc_x0, arc_x1 = middle + 16.0, middle - 16.0
+            p_tail, p_head = (arc_x0, y - 15.0), (arc_x1, y - 15.0)
+        # Side +1 for L->R or -1 for R->L bulges DOWN (+y) gently toward the straight arrow shaft
+        side = 1.0 if going_right else -1.0
+        arc = _arc(p_tail, 0.0, p_head, 0.0, side, 0.52)
+        parts.append(_arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next))
         if from_txt:
-            fx = p_tail[0] - 4.0 if going_right else p_tail[0] + 4.0
-            fjust = "Right" if going_right else "Left"
-            t_xml, _ = R._build_text_element([from_txt], fx, p_tail[1] - 2.0, ids, justification=fjust)
+            fx = x_lo if going_right else x_hi
+            fjust = "Left" if going_right else "Right"
+            t_xml, _ = R._build_text_element([from_txt], fx, y - 19.0, ids, justification=fjust)
             parts.append(t_xml)
         if to_txt:
-            tx = p_head[0] + 4.0 if going_right else p_head[0] - 4.0
-            tjust = "Left" if going_right else "Right"
-            t_xml, _ = R._build_text_element([to_txt], tx, p_head[1] - 2.0, ids, justification=tjust)
+            tx = x_hi if going_right else x_lo
+            tjust = "Right" if going_right else "Left"
+            t_xml, _ = R._build_text_element([to_txt], tx, y - 19.0, ids, justification=tjust)
             parts.append(t_xml)
     if item["above"]:
         below_baseline = (len(item["above"]) - 1) * R._LINE_ADVANCE + R._DESCENT
@@ -1293,6 +1505,36 @@ def _arrow_xml(item: dict, y: float, ids) -> list[str]:
     return parts
 
 
+def _quarter_arc_xml(
+    cx: float,
+    cy: float,
+    r: float,
+    p_start: tuple[float, float],
+    p_end: tuple[float, float],
+    sweep_sign: float,
+    with_head: bool,
+    ids,
+) -> str:
+    """Emit an exact 90-degree ChemDraw quarter-circle arc tangent to a vertical arrow shaft."""
+    xs = [p_start[0], p_end[0]]
+    ys = [p_start[1], p_end[1]]
+    if sweep_sign >= 0:
+        tail, tip = p_start, p_end
+        ends = 'ArrowheadHead="Full"' if with_head else 'ArrowheadHead="None" ArrowheadTail="None"'
+    else:
+        tail, tip = p_end, p_start
+        ends = 'ArrowheadTail="Full" ArrowheadHead="None"' if with_head else 'ArrowheadHead="None" ArrowheadTail="None"'
+    shape = 'HeadSize="1000" ArrowheadCenterSize="875" ArrowheadWidth="250"'
+    return (
+        f'<arrow id="{ids()}" BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
+        f'Z="{ids()}" FillType="None" LineWidth="{ACS_LINE_WIDTH}" {ends} ArrowheadType="Solid" '
+        f'{shape} AngularSize="90.00" '
+        f'Head3D="{tip[0]:.2f} {tip[1]:.2f} 0" Tail3D="{tail[0]:.2f} {tail[1]:.2f} 0" '
+        f'Center3D="{cx:.2f} {cy:.2f} 0" MajorAxisEnd3D="{cx + r:.2f} {cy:.2f} 0" '
+        f'MinorAxisEnd3D="{cx:.2f} {cy - r:.2f} 0"/>'
+    )
+
+
 def _v_arrow_xml(va: dict, ids) -> list[str]:
     """Vertical reaction arrow linking a parent structure down to a serpentine or branched product."""
     parts: list[str] = []
@@ -1301,8 +1543,8 @@ def _v_arrow_xml(va: dict, ids) -> list[str]:
     from_bpad = va["from_pads"][3]
     to_tpad = va["to_pads"][2]
     x = (from_frag.cx + to_frag.cx) / 2.0
-    y_tail = from_frag.bbox[3] + from_bpad + (22.0 if from_frag.ref.label else 8.0)
-    y_head = to_frag.bbox[1] - to_tpad - 8.0
+    y_tail = from_frag.bbox[3] + (16.0 if from_frag.ref.label else 0.0) + from_bpad + 7.0
+    y_head = to_frag.bbox[1] - to_tpad - 7.0
     if y_head - y_tail < 14.0:
         y_head = y_tail + 14.0
     xml, _ = R._build_arrow(x, y_tail, x, y_head, ids, kind=R._arrow_kind(va["style"]))
@@ -1314,26 +1556,26 @@ def _v_arrow_xml(va: dict, ids) -> list[str]:
         s_kind = side_arc.get("kind", "out")
         sign = -1.0 if s_side == "left" else 1.0
         txt = normalize_condition_text(str(side_arc["text"])).strip()
+        r = 10.5
+        y_join = y_tail + 0.25 * (y_head - y_tail)
+        tjust = "Right" if s_side == "left" else "Left"
         if s_kind == "out":
-            p0 = (x, ymid - 10.0)
-            p1 = (x + sign * 13.0, ymid + 4.0)
-            arc = _arc(p0, 0.0, p1, 0.0, -sign, 0.50)
-            parts.append(_arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next))
-            tx = p1[0] + sign * 4.0
-            tjust = "Right" if s_side == "left" else "Left"
-            t_xml, _ = R._build_text_element([txt], tx, p1[1] + 3.0, ids, justification=tjust)
+            # Quarter-circle peeling tangentially downward then outward off the vertical shaft
+            y_join = y_tail + 0.24 * (y_head - y_tail)
+            cx, cy = x + sign * r, y_join
+            p_start, p_end = (x, y_join), (x + sign * r, y_join + r)
+            parts.append(_quarter_arc_xml(cx, cy, r, p_start, p_end, sign, True, ids.next))
+            tx = p_end[0] + sign * 4.0
+            t_xml, _ = R._build_text_element([txt], tx, p_end[1] + 3.0, ids, justification=tjust)
             parts.append(t_xml)
         else:
-            p0 = (x + sign * 12.0, ymid - 9.0)
-            p1 = (x, ymid + 5.0)
-            arc = _arc(p0, 0.0, p1, 0.0, sign, 0.55)
-            arc_el = ET.fromstring(_arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next))
-            arc_el.set("ArrowheadHead", "None")
-            arc_el.set("ArrowheadTail", "None")
-            parts.append(ET.tostring(arc_el, encoding="unicode"))
-            tx = p0[0] + sign * 4.0
-            tjust = "Right" if s_side == "left" else "Left"
-            t_xml, _ = R._build_text_element([txt], tx, p0[1] + 3.0, ids, justification=tjust)
+            # Quarter-circle entering horizontally from side_arc.text and curving tangentially down into shaft (~40% height)
+            y_join = y_tail + 0.10 * (y_head - y_tail)
+            cx, cy = x + sign * r, y_join + r
+            p_start, p_end = (x + sign * r, y_join), (x, y_join + r)
+            parts.append(_quarter_arc_xml(cx, cy, r, p_start, p_end, sign, False, ids.next))
+            tx = p_start[0] + sign * 4.0
+            t_xml, _ = R._build_text_element([txt], tx, p_start[1] + 3.0, ids, justification=tjust)
             parts.append(t_xml)
     if va["above"]:
         lines = va["above"]
@@ -1430,11 +1672,24 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     requested_width = float(brief.get("max_width") or figure_draw.DEFAULT_MAX_WIDTH)
     # Laid out at ACS geometry; the style preset rescales the saved file afterwards.
     slug, scale = figure_draw.brief_style(brief)
+    house = figure_draw.brief_house(brief)
     budget = requested_width / scale
     width, gap_scale, bulge = budget, 1.0, 1.0
+    has_abbrev = bool(brief.get("abbreviate")) or any(
+        isinstance(e, dict) and e.get("abbreviate") for e in brief.get("species") or []
+    )
+
+    def _lint_drawing(doc: Any) -> list[dict]:
+        # Lint against the post-abbreviation geometry when species are abbreviated,
+        # so contracted groups (Ph, Ts, etc.) are measured by their drawn labels.
+        target_doc = doc
+        if has_abbrev:
+            target_doc, _, _ = figure_house.apply_species_styling(doc, brief, grounded, house)
+        return figure_lint.lint_cdxml(target_doc, max_width=budget)
+
     try:
         drawing = _draw(brief, grounded, width, gap_scale, bulge, numbers)
-        issues = figure_lint.lint_cdxml(drawing.lint_cdxml, max_width=budget)
+        issues = _lint_drawing(drawing.lint_cdxml)
         crossings = _crossings(drawing.curves, drawing.atoms, drawing.bonds)
         relayout = None
         if issues or crossings:
@@ -1448,14 +1703,13 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
                 changed.append(f"raised the arrow loops by x{RELAYOUT_BULGE:g}")
             if changed:
                 drawing = _draw(brief, grounded, new_width, new_gap, bulge, numbers)
-                issues = figure_lint.lint_cdxml(drawing.lint_cdxml, max_width=budget)
+                issues = _lint_drawing(drawing.lint_cdxml)
                 crossings = _crossings(drawing.curves, drawing.atoms, drawing.bonds)
                 relayout = {"changed": changed, "first_issues": first["issues"],
                             "first_crossings": first["crossings"]}
     except Exception as exc:
         return figure_draw._failure([f"The layout failed: {exc}"], kind="mechanism", warnings=warnings)
 
-    house = figure_draw.brief_house(brief)
     styled_doc: Any = drawing.cdxml
     house_applied: list[str] = []
     try:

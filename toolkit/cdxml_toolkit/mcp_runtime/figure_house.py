@@ -225,6 +225,29 @@ def _frag_box(frag_el: ET.Element) -> tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+def _visible_frag_box(frag_el: ET.Element) -> tuple[float, float, float, float]:
+    """Visible bounding box of direct (non-hidden) nodes plus their direct atom/abbreviation labels."""
+    x1, y1, x2, y2 = _frag_box(frag_el)
+    for n in frag_el.findall("n"):
+        nx, ny = _point(n)
+        for t in n.findall("t"):
+            bb = t.get("BoundingBox")
+            if bb:
+                parts = [float(v) for v in bb.split()[:4]]
+                if len(parts) == 4:
+                    x1 = min(x1, parts[0], parts[2])
+                    y1 = min(y1, parts[1], parts[3])
+                    x2 = max(x2, parts[0], parts[2])
+                    y2 = max(y2, parts[1], parts[3])
+                    continue
+            txt = _text_of(t).strip()
+            if txt:
+                hw = max(3.5, _label_width(txt) / 2.0)
+                x1, x2 = min(x1, nx - hw), max(x2, nx + hw)
+                y1, y2 = min(y1, ny - 5.0), max(y2, ny + 5.0)
+    return x1, y1, x2, y2
+
+
 def _label_of(page: ET.Element, frag_el: ET.Element, label: str | None) -> ET.Element | None:
     """The compound-number <t> drawn under (or above, on a catalytic cycle) a fragment."""
     if not label:
@@ -1022,24 +1045,42 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
                 neighbors.setdefault(b.get("B"), []).append(pb)
                 neighbors.setdefault(b.get("E"), []).append(pa)
         for n in nodes:
-            if n.get("Radical") != "Doublet":
+            is_rad = n.get("Radical") == "Doublet" or (
+                n.get("NodeType") == "Fragment"
+                and any(inner.get("Radical") == "Doublet" for inner in n.findall("./fragment/n"))
+            )
+            if not is_rad:
                 continue
             ax, ay = _point(n)
             if any(math.hypot(dx - ax, dy - ay) < 14.0 for dx, dy in existing_dots):
                 continue
-            has_label = n.find("t") is not None
-            dist = 9.0 if has_label else 6.0
+            # ChemDraw scales SymbolType="Electron" visibly by the BoundingBox vector length
+            # (~10 pt matches ChemDraw's own native radical dot size consistently on C and N).
+            dist = 10.0
             nbs = neighbors.get(n.get("id"), [])
+
+            def _pt_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+                vx, vy = x2 - x1, y2 - y1
+                l2 = vx * vx + vy * vy
+                u = 0.0 if l2 < 1e-9 else max(0.0, min(1.0, ((px - x1) * vx + (py - y1) * vy) / l2))
+                return math.hypot(px - (x1 + u * vx), py - (y1 + u * vy))
+
+            # Prefer the FIRST direction in preference order (directly above first) that has
+            # clean clearance from neighbor atoms and incident bonds; fall back to argmax.
+            chosen: tuple[float, float] | None = None
             best_pt = (ax, ay - dist)
             best_score = -1e9
             for rank, (ux, uy) in enumerate(dirs):
                 px, py = ax + ux * dist, ay + uy * dist
                 min_nb = min((math.hypot(px - nx, py - ny) for nx, ny in nbs), default=30.0)
-                score = min_nb - rank * 0.25
+                min_bond = min((_pt_seg_dist(px, py, ax, ay, nx, ny) for nx, ny in nbs), default=30.0)
+                if chosen is None and min_nb >= 8.5 and min_bond >= 5.0:
+                    chosen = (px, py)
+                score = min(min_nb, min_bond + 2.5) - rank * 0.35
                 if score > best_score:
                     best_score = score
                     best_pt = (px, py)
-            dx, dy = best_pt
+            dx, dy = chosen if chosen is not None else best_pt
             g = ET.Element("graphic", {
                 "id": str(ids.next()),
                 "BoundingBox": f"{dx:.2f} {dy:.2f} {ax:.2f} {ay:.2f}",
@@ -1256,8 +1297,12 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
             if nodes is None:
                 warnings.append(f"Species {sp_id}: the drawn structure could not be matched, so no group was abbreviated.")
                 continue
-            count += _abbreviate(frag_el, src, nodes, [str(g) for g in groups], ids, colors=colors,
-                                 paint_attaching_bond=paint_attach)
+            contracted = _abbreviate(frag_el, src, nodes, [str(g) for g in groups], ids, colors=colors,
+                                     paint_attaching_bond=paint_attach)
+            if contracted:
+                vx1, vy1, vx2, vy2 = _visible_frag_box(frag_el)
+                frag_el.set("BoundingBox", f"{vx1:.2f} {vy1:.2f} {vx2:.2f} {vy2:.2f}")
+            count += contracted
         if from_card:
             applied.append(f"abbreviate_groups ({count} contracted)")
         else:
@@ -1447,6 +1492,10 @@ def apply_captions_and_title(cdxml: Any, brief: Mapping, grounded: list[dict]) -
     return _wrap(root, cdxml), applied, warnings
 
 
+BOX_PAD_X = 12.0
+BOX_PAD_Y = 9.0
+
+
 def apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str]]:
     """A frame (solid, dashed or rounded) and/or a fill behind each species that asks for one."""
     species = {str(sp.get("id")): sp for sp in brief.get("species") or [] if isinstance(sp, Mapping)}
@@ -1465,28 +1514,43 @@ def apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tup
             continue
         done.add(sp_id)
         box = boxed[sp_id]
-        x1, y1, x2, y2 = _frag_box(frag_el)
-        x1, y1, x2, y2 = x1 - 6.0, y1 - 6.0, x2 + 6.0, y2 + 6.0
-        for t in frag_el.iter("t"):
-            if t.get("BoundingBox"):
-                bx1, by1, bx2, by2 = (float(v) for v in t.get("BoundingBox").split()[:4])
-                x1, y1, x2, y2 = min(x1, bx1 - 3), min(y1, by1 - 3), max(x2, bx2 + 3), max(y2, by2 + 3)
+        vx1, vy1, vx2, vy2 = _visible_frag_box(frag_el)
+        x1, y1, x2, y2 = vx1 - BOX_PAD_X, vy1 - BOX_PAD_Y, vx2 + BOX_PAD_X, vy2 + BOX_PAD_Y
         label_t = _label_of(page, frag_el, labels.get(sp_id))
-        if label_t is not None and label_t.get("BoundingBox"):
-            bx1, by1, bx2, by2 = (float(v) for v in label_t.get("BoundingBox").split()[:4])
-            x1, x2, y2 = min(x1, bx1 - 4), max(x2, bx2 + 4), max(y2, by2 + 4)
+        if label_t is not None:
+            # Center the compound label horizontally inside the visible box frame
+            box_cx = (x1 + x2) / 2.0
+            lp = label_t.get("p")
+            if lp:
+                _, ly = (float(v) for v in lp.split()[:2])
+                label_t.set("p", f"{box_cx:.2f} {ly:.2f}")
+                label_t.set("Justification", "Center")
+                w = max(6.0, _label_width(_text_of(label_t).strip()))
+                label_t.set("BoundingBox", f"{box_cx - w / 2.0:.2f} {ly - 8.0:.2f} {box_cx + w / 2.0:.2f} {ly + 2.0:.2f}")
+            if label_t.get("BoundingBox"):
+                bx1, by1, bx2, by2 = (float(v) for v in label_t.get("BoundingBox").split()[:4])
+                x1 = min(x1, bx1 - BOX_PAD_X)
+                x2 = max(x2, bx2 + BOX_PAD_X)
+                y2 = max(y2, by2 + BOX_PAD_Y - 2.0)
         bbox = f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}"
+        bcx, bcy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        geom = {
+            "Center3D": f"{bcx:.2f} {bcy:.2f} 0",
+            "MajorAxisEnd3D": f"{x2:.2f} {bcy:.2f} 0",
+            "MinorAxisEnd3D": f"{bcx:.2f} {y2:.2f} 0",
+        }
         if box.get("fill"):
-            fill = ET.Element("graphic", {"id": str(ids.next()), "GraphicType": "Rectangle", "BoundingBox": bbox,
-                                          "color": colors.index(box["fill"]), "FillType": "Solid", "Z": "1"})
-            if box.get("rounded"):
-                fill.set("RectangleType", "RoundEdge")
+            fill = ET.Element("graphic", {"id": str(ids.next()), "GraphicType": "Rectangle",
+                                          "RectangleType": "RoundEdge" if box.get("rounded") else "Filled",
+                                          "BoundingBox": bbox, "color": colors.index(box["fill"]),
+                                          "FillType": "Solid", "Z": "1", **geom})
             page.insert(0, fill)
         if box.get("color") or not box.get("fill"):
-            frame = ET.Element("graphic", {"id": str(ids.next()), "GraphicType": "Rectangle", "BoundingBox": bbox,
-                                           "color": colors.index(box.get("color") or "#000000")})
-            if box.get("rounded"):
-                frame.set("RectangleType", "RoundEdge")
+            frame = ET.Element("graphic", {"id": str(ids.next()), "GraphicType": "Rectangle",
+                                           "RectangleType": "RoundEdge" if box.get("rounded") else "Plain",
+                                           "FillType": "None",
+                                           "BoundingBox": bbox, "color": colors.index(box.get("color") or "#000000"),
+                                           **geom})
             if box.get("style") == "dashed":
                 frame.set("LineType", "Dashed")
             if box.get("line_width") is not None:
@@ -1522,9 +1586,13 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
     if not frags:
         return cdxml, []
 
-    frag_boxes = [_frag_box(f) for f in frags]
-    first_box = min(frag_boxes, key=lambda b: (round(b[1] / 35.0), b[0]))
-    row0_y = (first_box[1] + first_box[3]) / 2.0
+    frag_boxes = [_visible_frag_box(f) for f in frags]
+    first_idx = min(range(len(frags)), key=lambda i: (round(frag_boxes[i][1] / 35.0), frag_boxes[i][0]))
+    first_frag = frags[first_idx]
+    first_box = frag_boxes[first_idx]
+    # Use the median y of the first fragment's direct atoms (the main chain midline) for anodic I2 + alignment
+    first_ys = sorted(_point(n)[1] for n in first_frag.findall("n") if n.get("p"))
+    row0_y = first_ys[len(first_ys) // 2] if first_ys else (first_box[1] + first_box[3]) / 2.0
 
     xs: list[float] = []
     ys: list[float] = []
@@ -1532,7 +1600,7 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
         if el is title_el:
             continue
         if el.tag == "fragment":
-            x1, y1, x2, y2 = _frag_box(el)
+            x1, y1, x2, y2 = _visible_frag_box(el)
             xs.extend([x1, x2]); ys.extend([y1, y2])
         elif el.get("BoundingBox"):
             parts = [float(v) for v in el.get("BoundingBox").split()[:4]]
@@ -1545,20 +1613,22 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
     colors = _Colors(root)
     ids = _new_ids(root)
     doc_lw = root.get("LineWidth") or "0.60"
+    base_size = float(root.get("LabelSize") or ACS_LABEL_SIZE)
+    heading_size = base_size + 1.0
 
     anode = cell.get("anode") if isinstance(cell.get("anode"), Mapping) else {}
     cathode = cell.get("cathode") if isinstance(cell.get("cathode"), Mapping) else {}
     legend = cell.get("legend") if isinstance(cell.get("legend"), Mapping) else None
 
     bar_w = 6.5
-    anode_x = cx1 - 60.0
-    cathode_x = cx2 + 58.0
-    wire_y = cy1 - (62.0 if legend else 42.0)
-    bar_top = wire_y + 14.0
+    anode_x = cx1 - 62.0
+    cathode_x = cx2 + 52.0
+    wire_y = cy1 - (58.0 if legend else 38.0)
+    bar_top = wire_y + 13.0
     anode_full = anode.get("full_height", True)
     cathode_full = cathode.get("full_height", False)
-    anode_bot = (cy2 + 6.0) if anode_full else max(row0_y + 20.0, bar_top + 54.0)
-    cathode_bot = (cy2 + 6.0) if cathode_full else max(row0_y + 8.0, bar_top + 54.0)
+    anode_bot = (cy2 + 6.0) if anode_full else max(row0_y + 16.0, bar_top + 52.0)
+    cathode_bot = (cy2 + 6.0) if cathode_full else max(row0_y + 6.0, bar_top + 52.0)
     bat_x = (anode_x + cathode_x) / 2.0
     wire_cidx = colors.index(str(cell.get("wire_color") or "#000000"))
 
@@ -1575,12 +1645,12 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
             "Tail3D": f"{x1:.2f} {y1:.2f} 0",
         })
 
-    # Top circuit wires + DC battery symbol (tall thin + plate on left, short thick - plate on right)
+    # Top circuit wires + DC battery symbol (tall + plate left, short thick - plate right, 4.8 pt gap)
     _add_line(anode_x, bar_top, anode_x, wire_y)
-    _add_line(anode_x, wire_y, bat_x - 3.5, wire_y)
-    _add_line(bat_x - 3.5, wire_y - 13.0, bat_x - 3.5, wire_y + 13.0, lw="1.60")
-    _add_line(bat_x + 3.5, wire_y - 6.5, bat_x + 3.5, wire_y + 6.5, lw="2.40")
-    _add_line(bat_x + 3.5, wire_y, cathode_x, wire_y)
+    _add_line(anode_x, wire_y, bat_x - 2.4, wire_y)
+    _add_line(bat_x - 2.4, wire_y - 12.0, bat_x - 2.4, wire_y + 12.0, lw="1.50")
+    _add_line(bat_x + 2.4, wire_y - 6.0, bat_x + 2.4, wire_y + 6.0, lw="2.20")
+    _add_line(bat_x + 2.4, wire_y, cathode_x, wire_y)
     _add_line(cathode_x, wire_y, cathode_x, bar_top)
 
     def _add_bar(bx: float, y1: float, y2: float, hex_color: str) -> None:
@@ -1601,21 +1671,21 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
     _add_bar(anode_x, bar_top, anode_bot, str(anode.get("color") or "#336699"))
     _add_bar(cathode_x, bar_top, cathode_bot, str(cathode.get("color") or "#336699"))
 
-    # Electrode labels ("anode" / "cathode") above the top wire
+    # Electrode labels ("anode" / "cathode") above the top wire (heading_size = base + 1 pt)
     if anode.get("label"):
-        xml, _ = renderer._build_text_element([str(anode["label"])], anode_x + 1.0, wire_y - 6.0, ids,
-                                              justification="Left", use_formatting=False)
+        xml, _ = renderer._build_text_element([str(anode["label"])], anode_x + 1.0, wire_y - 5.5, ids,
+                                              justification="Left", use_formatting=False, font_size=heading_size)
         page.append(ET.fromstring(xml))
     if cathode.get("label"):
-        xml, _ = renderer._build_text_element([str(cathode["label"])], cathode_x - 1.0, wire_y - 6.0, ids,
-                                              justification="Right", use_formatting=False)
+        xml, _ = renderer._build_text_element([str(cathode["label"])], cathode_x - 1.0, wire_y - 5.5, ids,
+                                              justification="Right", use_formatting=False, font_size=heading_size)
         page.append(ET.fromstring(xml))
 
     # Anodic redox arc bouncing off the right edge of the anode bar down to Row 0
     if anode.get("from") or anode.get("to"):
         ax_end = anode_x + bar_w / 2.0 + 18.0
         y_top = row0_y - 34.0
-        y_bot = row0_y + 1.0
+        y_bot = row0_y
         arc = FM._arc((ax_end, y_top), 0.0, (ax_end, y_bot), 0.0, 1.0, 1.05)
         page.append(ET.fromstring(FM._arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next)))
         if anode.get("from"):
@@ -1631,10 +1701,10 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
 
     # Cathodic redox arc bouncing off the left edge of the cathode bar
     if cathode.get("from") or cathode.get("to"):
-        cx_end = cathode_x - bar_w / 2.0 - 18.0
-        cy_mid = (bar_top + cathode_bot) / 2.0 - 4.0
-        y_bot = cy_mid + 17.0
-        y_top = cy_mid - 17.0
+        cx_end = cathode_x - bar_w / 2.0 - 17.0
+        cy_mid = (bar_top + cathode_bot) / 2.0 - 3.0
+        y_bot = cy_mid + 16.0
+        y_top = cy_mid - 16.0
         arc = FM._arc((cx_end, y_bot), 0.0, (cx_end, y_top), 0.0, 1.0, 1.05)
         page.append(ET.fromstring(FM._arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next)))
         if cathode.get("from"):
@@ -1651,7 +1721,7 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
         ltxt = normalize_condition_text(str(legend["text"]))
         lw_est = renderer._estimate_text_width([ltxt]) + 18.0
         lh = 20.0
-        ly = wire_y + 28.0
+        ly = wire_y + 29.0
         lx1, ly1, lx2, ly2 = bat_x - lw_est / 2.0, ly - lh / 2.0, bat_x + lw_est / 2.0, ly + lh / 2.0
         fill_hex = str(legend.get("fill") or "#E5F3F1")
         pill = ET.Element("graphic", {
@@ -1683,19 +1753,15 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
         xml, _ = renderer._build_text_element([ltxt], bat_x, ly + 3.5, ids, justification="Center")
         page.append(ET.fromstring(xml))
 
-    # Reposition inline title cleanly above the entire electrochemical cell frame
+    # Reposition inline title cleanly above the entire electrochemical cell frame (heading_size bold)
     if title_el is not None:
-        ty_new = wire_y - 26.0
+        ty_new = wire_y - 29.0
         tx_new = anode_x - bar_w / 2.0
         title_el.set("p", f"{tx_new:.2f} {ty_new:.2f}")
-        title_el.set("BoundingBox", f"{tx_new:.2f} {ty_new - 11.0:.2f} {tx_new + len(title_str or '') * 6.8:.2f} {ty_new + 2.0:.2f}")
+        title_el.set("BoundingBox", f"{tx_new:.2f} {ty_new - 10.5:.2f} {tx_new + len(title_str or '') * 6.4:.2f} {ty_new + 2.0:.2f}")
         for s in title_el.iter("s"):
             s.set("face", _with_weight(s.get("face"), True))
-            try:
-                if float(s.get("size") or "10") < 12.0:
-                    s.set("size", "12")
-            except ValueError:
-                pass
+            s.set("size", f"{heading_size:g}")
 
     return _wrap(root, cdxml), ["electrochemical_cell"]
 
@@ -2347,20 +2413,29 @@ def _abbreviate(
                 continue
             external = [(a, nb.GetIdx()) for a in match for nb in src.GetAtomWithIdx(a).GetNeighbors()
                         if nb.GetIdx() not in group]
-            if len(external) != 1 or external[0][0] != match[0]:
+            if not external or any(a != match[0] for a, _ in external):
                 continue
-            used |= group
-            _contract(frag_el, nodes, match, external[0][1], expansion,
-                      left_label, right_label, ids, colors=colors,
-                      paint_attaching_bond=paint_attaching_bond)
-            count += 1
+            head_atom = src.GetAtomWithIdx(match[0])
+            if len(external) == 1:
+                used |= group
+                _contract(frag_el, nodes, match, external[0][1], expansion,
+                          left_label, right_label, ids, colors=colors,
+                          paint_attaching_bond=paint_attaching_bond,
+                          head_radical=(head_atom.GetNumRadicalElectrons() == 1))
+                count += 1
+            elif len(external) == 2 and head_atom.GetAtomicNum() == 7 and expansion.startswith("N"):
+                used |= group
+                _contract_divalent(frag_el, nodes, match, [external[0][1], external[1][1]], expansion,
+                                   left_label, right_label, ids, colors=colors)
+                count += 1
     return count
 
 
 def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outside: int,
               expansion: str, left_label: str, right_label: str, ids,
               colors: _Colors | None = None,
-              paint_attaching_bond: bool = True) -> None:
+              paint_attaching_bond: bool = True,
+              head_radical: bool = False) -> None:
     head = nodes[match[0]]
     ax, ay = _point(head)
     nx, ny = _point(nodes[outside])
@@ -2386,7 +2461,7 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
     for child in list(head):
         head.remove(child)
     head.set("NodeType", "Fragment")
-    head.append(ET.fromstring(_inner_fragment(expansion, (ax, ay), (nx, ny), ids)))
+    head.append(ET.fromstring(_inner_fragment(expansion, (ax, ay), (nx, ny), ids, head_radical=head_radical)))
     blen_here = math.hypot(ax - nx, ay - ny) or 14.4
     # On upward bonds (-125°..-55°), check both left and right text corridors so labels flow
     # into the open side (e.g. OSiMe3 rightward away from a left aryl ring in 3bg/3gg, or Me3SiO
@@ -2479,7 +2554,138 @@ def _label_width(text: str) -> float:
     return sum(_char_width(ch) for ch in text)
 
 
-def _inner_fragment(expansion: str, at: tuple[float, float], outside: tuple[float, float], ids) -> str:
+def _contract_divalent(
+    frag_el: ET.Element,
+    nodes: list[ET.Element],
+    match: tuple,
+    outsides: list[int],
+    expansion: str,
+    left_label: str,
+    right_label: str,
+    ids,
+    colors: _Colors | None = None,
+) -> None:
+    """Contract a divalent condensed nitrogen group (e.g. -N(I)Ts or ring TsN) into one native Fragment node."""
+    head = nodes[match[0]]
+    ax, ay = _point(head)
+    out_pts = [_point(nodes[o]) for o in outsides]
+    group_nodes = [nodes[i] for i in match]
+    color = _pick_abbreviated_group_color(group_nodes, head, colors)
+    group_ids = {nodes[i].get("id") for i in match}
+    head_id = head.get("id")
+    out_ids = [nodes[o].get("id") for o in outsides]
+    bond_ids: list[str] = []
+    for oid in out_ids:
+        for b in frag_el.findall("b"):
+            if {b.get("B"), b.get("E")} == {head_id, oid} and b.get("id"):
+                bond_ids.append(b.get("id"))
+                break
+    for b in list(frag_el.findall("b")):
+        if b.get("B") in group_ids and b.get("E") in group_ids:
+            frag_el.remove(b)
+    for i in match[1:]:
+        if nodes[i] in list(frag_el):
+            frag_el.remove(nodes[i])
+    if color:
+        head.set("color", color)
+    else:
+        head.attrib.pop("color", None)
+    for attr in ("Element", "NumHydrogens", "NeedsClean", "Charge", "Isotope", "Radical"):
+        head.attrib.pop(attr, None)
+    for child in list(head):
+        head.remove(child)
+    head.set("NodeType", "Fragment")
+    if len(bond_ids) == 2:
+        head.set("BondOrdering", f"{bond_ids[0]} {bond_ids[1]}")
+    head.append(ET.fromstring(_inner_fragment_divalent(expansion, (ax, ay), out_pts, ids)))
+    mean_nx = (out_pts[0][0] + out_pts[1][0]) / 2.0
+    rest_on_left = (mean_nx <= ax)
+    text = left_label if rest_on_left else right_label
+    sibling_sizes = [
+        float(s.get("size"))
+        for n in frag_el.findall("n")
+        if n is not head and n.get("NodeType") != "Fragment"
+        for t_el in n.findall("t")
+        for s in t_el.iter("s")
+        if s.get("size")
+    ]
+    lbl_size = max(set(sibling_sizes), key=sibling_sizes.count) if sibling_sizes else float(ACS_LABEL_SIZE)
+    scale_f = lbl_size / 10.0
+    width = _label_width(text) * scale_f
+    if rest_on_left:
+        head.set("LabelDisplay", "Left")
+        tx = ax - _char_width(text[0]) * scale_f / 2
+        t = ET.SubElement(head, "t", {
+            "id": str(ids.next()), "p": f"{tx:.2f} {ay + 3.52 * scale_f:.2f}",
+            "BoundingBox": f"{tx:.2f} {ay - 7.52 * scale_f:.2f} {tx + width:.2f} {ay:.2f}",
+            "LabelJustification": "Left", "LabelAlignment": "Left",
+        })
+    else:
+        head.set("LabelDisplay", "Right")
+        bx = ax + _char_width(text[-1]) * scale_f / 2 - width
+        t = ET.SubElement(head, "t", {
+            "id": str(ids.next()), "p": f"{ax:.2f} {ay + 3.52 * scale_f:.2f}",
+            "BoundingBox": f"{bx:.2f} {ay - 7.52 * scale_f:.2f} {bx + width:.2f} {ay:.2f}",
+            "LabelJustification": "Right", "LabelAlignment": "Right",
+        })
+    s = ET.SubElement(t, "s", {"font": ACS_LABEL_FONT, "size": f"{lbl_size:g}", "color": color or "0",
+                               "face": ACS_LABEL_FACE})
+    s.text = text
+
+
+def _inner_fragment_divalent(
+    expansion: str,
+    at: tuple[float, float],
+    outs: list[tuple[float, float]],
+    ids,
+) -> str:
+    """Two-attachment inner <fragment> for divalent condensed nitrogen groups (e.g. NTs, TsN, NBoc)."""
+    mol = Chem.MolFromSmiles("*N(*)" + expansion[1:])
+    Chem.Kekulize(mol, clearAromaticFlags=True)
+    rdDepictor.Compute2DCoords(mol)
+    conf = mol.GetConformer()
+    n0 = conf.GetAtomPosition(1)
+    # Place dummy 0 at outs[0], dummy 2 at outs[1], N (1) at ``at``, and scale the substituent at 14.4 pt/bond.
+    scale = 14.4 / max(math.hypot(conf.GetAtomPosition(3).x - n0.x, conf.GetAtomPosition(3).y - n0.y), 1e-6)
+    node_ids = {a.GetIdx(): ids.next() for a in mol.GetAtoms()}
+    ecp1, ecp2 = node_ids[0], node_ids[2]
+    parts = [f'<fragment id="{ids.next()}" ConnectionOrder="{ecp1} {ecp2}">']
+    for atom in mol.GetAtoms():
+        idx = atom.GetIdx()
+        if idx == 0:
+            parts.append(f'<n id="{ecp1}" p="{outs[0][0]:.2f} {outs[0][1]:.2f}" '
+                         f'NodeType="ExternalConnectionPoint" ExternalConnectionNum="1"/>')
+            continue
+        if idx == 2:
+            parts.append(f'<n id="{ecp2}" p="{outs[1][0]:.2f} {outs[1][1]:.2f}" '
+                         f'NodeType="ExternalConnectionPoint" ExternalConnectionNum="2"/>')
+            continue
+        p = conf.GetAtomPosition(idx)
+        x = at[0] + (p.x - n0.x) * scale
+        y = at[1] - (p.y - n0.y) * scale
+        extra = ""
+        if atom.GetAtomicNum() != 6:
+            extra += f' Element="{atom.GetAtomicNum()}" NumHydrogens="{atom.GetTotalNumHs()}"'
+        if atom.GetFormalCharge():
+            extra += f' Charge="{atom.GetFormalCharge()}"'
+        parts.append(f'<n id="{node_ids[idx]}" p="{x:.2f} {y:.2f}"{extra}/>')
+    for bond in mol.GetBonds():
+        order = {Chem.BondType.DOUBLE: ' Order="2"',
+                 Chem.BondType.TRIPLE: ' Order="3"'}.get(bond.GetBondType(), "")
+        parts.append(f'<b id="{ids.next()}" B="{node_ids[bond.GetBeginAtomIdx()]}" '
+                     f'E="{node_ids[bond.GetEndAtomIdx()]}"{order}/>')
+    parts.append("</fragment>")
+    return "".join(parts)
+
+
+def _inner_fragment(
+    expansion: str,
+    at: tuple[float, float],
+    outside: tuple[float, float],
+    ids,
+    *,
+    head_radical: bool = False,
+) -> str:
     """The abbreviation's expansion, its attachment atom at ``at`` and the connection point at ``outside``."""
     mol = Chem.MolFromSmiles("*" + expansion)
     Chem.Kekulize(mol, clearAromaticFlags=True)
@@ -2508,7 +2714,10 @@ def _inner_fragment(expansion: str, at: tuple[float, float], outside: tuple[floa
             continue
         extra = ""
         if atom.GetAtomicNum() != 6:
-            extra += f' Element="{atom.GetAtomicNum()}" NumHydrogens="{atom.GetTotalNumHs()}"'
+            nh = 0 if (head_radical and atom.GetIdx() == 1) else atom.GetTotalNumHs()
+            extra += f' Element="{atom.GetAtomicNum()}" NumHydrogens="{nh}"'
+        if head_radical and atom.GetIdx() == 1:
+            extra += ' Radical="Doublet"'
         if atom.GetFormalCharge():
             extra += f' Charge="{atom.GetFormalCharge()}"'
         parts.append(f'<n id="{node_ids[atom.GetIdx()]}" p="{x:.2f} {y:.2f}"{extra}/>')

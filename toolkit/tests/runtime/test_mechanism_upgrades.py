@@ -539,16 +539,16 @@ def test_mechanism_electrochemical_cell_side_arc_and_bold_box(tmp_path):
             "legend": {"text": "B: = CF3CH2O-", "fill": "#E5F3F1"},
         },
         "species": [
-            {"id": "s1", "smiles": "c1ccccc1CCCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
-            {"id": "s2", "smiles": "c1ccccc1CCCCN(I)S(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
-            {"id": "s3", "smiles": "c1ccccc1CCCC[N]S(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
-            {"id": "s4", "smiles": "c1ccccc1[CH]CCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
-            {"id": "s5", "smiles": "c1ccccc1C(I)CCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "Ts"], "orientation": "flip_horizontal"},
+            {"id": "s1", "smiles": "c1ccccc1CCCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "NHTs", "NTs"], "orientation": "rotate_180"},
+            {"id": "s2", "smiles": "c1ccccc1CCCCN(I)S(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "NHTs", "NTs"], "orientation": "rotate_180"},
+            {"id": "s3", "smiles": "c1ccccc1CCCC[N]S(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "NHTs", "NTs"], "orientation": "rotate_180"},
+            {"id": "s4", "smiles": "c1ccccc1[CH]CCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "NHTs", "NTs"], "orientation": "rotate_180"},
+            {"id": "s5", "smiles": "c1ccccc1C(I)CCCNS(=O)(=O)c2ccc(C)cc2", "label": "X", "abbreviate": ["Ph", "NHTs", "NTs"], "orientation": "rotate_180"},
             {
                 "id": "s6",
                 "smiles": "c1ccccc1C2CCCN2S(=O)(=O)c3ccc(C)cc3",
                 "label": "X",
-                "abbreviate": ["Ph", "Ts"],
+                "abbreviate": ["Ph", "NHTs", "NTs"],
                 "orientation": "rotate_270",
                 "bond_colors": [{"bonds": [[6, 10]], "color": "#CC0000", "bold": True}],
                 "box": {"color": "#999999", "line_width": 1.44},
@@ -601,10 +601,10 @@ def test_mechanism_electrochemical_cell_side_arc_and_bold_box(tmp_path):
     # Curved arcs: 2 above_arc + 2 side_arc + 2 electrode arcs = 6 curved arcs
     arcs = [a for a in root.iter("arrow") if a.get("AngularSize")]
     assert len(arcs) == 6
-    # Incoming left side_arc curves clockwise (up-right tangent into vertical arrow -> negative AngularSize)
-    in_arcs = [a for a in arcs if a.get("ArrowheadHead") == "None"]
+    # Incoming left side_arc curves cleanly as a 90-degree quarter-circle tangent into vertical arrow
+    in_arcs = [a for a in arcs if a.get("ArrowheadHead") == "None" and a.get("ArrowheadTail") == "None"]
     assert len(in_arcs) == 1
-    assert float(in_arcs[0].get("AngularSize")) > 0 or float(in_arcs[0].get("Center3D").split()[0]) < float(in_arcs[0].get("Head3D").split()[0])
+    assert abs(float(in_arcs[0].get("AngularSize"))) == pytest.approx(90.0, abs=1.0)
     # Key text labels present
     texts = ["".join(t.itertext()).strip() for t in page.findall("t")]
     assert "anode" in texts
@@ -612,6 +612,80 @@ def test_mechanism_electrochemical_cell_side_arc_and_bold_box(tmp_path):
     assert any("CF3CH2O" in txt for txt in texts)
     assert any("1,5-HAT" in txt for txt in texts)
     assert any("light" in txt for txt in texts)
+
+    # P0-4: "1/2 I2" must not place the fraction "1/2" inside face="96" (ChemDraw Formula subscripts "/2")
+    frac_texts = [t for t in page.findall("t") if "1/2" in "".join(t.itertext())]
+    assert len(frac_texts) == 2
+    for ft in frac_texts:
+        for s in ft.iter("s"):
+            if "1/2" in (s.text or ""):
+                assert s.get("face") == "0", f"Fraction '1/2' must use face='0', got {s.attrib}"
+
+    # P0-1 & P0-2: Unified serpentine column grid + post-abbreviation compact layout
+    # Straight horizontal reaction arrows (exclude wires/battery which have no arrowheads and vertical arrows)
+    h_arrows = []
+    for a in page.findall("arrow"):
+        if a.get("AngularSize") or not (a.get("ArrowheadHead") and a.get("ArrowheadHead") != "None"):
+            continue
+        hx, hy = (float(v) for v in a.get("Head3D").split()[:2])
+        tx, ty = (float(v) for v in a.get("Tail3D").split()[:2])
+        if abs(hy - ty) < 1.0 and abs(hx - tx) > 30.0:
+            h_arrows.append((min(hx, tx), max(hx, tx), (hy + ty) / 2.0))
+    assert len(h_arrows) == 3
+    left_xs = [a[0] for a in h_arrows]
+    right_xs = [a[1] for a in h_arrows]
+    ys = sorted(a[2] for a in h_arrows)
+    assert max(left_xs) - min(left_xs) <= 0.5, f"Horizontal arrows misaligned on left: {left_xs}"
+    assert max(right_xs) - min(right_xs) <= 0.5, f"Horizontal arrows misaligned on right: {right_xs}"
+    # Compact row pitch (reference ~82-89 pt; previously bloated to 114-117 pt)
+    assert ys[1] - ys[0] <= 98.0, f"Row 0->1 pitch too tall: {ys[1] - ys[0]:.1f} pt"
+    assert ys[2] - ys[1] <= 98.0, f"Row 1->2 pitch too tall: {ys[2] - ys[1]:.1f} pt"
+    # Compact cell width between anode & cathode bars (previously 500 pt; reference 404 pt)
+    bar_xs = sorted(float(g.get("Center3D").split()[0]) for g in shaded)
+    assert bar_xs[1] - bar_xs[0] <= 435.0, f"Electrochemical cell too wide: {bar_xs[1] - bar_xs[0]:.1f} pt"
+
+    # P0-3: Product box has generous padding, X is centered inside box, and Row 3 arrow hits near box mid-height
+    bx1, by1, bx2, by2 = (float(v) for v in thick_boxes[0].get("BoundingBox").split()[:4])
+    box_cx, box_cy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+    box_x_labels = [
+        t for t in page.findall("t")
+        if "".join(t.itertext()).strip() == "X"
+        and bx1 <= float(t.get("p").split()[0]) <= bx2
+        and by1 <= float(t.get("p").split()[1]) <= by2
+    ]
+    assert len(box_x_labels) == 1
+    lbl_x = float(box_x_labels[0].get("p").split()[0])
+    assert abs(lbl_x - box_cx) <= 2.5, f"Boxed label X off-center: {lbl_x:.1f} vs box_cx={box_cx:.1f}"
+    assert abs(ys[2] - box_cy) <= 14.0, f"Row 3 arrow y={ys[2]:.1f} misses box center {box_cy:.1f}"
+
+    # Condensed NHTs / NTs / TsN labels with zero stub "Ts" nodes
+    frag_labels = [
+        "".join(t.itertext()).strip()
+        for f in page.findall("fragment")
+        for n in f.findall("n")
+        for t in n.findall("t")
+    ]
+    assert frag_labels.count("NHTs") == 3, frag_labels
+    assert sum(1 for lbl in frag_labels if lbl in ("NTs", "TsN")) == 3, frag_labels
+    assert "Ts" not in frag_labels, frag_labels
+
+    # P1-6: Radical dots have uniform Electron symbol length (~10 pt)
+    dot_lens = []
+    for g in dots:
+        dx, dy, ax, ay = (float(v) for v in g.get("BoundingBox").split()[:4])
+        dot_lens.append(math.hypot(dx - ax, dy - ay))
+    assert max(dot_lens) - min(dot_lens) <= 0.8, f"Radical dot sizes inconsistent: {dot_lens}"
+    assert min(dot_lens) >= 9.0, f"Radical dot too small: {dot_lens}"
+
+
+def test_text_formatting_fraction_outside_formula_face():
+    from cdxml_toolkit.text_formatting import build_formatted_s_xml
+    xml = build_formatted_s_xml("1/2 I2")
+    root = ET.fromstring(f"<t>{xml}</t>")
+    runs = [(s.get("face"), s.text) for s in root.findall("s")]
+    assert any(face == "0" and "1/2" in (txt or "") for face, txt in runs), runs
+    assert any(face == "32" and txt == "2" for face, txt in runs), runs
+    assert not any(face == "96" and "1/2" in (txt or "") for face, txt in runs), runs
 
 
 

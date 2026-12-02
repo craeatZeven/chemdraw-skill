@@ -293,15 +293,37 @@ def build_formatted_s_xml(
 
     # ---- remainder with subscript handling ----
     # Formula face (96) makes ChemDraw subscript any digit that follows a
-    # letter on its own, so a label such as "L1" or "P1" must leave the
-    # formula face: it is written as a plain-face (0) run instead.
+    # letter OR a slash (so "1/2" in face 96 renders as "1/₂"!). Keep numeric
+    # fractions (1/2, 3/2) and compound labels ("L1", "P1") in plain face (0).
     if rest:
+        frac_re = re.compile(r"\b\d+/\d+\b")
+
         def run(chunk: str, face: str) -> None:
-            if chunk:
-                parts.append(
-                    f'<s font="{font}" size="{size}" color="{color}" '
-                    f'face="{face}">{xml_escape(chunk)}</s>'
-                )
+            if not chunk:
+                return
+            if face == "96" and "/" in chunk:
+                cpos = 0
+                for fm in frac_re.finditer(chunk):
+                    if fm.start() > cpos:
+                        parts.append(
+                            f'<s font="{font}" size="{size}" color="{color}" '
+                            f'face="96">{xml_escape(chunk[cpos:fm.start()])}</s>'
+                        )
+                    parts.append(
+                        f'<s font="{font}" size="{size}" color="{color}" '
+                        f'face="0">{xml_escape(fm.group(0))}</s>'
+                    )
+                    cpos = fm.end()
+                if cpos < len(chunk):
+                    parts.append(
+                        f'<s font="{font}" size="{size}" color="{color}" '
+                        f'face="96">{xml_escape(chunk[cpos:])}</s>'
+                    )
+                return
+            parts.append(
+                f'<s font="{font}" size="{size}" color="{color}" '
+                f'face="{face}">{xml_escape(chunk)}</s>'
+            )
 
         pos = 0
         for m in SUBSCRIPT_RE.finditer(rest):

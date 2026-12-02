@@ -224,12 +224,21 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "OtBu": ("[OX2][CX4]([CH3])([CH3])[CH3]", "OC(C)(C)C", "OtBu", "tBuO"),
     "NHAc": ("[NX3;H1][CX3](=[OX1])[CH3]", "NC(C)=O", "NHAc", "AcHN"),
     "NHTs": ("[NX3;H1][SX4](=[OX1])(=[OX1])c1[cH][cH]c([CH3])[cH][cH]1", "NS(=O)(=O)c1ccc(C)cc1", "NHTs", "TsHN"),
+    "NHMs": ("[NX3;H1][SX4](=[OX1])(=[OX1])[CH3]", "NS(C)(=O)=O", "NHMs", "MsHN"),
+    "NHCbz": ("[NX3;H1][CX3](=[OX1])[OX2][CH2]c1[cH][cH][cH][cH][cH]1", "NC(=O)OCc1ccccc1", "NHCbz", "CbzHN"),
+    "NTs": ("[#7;H0][SX4](=[OX1])(=[OX1])c1[cH][cH]c([CH3])[cH][cH]1", "NS(=O)(=O)c1ccc(C)cc1", "NTs", "TsN"),
+    "NBoc": ("[#7;H0][CX3](=[OX1])[OX2][CX4]([CH3])([CH3])[CH3]", "NC(=O)OC(C)(C)C", "NBoc", "BocN"),
+    "NMs": ("[#7;H0][SX4](=[OX1])(=[OX1])[CH3]", "NS(C)(=O)=O", "NMs", "MsN"),
+    "NAc": ("[#7;H0][CX3](=[OX1])[CH3]", "NC(C)=O", "NAc", "AcN"),
+    "NCbz": ("[#7;H0][CX3](=[OX1])[OX2][CH2]c1[cH][cH][cH][cH][cH]1", "NC(=O)OCc1ccccc1", "NCbz", "CbzN"),
     "SMe": ("[SX2][CH3]", "SC", "SMe", "MeS"),
 }
 
 # Other spellings accepted in cards.
 GROUP_ALIASES: Mapping[str, str] = {"t-Bu": "tBu", "NPhth": "PhthN", "n-Bu": "nBu",
-                                     "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin"}
+                                     "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin",
+                                     "TsN": "NTs", "BocN": "NBoc", "MsN": "NMs",
+                                     "AcN": "NAc", "CbzN": "NCbz"}
 
 
 def group_name(name: str) -> str:
