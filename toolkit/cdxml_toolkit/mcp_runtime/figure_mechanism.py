@@ -564,6 +564,46 @@ def _recompute_bbox(frag: Any) -> tuple[float, float, float, float]:
     return frag.bbox
 
 
+def _snap_visible_hex_grid(frag: Any, vis_set: set[int]) -> None:
+    """Snap slightly tilted hexagonal-grid molecules (e.g. alkane chains tilted by RDKit PCA)
+    back onto ChemDraw's exact ±30°/±90° hexagonal grid via a small rigid-body rotation."""
+    if not getattr(frag, "atoms", None) or not getattr(frag, "bonds", None):
+        return
+    idx_by_atom = {a["index"]: k for k, a in enumerate(frag.atoms)}
+    sum_c = sum_s = 0.0
+    count = 0
+    for b in frag.bonds:
+        i = idx_by_atom.get(b.get("atom1"))
+        j = idx_by_atom.get(b.get("atom2"))
+        if i is None or j is None or i not in vis_set or j not in vis_set:
+            continue
+        dx = frag.atoms[j]["x"] - frag.atoms[i]["x"]
+        dy = frag.atoms[j]["y"] - frag.atoms[i]["y"]
+        if math.hypot(dx, dy) < 1e-3:
+            continue
+        theta = math.atan2(dy, dx)
+        sum_c += math.cos(6.0 * theta)
+        sum_s += math.sin(6.0 * theta)
+        count += 1
+    if count < 2:
+        return
+    coherence = math.hypot(sum_c, sum_s) / count
+    if coherence < 0.85:
+        return
+    phi = math.atan2(sum_s, sum_c)
+    # Standard ChemDraw ±30°/±90° hexagonal grid satisfies 6 * theta ≡ pi (mod 2*pi).
+    d_phi = (math.pi - phi + math.pi) % (2.0 * math.pi) - math.pi
+    d_theta = d_phi / 6.0
+    if not (math.radians(0.4) < abs(d_theta) <= math.radians(15.0)):
+        return
+    cx, cy = frag.cx, frag.cy
+    cos_a, sin_a = math.cos(d_theta), math.sin(d_theta)
+    for a in frag.atoms:
+        dx, dy = a["x"] - cx, a["y"] - cy
+        a["x"] = cx + dx * cos_a - dy * sin_a
+        a["y"] = cy + dx * sin_a + dy * cos_a
+
+
 def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | None) -> None:
     """Pre-compute which atoms survive abbreviation and their visible text label extents for layout."""
     if not smiles or not getattr(frag, "atoms", None):
@@ -616,6 +656,8 @@ def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | N
                 else:
                     label_pads[head_idx] = (max(3.5, w - 2.5), 3.5, 5.0, 5.0)
     if not hidden:
+        _snap_visible_hex_grid(frag, set(range(len(frag.atoms))))
+        _recompute_bbox(frag)
         return
     vis = [i for i in range(len(frag.atoms)) if i not in hidden]
     for i in vis:
@@ -627,6 +669,8 @@ def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | N
             label_pads[i] = (4.0, 4.0, 5.0, 5.0)
     frag._vis_atoms = vis
     frag._vis_labels = label_pads
+    _recompute_bbox(frag)
+    _snap_visible_hex_grid(frag, set(vis))
     _recompute_bbox(frag)
 
 

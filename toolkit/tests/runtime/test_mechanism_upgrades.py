@@ -669,6 +669,20 @@ def test_mechanism_electrochemical_cell_side_arc_and_bold_box(tmp_path):
     assert sum(1 for lbl in frag_labels if lbl in ("NTs", "TsN")) == 3, frag_labels
     assert "Ts" not in frag_labels, frag_labels
 
+    # Hexagonal-grid alkane chains (s1..s5) must snap cleanly to ChemDraw's ±30°/±90° grid (<= 1.0° tilt)
+    for f in page.findall("fragment"):
+        node_pts = {n.get("id"): tuple(map(float, n.get("p").split()[:2])) for n in f.findall("n") if n.get("p")}
+        bonds_here = f.findall("b")
+        # Acyclic chain fragments have 5-6 visible bonds and no 5-membered ring (s6 has 6 bonds with a ring)
+        if len(node_pts) == len(bonds_here) + 1 and len(bonds_here) >= 5:
+            for b in bonds_here:
+                p1, p2 = node_pts.get(b.get("B")), node_pts.get(b.get("E"))
+                if p1 and p2:
+                    ang = math.degrees(math.atan2(p2[1] - p1[1], p2[0] - p1[0]))
+                    # Distance to nearest 30° mod 60° (±30°, ±90°, ±150°)
+                    err = abs(((ang - 30.0 + 30.0) % 60.0) - 30.0)
+                    assert err <= 1.0, f"Visible chain bond tilted by {err:.2f}° (angle={ang:.1f}°)"
+
     # P1-6: Radical dots have uniform Electron symbol length (~10 pt)
     dot_lens = []
     for g in dots:
