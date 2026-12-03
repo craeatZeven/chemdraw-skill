@@ -365,14 +365,14 @@
 
 ## `mcp_runtime.figure_draw`
 
-- **function**, line 762: `bold_arrows(cdxml: Any, slug: str) -> Any` - Arrows at 1.5 times the document's line width (the preset's unless a house style measured it).
-- **function**, line 728: `brief_house(brief: dict) -> HouseStyle | None` - The brief's house style, or None when ``style`` is a measurement preset or absent.
-- **function**, line 736: `brief_style(brief: dict) -> tuple[str, float]` - The brief's preset slug (a house style's base preset) and the factor from ACS geometry to it.
+- **function**, line 794: `bold_arrows(cdxml: Any, slug: str) -> Any` - Arrows at 1.5 times the document's line width (the preset's unless a house style measured it).
+- **function**, line 760: `brief_house(brief: dict) -> HouseStyle | None` - The brief's house style, or None when ``style`` is a measurement preset or absent.
+- **function**, line 768: `brief_style(brief: dict) -> tuple[str, float]` - The brief's preset slug (a house style's base preset) and the factor from ACS geometry to it.
 - **function**, line 93: `charge_errors(brief: dict) -> list[str]` - charges: how charges are drawn, superscript (the default) or circled.
-- **function**, line 973: `draw_figure(brief: dict | str, output_path: str | None = None, render: bool = False) -> dict` - Draw a reaction scheme from a brief and check it, in one call.
-- **function**, line 717: `style_preset_error(style: Any) -> str | None` - Error text for a brief ``style`` that is neither a built-in preset nor a house style, else None.
-- **function**, line 752: `style_report(slug: str, house: HouseStyle | None = None, applied: list[str] | None = None, skipped: list[str] | None = None) -> dict` - No public docstring in the audited version.
-- **function**, line 743: `styled(cdxml: Any, slug: str) -> Any` - Apply a preset to a document laid out at ACS geometry; ACS documents are unchanged.
+- **function**, line 1007: `draw_figure(brief: dict | str, output_path: str | None = None, render: bool = False) -> dict` - Draw a reaction scheme from a brief and check it, in one call.
+- **function**, line 749: `style_preset_error(style: Any) -> str | None` - Error text for a brief ``style`` that is neither a built-in preset nor a house style, else None.
+- **function**, line 784: `style_report(slug: str, house: HouseStyle | None = None, applied: list[str] | None = None, skipped: list[str] | None = None) -> dict` - No public docstring in the audited version.
+- **function**, line 775: `styled(cdxml: Any, slug: str) -> Any` - Apply a preset to a document laid out at ACS geometry; ACS documents are unchanged.
 
 ## `mcp_runtime.figure_editing`
 
@@ -382,34 +382,36 @@
 ## `mcp_runtime.figure_house`
 
 - **function**, line 78: `add_highlight_fills(brief: dict, grounded: list[dict], house: HouseStyle | None) -> str | None` - Ask the ring_fills decoration for the largest ring of each final product.
-- **function**, line 1454: `apply_captions_and_title(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Captions under species, then the panel label and title above the whole figure.
-- **function**, line 1563: `apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]` - Wrap a laid-out mechanism/scheme in an electrochemical cell (anode/battery/cathode + redox arcs + legend).
+- **function**, line 1576: `apply_captions_and_title(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Captions under species, then the panel label and title above the whole figure.
+- **function**, line 1719: `apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]` - Draw native ChemDraw filled rounded pills behind reaction-step condition text blocks.
+- **function**, line 1832: `apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]` - Wrap a laid-out mechanism/scheme in an electrochemical cell (anode/battery/cathode + redox arcs + legend).
 - **function**, line 355: `apply_figure_type_conventions(cdxml: Any, house: HouseStyle, figure_type: str, slug: str) -> tuple[Any, list[str], list[str]]` - Apply a card's ``figure_types`` section to a styled drawing; (cdxml, applied, skipped).
-- **function**, line 1984: `apply_fragment_overlays(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - A dashed outline around one fragment in every structure that carries it.
-- **function**, line 2098: `apply_generic_rings(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Draw each species' generic rings: a dashed open arc through two bonded atoms that stands for an unspecified ring fused there (BJOC 22-125 scheme 4), on every drawing of it.
+- **function**, line 2254: `apply_fragment_overlays(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - A dashed outline around one fragment in every structure that carries it.
+- **function**, line 2368: `apply_generic_rings(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Draw each species' generic rings: a dashed open arc through two bonded atoms that stands for an unspecified ring fused there (BJOC 22-125 scheme 4), on every drawing of it.
 - **function**, line 407: `apply_house_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle) -> tuple[Any, list[str], list[str], list[str]]` - Edit the drawn scheme; returns (cdxml, applied, skipped reasons, warnings).
-- **function**, line 1100: `apply_label_face(cdxml: Any, brief: Mapping, grounded: list[dict], face: str | None) -> tuple[Any, list[str]]` - Set bold or plain weight on compound number labels drawn beneath species.
+- **function**, line 1173: `apply_label_face(cdxml: Any, brief: Mapping, grounded: list[dict], face: str | None) -> tuple[Any, list[str]]` - Set bold or plain weight on compound number labels drawn beneath species.
 - **function**, line 285: `apply_measured_geometry(cdxml: Any, house: HouseStyle, slug: str, *, overrides: Mapping[str, Any] | None = None) -> tuple[Any, list[str], list[str]]` - Line width, bold width and atom-label size from the card's ``measured`` ratios.
-- **function**, line 1014: `apply_radical_dots(cdxml: Any) -> tuple[Any, int]` - Attach visible native ChemDraw Electron symbols to visible ``Radical="Doublet"`` atoms.
-- **function**, line 2204: `apply_scope_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle | None, slug: str) -> tuple[Any, list[str], list[str], list[str]]` - A scope page already in its preset: compound-number face and colour, the brief's species colours and abbreviations (the card's abbreviate_groups too), then the measured geometry.
-- **function**, line 1499: `apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str]]` - A frame (solid, dashed or rounded) and/or a fill behind each species that asks for one.
-- **function**, line 1125: `apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle | None = None) -> tuple[Any, list[str], list[str]]` - The brief's own colours, disconnections, dashed bonds, atom badges, abbreviations and condition-text runs; returns (cdxml, applied, warnings).
-- **function**, line 1844: `charge_symbol_clearance(root: ET.Element) -> list[tuple[str, float]]` - (symbol id, its clearance in pt) for every charge symbol of a page: the least distance from its circle to any text box (its own atom's label included), bond or other symbol.
-- **function**, line 1859: `clear_charge_symbols(cdxml: Any) -> tuple[Any, int, list[str]]` - Move every charge symbol that sits under 3 pt from a text, bond or other symbol to the nearest spot round its atom that clears them all, at most CHARGE_MOVE beyond where it was. Returns (page, how many moved, ids of symbols that could not be cleared).
+- **function**, line 1032: `apply_radical_dots(cdxml: Any) -> tuple[Any, int]` - Attach visible native ChemDraw Electron symbols to visible ``Radical="Doublet"`` atoms, and promote crowded inline ``+`` charges on ring heteroatoms with up-right double bonds to a clean overhead native ChemDraw ``SymbolType="Plus"`` graphic.
+- **function**, line 2474: `apply_scope_conventions(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle | None, slug: str) -> tuple[Any, list[str], list[str], list[str]]` - A scope page already in its preset: compound-number face and colour, the brief's species colours and abbreviations (the card's abbreviate_groups too), then the measured geometry.
+- **function**, line 1621: `apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tuple[Any, list[str]]` - A frame (solid, dashed or rounded) and/or a fill behind each species that asks for one.
+- **function**, line 1209: `apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict], house: HouseStyle | None = None) -> tuple[Any, list[str], list[str]]` - The brief's own colours, disconnections, dashed bonds, atom badges, abbreviations and condition-text runs; returns (cdxml, applied, warnings).
+- **function**, line 2114: `charge_symbol_clearance(root: ET.Element) -> list[tuple[str, float]]` - (symbol id, its clearance in pt) for every charge symbol of a page: the least distance from its circle to any text box (its own atom's label included), bond or other symbol.
+- **function**, line 2129: `clear_charge_symbols(cdxml: Any) -> tuple[Any, int, list[str]]` - Move every charge symbol that sits under 3 pt from a text, bond or other symbol to the nearest spot round its atom that clears them all, at most CHARGE_MOVE beyond where it was. Returns (page, how many moved, ids of symbols that could not be cleared).
 - **function**, line 671: `condition_line_errors(line: Any, where: str) -> list[str]` - A condition line is text, a run {text, color?, bold?, italic?} or a list of runs.
+- **function**, line 1497: `condition_pill_errors(brief: Mapping) -> list[str]` - Validate optional top-level ``condition_pill`` and per-step ``steps[].pill`` specs.
 - **function**, line 690: `condition_text(line: Any) -> str` - The plain text of a condition line.
-- **function**, line 1324: `electrochemical_cell_errors(brief: Mapping) -> list[str]` - Validate optional top-level ``electrochemical_cell`` wrapper on a mechanism/scheme brief.
+- **function**, line 1410: `electrochemical_cell_errors(brief: Mapping) -> list[str]` - Validate optional top-level ``electrochemical_cell`` wrapper on a mechanism/scheme brief.
 - **function**, line 68: `final_products(brief: Mapping) -> list[str]` - No public docstring in the audited version.
 - **function**, line 39: `format_yield(text: str, template: str | None) -> str` - ``template`` filled with the number of a yield such as "85%"; other text is kept.
-- **function**, line 2034: `generic_ring_errors(entry: Mapping) -> list[str]` - Problems with a species' generic rings, for the brief check.
-- **function**, line 2078: `generic_ring_marks(entry: Mapping, smiles: str) -> list[dict]` - [{atoms, shape "ring", away, members}] for a species' generic rings, checked against its SMILES: both atoms exist and are bonded. ``away`` are the atoms beside them, which the ring is drawn away from.
+- **function**, line 2304: `generic_ring_errors(entry: Mapping) -> list[str]` - Problems with a species' generic rings, for the brief check.
+- **function**, line 2348: `generic_ring_marks(entry: Mapping, smiles: str) -> list[dict]` - [{atoms, shape "ring", away, members}] for a species' generic rings, checked against its SMILES: both atoms exist and are bonded. ``away`` are the atoms beside them, which the ring is drawn away from.
 - **function**, line 277: `measured_arrow_bonds(house: HouseStyle | None) -> float | None` - The shortest arrow in bond lengths from the card's measurements, or None.
-- **function**, line 2150: `merge_duplicate_fonts(page_text: str) -> tuple[str, int]` - Point document defaults and runs at one declaration per face.
-- **function**, line 1918: `overlay_errors(brief: Mapping, species_ids: set[str]) -> list[str]` - Problems with the brief's overlays, for the brief check.
-- **function**, line 1949: `overlay_matches(brief: Mapping, grounded: list[dict]) -> tuple[dict[str, list[dict]], list[str]]` - The atoms each overlay marks, by species: {id: [{atoms, shape, fragment}]}, and warnings.
-- **function**, line 2185: `paint_header_marks(cdxml: Any, color: str) -> tuple[Any, int]` - Colour the R marks of a scope's general reaction like what varies in the grid below (BJOC 22-127 scheme 2: R¹ and R² in red over red substituents). Marks are generic nodes outside every compound group; the R and its raised number are both painted. Returns the page and how many marks were painted.
-- **function**, line 1370: `panel_errors(brief: Mapping) -> list[str]` - Problems with the title, panel label, captions and boxes of a brief.
-- **function**, line 1910: `record_errors(brief: dict) -> list[str]` - provenance is free text (the article, its SI, how the structures were checked).
+- **function**, line 2420: `merge_duplicate_fonts(page_text: str) -> tuple[str, int]` - Point document defaults and runs at one declaration per face.
+- **function**, line 2188: `overlay_errors(brief: Mapping, species_ids: set[str]) -> list[str]` - Problems with the brief's overlays, for the brief check.
+- **function**, line 2219: `overlay_matches(brief: Mapping, grounded: list[dict]) -> tuple[dict[str, list[dict]], list[str]]` - The atoms each overlay marks, by species: {id: [{atoms, shape, fragment}]}, and warnings.
+- **function**, line 2455: `paint_header_marks(cdxml: Any, color: str) -> tuple[Any, int]` - Colour the R marks of a scope's general reaction like what varies in the grid below (BJOC 22-127 scheme 2: R¹ and R² in red over red substituents). Marks are generic nodes outside every compound group; the R and its raised number are both painted. Returns the page and how many marks were painted.
+- **function**, line 1456: `panel_errors(brief: Mapping) -> list[str]` - Problems with the title, panel label, captions and boxes of a brief.
+- **function**, line 2180: `record_errors(brief: dict) -> list[str]` - provenance is free text (the article, its SI, how the structures were checked).
 - **function**, line 564: `species_style_errors(entry: Mapping) -> list[str]` - Problems with a species' colour, abbreviation and disconnection keys, for the brief check.
 - **function**, line 59: `split_conditions(above: list[str], below: list[str], house: HouseStyle | None) -> tuple[list, list]` - No public docstring in the audited version.
 - **function**, line 47: `step_yield(step: Mapping, house: HouseStyle | None) -> str | None` - The yield text drawn under the arrow, or None when the house style moves it.
@@ -420,8 +422,8 @@
 
 ## `mcp_runtime.figure_mechanism`
 
-- **function**, line 1894: `apply_step_moves(cdxml: Any, brief: dict, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Inject ChemDraw curved electron-pushing arrows for ``steps[].moves`` onto a laid-out scheme or catalytic cycle.
-- **function**, line 1671: `draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a mechanism; called by draw_figure for ``kind: mechanism``.
+- **function**, line 1992: `apply_step_moves(cdxml: Any, brief: dict, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Inject ChemDraw curved electron-pushing arrows for ``steps[].moves`` onto a laid-out scheme or catalytic cycle.
+- **function**, line 1769: `draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a mechanism; called by draw_figure for ``kind: mechanism``.
 
 ## `mcp_runtime.figure_panels`
 
