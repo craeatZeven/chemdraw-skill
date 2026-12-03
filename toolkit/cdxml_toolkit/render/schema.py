@@ -99,3 +99,6 @@ class SchemeDescriptor:
     sections: list[SectionDescriptor] = field(default_factory=list)
     connector_style: str = "straight"               # "straight" or "curved" for catalytic-cycle enter/exit arrows
     cycle_center_text: list[str] = field(default_factory=list)  # centered annotation inside a catalytic cycle
+    abbreviate_map: dict[str, list[str]] = field(default_factory=dict)  # species id -> abbreviate groups for pre-abbrev layout
+    hub_box_shape: Optional[str] = None             # "circle" or "rect" when a radial hub carries a backdrop box
+    has_condition_pill: bool = False                # extra clearance between arrow shaft and reagent pill text

@@ -297,28 +297,47 @@ def build_formatted_s_xml(
     # fractions (1/2, 3/2) and compound labels ("L1", "P1") in plain face (0).
     if rest:
         frac_re = re.compile(r"\b\d+/\d+\b")
+        iso_re = re.compile(r"(?<=[(\sO])i(?=Pr\b)")
+
+        def _emit_formula_or_italic(seg: str) -> None:
+            if not seg:
+                return
+            ipos = 0
+            for im in iso_re.finditer(seg):
+                if im.start() > ipos:
+                    parts.append(
+                        f'<s font="{font}" size="{size}" color="{color}" '
+                        f'face="96">{xml_escape(seg[ipos:im.start()])}</s>'
+                    )
+                parts.append(
+                    f'<s font="{ifont}" size="{size}" color="{color}" '
+                    f'face="2">{xml_escape(im.group(0))}</s>'
+                )
+                ipos = im.end()
+            if ipos < len(seg):
+                parts.append(
+                    f'<s font="{font}" size="{size}" color="{color}" '
+                    f'face="96">{xml_escape(seg[ipos:])}</s>'
+                )
 
         def run(chunk: str, face: str) -> None:
             if not chunk:
                 return
-            if face == "96" and "/" in chunk:
-                cpos = 0
-                for fm in frac_re.finditer(chunk):
-                    if fm.start() > cpos:
+            if face == "96":
+                if "/" in chunk:
+                    cpos = 0
+                    for fm in frac_re.finditer(chunk):
+                        if fm.start() > cpos:
+                            _emit_formula_or_italic(chunk[cpos:fm.start()])
                         parts.append(
                             f'<s font="{font}" size="{size}" color="{color}" '
-                            f'face="96">{xml_escape(chunk[cpos:fm.start()])}</s>'
+                            f'face="0">{xml_escape(fm.group(0))}</s>'
                         )
-                    parts.append(
-                        f'<s font="{font}" size="{size}" color="{color}" '
-                        f'face="0">{xml_escape(fm.group(0))}</s>'
-                    )
-                    cpos = fm.end()
-                if cpos < len(chunk):
-                    parts.append(
-                        f'<s font="{font}" size="{size}" color="{color}" '
-                        f'face="96">{xml_escape(chunk[cpos:])}</s>'
-                    )
+                        cpos = fm.end()
+                    if cpos < len(chunk):
+                        _emit_formula_or_italic(chunk[cpos:])
+                    return
+                _emit_formula_or_italic(chunk)
                 return
             parts.append(
                 f'<s font="{font}" size="{size}" color="{color}" '

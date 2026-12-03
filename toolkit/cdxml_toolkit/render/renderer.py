@@ -396,10 +396,18 @@ def _align_mol_to_reference(
 
     cache_key: Optional[Tuple[Any, ...]] = None
     try:
+        ref_conf_sig: Any = None
+        if ref_mol.GetNumConformers() > 0:
+            c0 = ref_mol.GetConformer()
+            ref_conf_sig = tuple(
+                (round(c0.GetAtomPosition(i).x, 2), round(c0.GetAtomPosition(i).y, 2))
+                for i in range(min(ref_mol.GetNumAtoms(), 8))
+            )
         cache_key = (
             "align",
             Chem.MolToCXSmiles(target_mol),
             Chem.MolToCXSmiles(ref_mol),
+            ref_conf_sig,
             round(center_x, 4),
             round(center_y, 4),
         )
@@ -409,13 +417,15 @@ def _align_mol_to_reference(
     except Exception:
         cache_key = None
 
-    # Find MCS between target and reference
+    # Find MCS between target and reference (use CompareAny on bond order so oxidized/reduced
+    # derivatives such as lactam C(=O)-N -> iminium C=[N+] keep the exact same scaffold orientation).
     try:
         mcs_result = rdFMCS.FindMCS(
             [target_mol, ref_mol],
             timeout=5,
             ringMatchesRingOnly=True,
             completeRingsOnly=True,
+            bondCompare=rdFMCS.BondCompare.CompareAny,
         )
     except Exception:
         return None
@@ -451,6 +461,52 @@ def _align_mol_to_reference(
     except Exception:
         # Alignment failed — fall back to standard coords
         AllChem.Compute2DCoords(target_mol)
+
+    # For disconnected salts (e.g. [Cl-].[N+]...), GenerateDepictionMatching2DStructure aligns
+    # the organic ion to ref_mol while leaving unmapped counterions far away near (0, 0).
+    # Reposition every unmapped counterion cleanly beside its oppositely charged partner.
+    try:
+        from rdkit.Geometry import Point3D
+        frags_idx = Chem.GetMolFrags(target_mol)
+        if len(frags_idx) >= 2 and target_mol.GetNumConformers() > 0:
+            conf_t = target_mol.GetConformer()
+            mapped_set = set(target_match)
+            main_frag = max(frags_idx, key=lambda fg: (len(set(fg) & mapped_set), len(fg)))
+            main_pts = [(conf_t.GetAtomPosition(i).x, conf_t.GetAtomPosition(i).y) for i in main_frag]
+            mx_max = max(p[0] for p in main_pts)
+            my_mid = (min(p[1] for p in main_pts) + max(p[1] for p in main_pts)) / 2.0
+            for fg in frags_idx:
+                if fg is main_frag or (set(fg) & mapped_set):
+                    continue
+                fg_charge = sum(target_mol.GetAtomWithIdx(i).GetFormalCharge() for i in fg)
+                fg_pts = [(conf_t.GetAtomPosition(i).x, conf_t.GetAtomPosition(i).y) for i in fg]
+                fcx = sum(p[0] for p in fg_pts) / len(fg_pts)
+                fcy = sum(p[1] for p in fg_pts) / len(fg_pts)
+                # Prefer placing beside an oppositely charged atom on main_frag in the clearest direction
+                opp_atoms = [
+                    i for i in main_frag
+                    if fg_charge != 0 and target_mol.GetAtomWithIdx(i).GetFormalCharge() * fg_charge < 0
+                ]
+                if opp_atoms:
+                    ax = conf_t.GetAtomPosition(opp_atoms[0]).x
+                    ay = conf_t.GetAtomPosition(opp_atoms[0]).y
+                    best_xy = (ax + 1.8, ay)
+                    best_clear = -1.0
+                    for cand_dx, cand_dy in ((1.8, 0.2), (1.8, -0.5), (1.5, -1.2), (-1.8, 0.2), (0.0, -1.8), (0.0, 1.8)):
+                        tx, ty = ax + cand_dx, ay + cand_dy
+                        clr = min(math.hypot(tx - px, ty - py) for px, py in main_pts)
+                        if clr > best_clear:
+                            best_clear = clr
+                            best_xy = (tx, ty)
+                    target_x, target_y = best_xy
+                else:
+                    target_x, target_y = mx_max + 2.0, my_mid
+                dx_s, dy_s = target_x - fcx, target_y - fcy
+                for i in fg:
+                    p = conf_t.GetAtomPosition(i)
+                    conf_t.SetAtomPosition(i, Point3D(p.x + dx_s, p.y + dy_s, 0.0))
+    except Exception:
+        pass
 
     source_mol = Chem.Mol(target_mol)
 
@@ -1230,40 +1286,42 @@ def _estimate_text_height(lines: List[str]) -> float:
 ORIENTATIONS = ("flip_horizontal", "flip_vertical", "rotate_90", "rotate_180", "rotate_270")
 
 
-def _orient_fragment(frag: ResolvedFragment, orientation: Optional[str]) -> ResolvedFragment:
+def _orient_fragment(frag: ResolvedFragment, orientation: Optional[Any]) -> ResolvedFragment:
     """Mirror or turn a resolved structure about its centre, keeping its stereochemistry.
 
-    A mirror image swaps wedges and hashes and the side of ring double bonds, so the
-    drawn molecule is the same compound; pure rotations (90°, 180°, 270°) need neither.
+    Accepts one orientation name from ``ORIENTATIONS`` or a short sequence of them (e.g.
+    ``["rotate_90", "flip_horizontal"]``) covering all 8 dihedral-group orientations.
     """
     if not orientation:
         return frag
-    if orientation not in ORIENTATIONS:
-        raise ValueError(f"orientation must be one of {list(ORIENTATIONS)}, not {orientation!r}")
-    cx, cy = _bbox_center(_fragment_bbox(frag.atoms))
-    if orientation == "rotate_90":
-        for atom in frag.atoms:
-            dx, dy = atom["x"] - cx, atom["y"] - cy
-            atom["x"], atom["y"] = cx - dy, cy + dx
-    elif orientation == "rotate_270":
-        for atom in frag.atoms:
-            dx, dy = atom["x"] - cx, atom["y"] - cy
-            atom["x"], atom["y"] = cx + dy, cy - dx
-    else:
-        flip_x = orientation in ("flip_horizontal", "rotate_180")
-        flip_y = orientation in ("flip_vertical", "rotate_180")
-        for atom in frag.atoms:
-            if flip_x:
-                atom["x"] = 2 * cx - atom["x"]
-            if flip_y:
-                atom["y"] = 2 * cy - atom["y"]
-    if orientation in ("flip_horizontal", "flip_vertical"):
-        swap_cfg = {1: 6, 6: 1}
-        swap_side = {"Left": "Right", "Right": "Left"}
-        for bond in frag.bonds:
-            bond["cfg"] = swap_cfg.get(bond.get("cfg"), bond.get("cfg"))
-            if bond.get("double_pos") in swap_side:
-                bond["double_pos"] = swap_side[bond["double_pos"]]
+    steps = list(orientation) if isinstance(orientation, (list, tuple)) else [orientation]
+    for step in steps:
+        if step not in ORIENTATIONS:
+            raise ValueError(f"orientation must be one of {list(ORIENTATIONS)}, not {step!r}")
+        cx, cy = _bbox_center(_fragment_bbox(frag.atoms))
+        if step == "rotate_90":
+            for atom in frag.atoms:
+                dx, dy = atom["x"] - cx, atom["y"] - cy
+                atom["x"], atom["y"] = cx - dy, cy + dx
+        elif step == "rotate_270":
+            for atom in frag.atoms:
+                dx, dy = atom["x"] - cx, atom["y"] - cy
+                atom["x"], atom["y"] = cx + dy, cy - dx
+        else:
+            flip_x = step in ("flip_horizontal", "rotate_180")
+            flip_y = step in ("flip_vertical", "rotate_180")
+            for atom in frag.atoms:
+                if flip_x:
+                    atom["x"] = 2 * cx - atom["x"]
+                if flip_y:
+                    atom["y"] = 2 * cy - atom["y"]
+        if step in ("flip_horizontal", "flip_vertical"):
+            swap_cfg = {1: 6, 6: 1}
+            swap_side = {"Left": "Right", "Right": "Left"}
+            for bond in frag.bonds:
+                bond["cfg"] = swap_cfg.get(bond.get("cfg"), bond.get("cfg"))
+                if bond.get("double_pos") in swap_side:
+                    bond["double_pos"] = swap_side[bond["double_pos"]]
     frag.bbox = _fragment_bbox(frag.atoms)
     frag.cx, frag.cy = _bbox_center(frag.bbox)
     return frag
@@ -2282,6 +2340,318 @@ def _layout_fan(
         xml_parts.append(arrow_xml)
         meta["arrow_id"] = arrow_id
         lowest_y = max(lowest_y, head_xy[1])
+        metadata.append(meta)
+
+    scheme_parts = [f'<scheme id="{ids.next()}">']
+    for meta in metadata:
+        attrs = [f'id="{ids.next()}"',
+                 f'ReactionStepReactants="{" ".join(str(x) for x in meta["reactant_ids"])}"',
+                 f'ReactionStepProducts="{" ".join(str(x) for x in meta["product_ids"])}"',
+                 f'ReactionStepArrows="{meta["arrow_id"]}"']
+        if meta["above_ids"]:
+            attrs.append(f'ReactionStepObjectsAboveArrow="{" ".join(str(x) for x in meta["above_ids"])}"')
+        if meta["below_ids"]:
+            attrs.append(f'ReactionStepObjectsBelowArrow="{" ".join(str(x) for x in meta["below_ids"])}"')
+        scheme_parts.append(f'<step {" ".join(attrs)}/>')
+    scheme_parts.append('</scheme>')
+    xml_parts.append("\n".join(scheme_parts))
+    return "\n".join(xml_parts), lowest_y
+
+
+def _layout_radial(
+    scheme: SchemeDescriptor,
+    ids: _IDGen,
+    source_data: Optional[Dict[str, Dict]] = None,
+    reference_mol: Optional[Any] = None,
+) -> Tuple[str, float]:
+    """Hub-and-spoke derivatization layout (2x2 / 2x3 synthetic applications panel).
+
+    One central hub compound (optionally framed in a circular backdrop) branches via smooth
+    90-degree elbow-curved arrows to 2-6 derivatized products arranged symmetrically in left
+    and right columns. Products are MCS-aligned to the oriented hub scaffold and positioned
+    using post-abbreviation visible bounding boxes.
+    """
+    from collections import Counter
+    from ..mcp_runtime import figure_mechanism as FM
+
+    steps = scheme.steps
+    counts = Counter(sid for step in steps for sid in step.substrates)
+    shared_id = counts.most_common(1)[0][0] if counts else None
+    shared = [s for s in steps if shared_id in s.substrates]
+    if shared_id is None or not 2 <= len(shared) <= 6 or len(shared) != len(steps):
+        scheme.drawn_layout = "divergent"
+        return _layout_divergent(scheme, ids, source_data=source_data, reference_mol=reference_mol)
+
+    def get_ref(sid: str) -> StructureRef:
+        return scheme.structures.get(sid) or StructureRef(id=sid)
+
+    def _vis_footprint(frag: ResolvedFragment, sid: str) -> ResolvedFragment:
+        groups = (scheme.abbreviate_map or {}).get(sid)
+        if groups and frag.ref.smiles:
+            FM._init_visible_footprint(frag, frag.ref.smiles, groups)
+        return frag
+
+    # Resolve central hub FIRST (independent of any last-product reference_mol, keeping its
+    # requested orientation) and build an RDKit 2D template from its oriented coordinates so
+    # every product inherits the exact same scaffold orientation.
+    sm = _vis_footprint(
+        _resolve_structure(get_ref(shared_id), source_data=source_data, reference_mol=None),
+        shared_id,
+    )
+    hub_ref_mol = reference_mol
+    if sm.ref.smiles and sm.atoms:
+        try:
+            from rdkit import Chem
+            from rdkit.Geometry import Point3D
+
+            rm = Chem.MolFromSmiles(sm.ref.smiles)
+            if rm is not None and rm.GetNumAtoms() == len(sm.atoms):
+                conf = Chem.Conformer(rm.GetNumAtoms())
+                scale_to_rd = 1.5 / ACS_BOND_LENGTH
+                for idx, atom in enumerate(sm.atoms):
+                    conf.SetAtomPosition(
+                        idx,
+                        Point3D(atom["x"] * scale_to_rd, -atom["y"] * scale_to_rd, 0.0),
+                    )
+                rm.AddConformer(conf, assignId=True)
+                hub_ref_mol = rm
+        except Exception:
+            pass
+
+    def resolve_prod(sid: str) -> ResolvedFragment:
+        frag = _resolve_structure(get_ref(sid), source_data=source_data, reference_mol=hub_ref_mol)
+        return _vis_footprint(frag, sid)
+
+    bond_len = ACS_BOND_LENGTH
+    frag_gap = bond_len * LAYOUT_FRAG_GAP_BONDS * scheme.gap_scale
+    inter_gap = max(bond_len * LAYOUT_INTER_GAP_BONDS, LAYOUT_PLUS_GAP) * scheme.gap_scale
+    label_room = 14.0 + _DESCENT
+
+    # Assign branches into left (even index: 0, 2, 4) and right (odd index: 1, 3, 5) columns.
+    branches: List[Dict[str, Any]] = []
+    for idx, step in enumerate(shared):
+        side = "left" if idx % 2 == 0 else "right"
+        row_idx = idx // 2
+        above = [normalize_condition_text(t) for t in step.above_arrow.text] if step.above_arrow else []
+        below = [normalize_condition_text(t) for t in step.below_arrow.text] if step.below_arrow else []
+        if step.yield_ and not scheme.has_condition_pill:
+            below.append(step.yield_)
+        prods = [resolve_prod(sid) for sid in step.products]
+        prod_w = sum(_bbox_width(f.bbox) for f in prods) + inter_gap * max(0, len(prods) - 1)
+        prod_h = max((_bbox_height(f.bbox) for f in prods), default=30.0)
+        has_lbl = any(f.ref.label for f in prods)
+        cond_lines = above if above else below
+        cond_w = max(_estimate_text_width(cond_lines), 58.0 if scheme.has_condition_pill else 40.0)
+        branches.append({
+            "step": step,
+            "side": side,
+            "row": row_idx,
+            "above": above,
+            "below": below,
+            "cond_lines": cond_lines,
+            "cond_w": cond_w,
+            "products": prods,
+            "prod_w": prod_w,
+            "prod_h": prod_h,
+            "has_lbl": has_lbl,
+        })
+
+    n_rows = max(b["row"] for b in branches) + 1
+    sm_w, sm_h = _bbox_width(sm.bbox), _bbox_height(sm.bbox)
+    sm_total_h = sm_h + (label_room if sm.ref.label else 0.0)
+    if scheme.hub_box_shape == "circle":
+        # Tight true circumradius over visible atoms + label (matching apply_species_boxes +5.5 pt)
+        vis_idx = getattr(sm, "_vis_atoms", None) or list(range(len(sm.atoms)))
+        vis_pts = [(sm.atoms[i]["x"], sm.atoms[i]["y"]) for i in vis_idx]
+        lbl_off = 12.0
+        if sm.ref.label:
+            vis_pts.append((sm.cx, sm.bbox[3] + lbl_off + 2.0))
+        vcx = (sm.bbox[0] + sm.bbox[2]) / 2.0
+        vcy = (sm.bbox[1] + sm.bbox[3] + ((lbl_off + 2.0) if sm.ref.label else 0.0)) / 2.0
+        hub_r = max((math.hypot(px - vcx, py - vcy) for px, py in vis_pts), default=36.0) + 5.5
+    else:
+        lbl_off = 14.0
+        hub_r = max(sm_w, sm_total_h) / 2.0 + 10.0
+
+    left_col_w = max((b["prod_w"] for b in branches if b["side"] == "left"), default=40.0)
+    right_col_w = max((b["prod_w"] for b in branches if b["side"] == "right"), default=40.0)
+    max_cond_w = max((b["cond_w"] for b in branches), default=58.0)
+    max_prod_h = max((b["prod_h"] for b in branches), default=40.0)
+
+    r_elb = 10.0
+    stem_dx = 13.0
+    pill_margin = 24.0 if scheme.has_condition_pill else 16.0
+    h_shaft_len = max(max_cond_w + pill_margin, hub_r - stem_dx - r_elb + 54.0, 72.0)
+
+    # Compute symmetric horizontal layout around hub center cx
+    left_head_x = 80.0 + left_col_w + frag_gap
+    elbow_left_x = left_head_x + h_shaft_len
+    cx = elbow_left_x + r_elb + stem_dx
+    elbow_right_x = cx + stem_dx + r_elb
+    right_head_x = elbow_right_x + h_shaft_len
+    left_col_cx = 80.0 + left_col_w / 2.0
+    right_col_cx = right_head_x + frag_gap + right_col_w / 2.0
+
+    # Vertical row centers around hub center cy (compact Nature Comm ~1.75:1 landscape proportion)
+    pill_top_room = 36.0 if scheme.has_condition_pill else 22.0
+    rim_dy = math.sqrt(max(hub_r * hub_r - stem_dx * stem_dx, 16.0))
+    if n_rows == 1:
+        cy = 110.0 + max(hub_r, max_prod_h / 2.0) + pill_top_room
+        row_ys = [cy]
+    elif n_rows == 2:
+        row_half_sep = max(rim_dy + r_elb - 2.5, max_prod_h * 0.50 + 6.0)
+        top_need = max(max_prod_h / 2.0, pill_top_room + 8.0)
+        cy = 96.0 + row_half_sep + top_need
+        row_ys = [cy - row_half_sep, cy + row_half_sep]
+    else:
+        row_sep = max(max_prod_h + label_room + 26.0, hub_r * 1.10)
+        cy = 96.0 + row_sep + max(max_prod_h / 2.0, pill_top_room + 8.0)
+        row_ys = [cy - row_sep, cy, cy + row_sep]
+
+    # Place central hub so apply_species_boxes circular backdrop center (bcy = sm.cy + (lbl_off + 2)/2) equals cy exactly
+    sm_cy_target = (cy - (lbl_off + 2.0) / 2.0) if (sm.ref.label and scheme.hub_box_shape == "circle") else cy
+    _shift_atoms(sm.atoms, cx - sm.cx, sm_cy_target - sm.cy)
+    FM._recompute_bbox(sm)
+
+    xml_parts: List[str] = []
+    sm_xml, _, sm_id = _build_resolved_fragment(sm, ids)
+    xml_parts.append(sm_xml)
+    lowest_y = sm.bbox[3]
+    if sm.ref.label:
+        lbl_xml, _ = _build_label_element(sm.ref.label, sm.cx, sm.bbox[3] + lbl_off, ids)
+        xml_parts.append(lbl_xml)
+        lowest_y = max(lowest_y, sm.bbox[3] + label_room)
+
+    def _elbow_arc(acx: float, acy: float, r: float, p_tail: Tuple[float, float], p_head: Tuple[float, float]) -> str:
+        xs = [p_tail[0], p_head[0]]
+        ys = [p_tail[1], p_head[1]]
+        return (
+            f'<arrow id="{ids.next()}" BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
+            f'Z="{ids.next()}" FillType="None" LineWidth="{ACS_LINE_WIDTH}" '
+            f'ArrowheadHead="None" ArrowheadTail="None" AngularSize="90.00" '
+            f'Head3D="{p_head[0]:.2f} {p_head[1]:.2f} 0" Tail3D="{p_tail[0]:.2f} {p_tail[1]:.2f} 0" '
+            f'Center3D="{acx:.2f} {acy:.2f} 0" MajorAxisEnd3D="{acx + r:.2f} {acy:.2f} 0" '
+            f'MinorAxisEnd3D="{acx:.2f} {acy - r:.2f} 0"/>'
+        )
+
+    def _stem_line(x1: float, y1: float, x2: float, y2: float) -> str:
+        return (
+            f'<arrow id="{ids.next()}" BoundingBox="{min(x1, x2):.2f} {min(y1, y2):.2f} {max(x1, x2):.2f} {max(y1, y2):.2f}" '
+            f'Z="{ids.next()}" FillType="None" LineWidth="{ACS_LINE_WIDTH}" '
+            f'ArrowheadHead="None" ArrowheadTail="None" '
+            f'Head3D="{x2:.2f} {y2:.2f} 0" Tail3D="{x1:.2f} {y1:.2f} 0"/>'
+        )
+
+    metadata: List[Dict[str, Any]] = []
+    pill_v_gap = 15.0 if scheme.has_condition_pill else LAYOUT_BELOW_GAP
+    for b in branches:
+        step = b["step"]
+        meta: Dict[str, Any] = {"reactant_ids": [sm_id], "product_ids": [], "arrow_id": 0,
+                                "above_ids": [], "below_ids": []}
+        sign = -1.0 if b["side"] == "left" else 1.0
+        ry = row_ys[b["row"]]
+        head_x = left_head_x if sign < 0 else right_head_x
+        col_cx = left_col_cx if sign < 0 else right_col_cx
+
+        # Determine branch vertical position relative to hub center (top, middle, bottom)
+        if abs(ry - cy) < 1.0:
+            # Middle horizontal row: straight arrow from hub rim
+            tail_x = cx + sign * (hub_r + 2.0)
+            arrow_xml, arrow_id = _build_arrow(tail_x, ry, head_x, ry, ids,
+                                               dashed=(step.arrow_style == "dashed"),
+                                               nogo=(step.arrow_style == "failed"),
+                                               kind=_arrow_kind(step.arrow_style))
+            xml_parts.append(arrow_xml)
+            mid_x = (tail_x + head_x) / 2.0
+            cond_above = True
+        else:
+            v_sign = -1.0 if ry < cy else 1.0
+            stem_x = cx + sign * stem_dx
+            elbow_x = elbow_left_x if sign < 0 else elbow_right_x
+            # Rim y of hub circle at stem_x
+            rim_dy = math.sqrt(max(hub_r * hub_r - stem_dx * stem_dx, 16.0))
+            y_rim = cy + v_sign * (rim_dy - 1.0)
+            y_arc_v = ry - v_sign * r_elb
+            # Optional straight vertical stem from hub circle rim to elbow start
+            if (v_sign < 0 and y_rim > y_arc_v + 0.5) or (v_sign > 0 and y_rim < y_arc_v - 0.5):
+                xml_parts.append(_stem_line(stem_x, y_rim, stem_x, y_arc_v))
+            # Exact 90-degree smooth elbow quarter-circle (ChemDraw arcs run Tail3D anticlockwise to Head3D)
+            acx, acy = elbow_x, y_arc_v
+            p_vert = (stem_x, y_arc_v)
+            p_horiz = (elbow_x, ry)
+            if (sign < 0 and v_sign < 0) or (sign > 0 and v_sign > 0):
+                # Top-left (East->North) and Bottom-right (West->South) are anticlockwise on screen
+                xml_parts.append(_elbow_arc(acx, acy, r_elb, p_vert, p_horiz))
+            else:
+                # Top-right (North->West) and Bottom-left (South->East) anticlockwise
+                xml_parts.append(_elbow_arc(acx, acy, r_elb, p_horiz, p_vert))
+            # Horizontal arrow shaft with full arrowhead into the product
+            arrow_xml, arrow_id = _build_arrow(elbow_x, ry, head_x, ry, ids,
+                                               dashed=(step.arrow_style == "dashed"),
+                                               nogo=(step.arrow_style == "failed"),
+                                               kind=_arrow_kind(step.arrow_style))
+            xml_parts.append(arrow_xml)
+            mid_x = (elbow_x + head_x) / 2.0
+            cond_above = (v_sign < 0)
+
+        meta["arrow_id"] = arrow_id
+
+        # Place condition text (symmetric gap from arrow shaft to pill edge above & below)
+        lines = b["cond_lines"]
+        if lines:
+            if cond_above:
+                if scheme.has_condition_pill:
+                    # apply_condition_pills sets pill_bot = ty + (n-1)*_LINE_ADVANCE + 2.5 + 6.0
+                    ty = ry - pill_v_gap - (len(lines) - 1) * _LINE_ADVANCE - 2.5
+                else:
+                    text_h = max(0, len(lines) - 1) * _LINE_ADVANCE + _DESCENT
+                    ty = ry - pill_v_gap - text_h
+                txt, tid = _build_text_element(lines, mid_x, ty, ids, use_formatting=True)
+                xml_parts.append(txt)
+                meta["above_ids"].append(tid)
+            else:
+                if scheme.has_condition_pill:
+                    # apply_condition_pills sets pill_top = ty - 7.5 - 6.0 -> gap = pill_v_gap - 6.0
+                    ty = ry + pill_v_gap + 7.5
+                else:
+                    ty = ry + pill_v_gap + _CAP_HEIGHT
+                txt, tid = _build_text_element(lines, mid_x, ty, ids, use_formatting=True)
+                xml_parts.append(txt)
+                meta["below_ids"].append(tid)
+                lowest_y = max(lowest_y, ty + max(0, len(lines) - 1) * _LINE_ADVANCE + _DESCENT + 8.0)
+
+        # Place product(s) centered cleanly in left or right column at row y
+        prods = b["products"]
+        if len(prods) == 1:
+            frag = prods[0]
+            _shift_atoms(frag.atoms, col_cx - frag.cx, ry - frag.cy)
+            FM._recompute_bbox(frag)
+            fxml, _, fid = _build_resolved_fragment(frag, ids)
+            xml_parts.append(fxml)
+            meta["product_ids"].append(fid)
+            lowest_y = max(lowest_y, frag.bbox[3])
+            if frag.ref.label:
+                lxml, _ = _build_label_element(frag.ref.label, frag.cx, frag.bbox[3] + 14.0, ids)
+                xml_parts.append(lxml)
+                lowest_y = max(lowest_y, frag.bbox[3] + label_room)
+        else:
+            cursor = col_cx - b["prod_w"] / 2.0
+            for idx_p, frag in enumerate(prods):
+                if idx_p:
+                    pxml, _ = _build_text_element(["+"], cursor - inter_gap / 2.0, ry + 3.5, ids)
+                    xml_parts.append(pxml)
+                fw = _bbox_width(frag.bbox)
+                _shift_atoms(frag.atoms, cursor + fw / 2.0 - frag.cx, ry - frag.cy)
+                FM._recompute_bbox(frag)
+                fxml, _, fid = _build_resolved_fragment(frag, ids)
+                xml_parts.append(fxml)
+                meta["product_ids"].append(fid)
+                lowest_y = max(lowest_y, frag.bbox[3])
+                if frag.ref.label:
+                    lxml, _ = _build_label_element(frag.ref.label, frag.cx, frag.bbox[3] + 14.0, ids)
+                    xml_parts.append(lxml)
+                    lowest_y = max(lowest_y, frag.bbox[3] + label_room)
+                cursor += fw + inter_gap
         metadata.append(meta)
 
     scheme_parts = [f'<scheme id="{ids.next()}">']
@@ -4125,6 +4495,8 @@ def _render_impl(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> st
                                                  reference_mol=ref_mol)
     elif scheme.layout == "fan":
         inner_xml, lowest_y = _layout_fan(scheme, ids, source_data=source_data, reference_mol=ref_mol)
+    elif scheme.layout == "radial":
+        inner_xml, lowest_y = _layout_radial(scheme, ids, source_data=source_data, reference_mol=ref_mol)
     elif scheme.layout == "stacked-rows":
         inner_xml, lowest_y = _layout_stacked_rows(scheme, ids, source_data=source_data,
                                                     reference_mol=ref_mol)

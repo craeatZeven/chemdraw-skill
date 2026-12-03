@@ -557,7 +557,7 @@ SPECIES_STYLE_KEYS = (
 )
 DISCONNECTION_STYLES = ("wavy", "dashed", "colored")
 DASHED_BOND_STYLES = ("dash", "partial_double")
-ATOM_BADGE_SHAPES = ("circle", "rounded_box")
+ATOM_BADGE_SHAPES = ("circle", "rounded_box", "dot")
 FACE_BITS = {"bold": 1, "italic": 2}
 
 
@@ -917,6 +917,24 @@ def _apply_atom_badge(
     border_hex = badge.get("border")
     text_hex = str(badge.get("text_color") or ("#FFFFFF" if _is_dark_hex(fill_hex) else "#000000"))
 
+    if shape == "dot":
+        # Small solid synthon-origin marker dot placed cleanly on top of the atom vertex.
+        r = float(badge.get("radius") or 2.4)
+        dot_attrs = {
+            "id": str(ids.next()),
+            "GraphicType": "Oval",
+            "OvalType": "Circle Filled",
+            "FillType": "Solid",
+            "color": colors.index(fill_hex),
+            "Z": str(ids.next()),
+            "BoundingBox": f"{ax - r:.2f} {ay - r:.2f} {ax + r:.2f} {ay + r:.2f}",
+            "Center3D": f"{ax:.2f} {ay:.2f} 0",
+            "MajorAxisEnd3D": f"{ax + r:.2f} {ay:.2f} 0",
+            "MinorAxisEnd3D": f"{ax:.2f} {ay + r:.2f} 0",
+        }
+        page.append(ET.Element("graphic", dot_attrs))
+        return
+
     if shape == "circle":
         r = float(badge.get("radius") or max(7.2, len(lbl) * 3.1 + 1.5))
         badge_hw = r
@@ -1012,7 +1030,9 @@ def _apply_atom_badge(
 
 
 def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
-    """Attach visible native ChemDraw Electron symbols to visible ``Radical="Doublet"`` atoms."""
+    """Attach visible native ChemDraw Electron symbols to visible ``Radical="Doublet"`` atoms,
+    and promote crowded inline ``+`` charges on ring heteroatoms with up-right double bonds to
+    a clean overhead native ChemDraw ``SymbolType="Plus"`` graphic."""
     root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
     page = root.find("page")
     if page is None:
@@ -1025,6 +1045,7 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
     ]
     ids = _new_ids(root)
     added = 0
+    charge_promoted = 0
     # Candidate unit directions: directly above preferred first (per ChemDraw convention)
     dirs = [
         (0.0, -1.0),
@@ -1038,12 +1059,64 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
         nodes = [n for n in frag.findall("n") if id(n) not in hidden and n.get("p")]
         node_by_id = {n.get("id"): n for n in nodes}
         neighbors: dict[str, list[tuple[float, float]]] = {}
+        adj_ids: dict[str, list[str]] = {}
+        double_nbs: dict[str, list[tuple[float, float]]] = {}
         for b in frag.findall("b"):
-            na, nb = node_by_id.get(b.get("B")), node_by_id.get(b.get("E"))
+            bid, eid = b.get("B"), b.get("E")
+            na, nb = node_by_id.get(bid), node_by_id.get(eid)
             if na is not None and nb is not None:
                 pa, pb = _point(na), _point(nb)
-                neighbors.setdefault(b.get("B"), []).append(pb)
-                neighbors.setdefault(b.get("E"), []).append(pa)
+                neighbors.setdefault(bid, []).append(pb)
+                neighbors.setdefault(eid, []).append(pa)
+                adj_ids.setdefault(bid, []).append(eid)
+                adj_ids.setdefault(eid, []).append(bid)
+                if b.get("Order") in ("2", "3"):
+                    double_nbs.setdefault(bid, []).append(pb)
+                    double_nbs.setdefault(eid, []).append(pa)
+
+        def _is_in_ring(nid: str) -> bool:
+            nbs = adj_ids.get(nid, [])
+            if len(nbs) < 2:
+                return False
+            for start in nbs:
+                seen = {nid, start}
+                stack = [start]
+                while stack:
+                    cur = stack.pop()
+                    for nxt in adj_ids.get(cur, []):
+                        if nxt == nid and cur != start:
+                            return True
+                        if nxt not in seen:
+                            seen.add(nxt)
+                            stack.append(nxt)
+            return False
+
+        # Promote inline '+' on endocyclic N+/O+ (e.g. ring iminium C=[N+]) when a double bond enters the upper-right quadrant
+        for n in nodes:
+            nid = n.get("id")
+            if n.get("Charge") != "1" or n.get("Element") not in ("7", "8") or not nid or not _is_in_ring(nid):
+                continue
+            t_el = n.find("t")
+            if t_el is None or "+" not in _text_of(t_el):
+                continue
+            ax, ay = _point(n)
+            ur_double = any(nx > ax + 2.0 and ny < ay - 1.0 for nx, ny in double_nbs.get(nid, []))
+            if not ur_double:
+                continue
+            # Strip trailing inline '+' from <t> runs and place a crisp native SymbolType="Plus" directly above
+            for s in t_el.iter("s"):
+                if s.text and "+" in s.text:
+                    s.text = s.text.replace("+", "")
+            g_plus = ET.Element("graphic", {
+                "id": str(ids.next()),
+                "BoundingBox": f"{ax:.2f} {ay - 9.0:.2f} {ax:.2f} {ay:.2f}",
+                "Z": str(ids.next()),
+                "GraphicType": "Symbol",
+                "SymbolType": "Plus",
+            })
+            ET.SubElement(g_plus, "represent", {"attribute": "Charge", "object": nid})
+            frag.append(g_plus)
+            charge_promoted += 1
         for n in nodes:
             is_rad = n.get("Radical") == "Doublet" or (
                 n.get("NodeType") == "Fragment"
@@ -1092,7 +1165,7 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
             frag.append(g)
             existing_dots.append((dx, dy))
             added += 1
-    if not added:
+    if not added and not charge_promoted:
         return cdxml, 0
     return _wrap(root, cdxml), added
 
@@ -1114,6 +1187,17 @@ def apply_label_face(cdxml: Any, brief: Mapping, grounded: list[dict], face: str
         if label_t is None or id(label_t) in seen_texts:
             continue
         seen_texts.add(id(label_t))
+        runs = list(label_t.findall("s"))
+        if bold and len(runs) == 1 and runs[0].text:
+            m = re.fullmatch(r"([A-Za-z0-9\-']+)(,\s*\d+(?:\.\d+)?%.*)", runs[0].text.strip())
+            if m:
+                base_attrs = dict(runs[0].attrib)
+                runs[0].text = m.group(1)
+                runs[0].set("face", _with_weight(runs[0].get("face"), True))
+                rest_s = ET.SubElement(label_t, "s", {**base_attrs, "face": _with_weight(base_attrs.get("face"), False)})
+                rest_s.text = m.group(2)
+                updated += 1
+                continue
         for s in label_t.iter("s"):
             s.set("face", _with_weight(s.get("face"), bold))
         updated += 1
@@ -1314,8 +1398,10 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
     return wrapped, applied, warnings
 
 
-BOX_KEYS = {"color", "fill", "style", "rounded", "line_width"}
+BOX_KEYS = {"color", "fill", "style", "rounded", "line_width", "shape"}
 BOX_STYLES = ("solid", "dashed")
+BOX_SHAPES = ("rect", "circle")
+PILL_KEYS = {"fill", "text_color", "border", "rounded", "min_width"}
 ECELL_KEYS = {"anode", "cathode", "legend", "wire_color"}
 ECELL_ELECTRODE_KEYS = {"label", "from", "to", "color", "full_height", "join_first"}
 ECELL_LEGEND_KEYS = {"text", "fill", "color", "border"}
@@ -1398,11 +1484,47 @@ def panel_errors(brief: Mapping) -> list[str]:
                 errors.append(f"Species {ident}: box {key} must be a hex colour.")
         if box.get("style", "solid") not in BOX_STYLES:
             errors.append(f"Species {ident}: box style must be one of {list(BOX_STYLES)}.")
+        if box.get("shape", "rect") not in BOX_SHAPES:
+            errors.append(f"Species {ident}: box shape must be one of {list(BOX_SHAPES)}.")
         if box.get("line_width") is not None and not (
             isinstance(box["line_width"], (int, float)) and not isinstance(box["line_width"], bool)
             and box["line_width"] > 0
         ):
             errors.append(f"Species {ident}: box.line_width must be a positive number.")
+    return errors
+
+
+def condition_pill_errors(brief: Mapping) -> list[str]:
+    """Validate optional top-level ``condition_pill`` and per-step ``steps[].pill`` specs."""
+    errors: list[str] = []
+
+    def _check_pill(pill: Any, where: str) -> None:
+        if pill is None or pill is False:
+            return
+        if not isinstance(pill, Mapping):
+            errors.append(f"{where} must be an object {{fill, text_color?, border?, rounded?, min_width?}}.")
+            return
+        extra = sorted(set(pill) - PILL_KEYS)
+        if extra:
+            errors.append(f"{where}: unknown keys {extra}.")
+        for ckey in ("fill", "text_color", "border"):
+            val = pill.get(ckey)
+            if val is not None and not (isinstance(val, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", val)):
+                errors.append(f"{where}.{ckey} must be a hex colour like #7B82B8.")
+        if pill.get("fill") is None:
+            errors.append(f"{where} needs a hex fill colour.")
+        if "rounded" in pill and not isinstance(pill["rounded"], bool):
+            errors.append(f"{where}.rounded must be a boolean.")
+        if pill.get("min_width") is not None and not (
+            isinstance(pill["min_width"], (int, float)) and not isinstance(pill["min_width"], bool)
+            and pill["min_width"] > 0
+        ):
+            errors.append(f"{where}.min_width must be a positive number.")
+
+    _check_pill(brief.get("condition_pill"), "condition_pill")
+    for idx, step in enumerate(brief.get("steps") or [], 1):
+        if isinstance(step, Mapping) and "pill" in step:
+            _check_pill(step["pill"], f"Step {idx} pill")
     return errors
 
 
@@ -1532,6 +1654,40 @@ def apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tup
                 x1 = min(x1, bx1 - BOX_PAD_X)
                 x2 = max(x2, bx2 + BOX_PAD_X)
                 y2 = max(y2, by2 + BOX_PAD_Y - 2.0)
+        if box.get("shape") == "circle":
+            # Circular backdrop disc (native ChemDraw OvalType="Circle Filled") framing structure + label
+            pts_c = [_point(n) for n in frag_el.findall("n") if n.get("p")]
+            tx1, ty1, tx2, ty2 = vx1, vy1, vx2, vy2
+            if label_t is not None and label_t.get("BoundingBox"):
+                lbx1, lby1, lbx2, lby2 = (float(v) for v in label_t.get("BoundingBox").split()[:4])
+                tx1, ty1, tx2, ty2 = min(tx1, lbx1), min(ty1, lby1), max(tx2, lbx2), max(ty2, lby2)
+                pts_c.extend([(lbx1, lby2), (lbx2, lby2)])
+            bcx, bcy = (tx1 + tx2) / 2.0, (ty1 + ty2) / 2.0
+            r = max((math.hypot(px - bcx, py - bcy) for px, py in pts_c), default=36.0) + 5.5
+            cbbox = f"{bcx - r:.2f} {bcy - r:.2f} {bcx + r:.2f} {bcy + r:.2f}"
+            cgeom = {
+                "Center3D": f"{bcx:.2f} {bcy:.2f} 0",
+                "MajorAxisEnd3D": f"{bcx + r:.2f} {bcy:.2f} 0",
+                "MinorAxisEnd3D": f"{bcx:.2f} {bcy + r:.2f} 0",
+            }
+            if box.get("fill"):
+                fill = ET.Element("graphic", {"id": str(ids.next()), "GraphicType": "Oval",
+                                              "OvalType": "Circle Filled", "FillType": "Solid",
+                                              "BoundingBox": cbbox, "color": colors.index(box["fill"]),
+                                              "Z": "1", **cgeom})
+                page.insert(0, fill)
+            if box.get("color") or not box.get("fill"):
+                ring = ET.Element("graphic", {"id": str(ids.next()), "GraphicType": "Oval",
+                                              "OvalType": "Circle", "FillType": "None",
+                                              "BoundingBox": cbbox, "color": colors.index(box.get("color") or "#000000"),
+                                              **cgeom})
+                if box.get("style") == "dashed":
+                    ring.set("LineType", "Dashed")
+                if box.get("line_width") is not None:
+                    ring.set("LineWidth", f"{float(box['line_width']):g}")
+                page.append(ring)
+            count += 1
+            continue
         bbox = f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}"
         bcx, bcy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         geom = {
@@ -1541,7 +1697,7 @@ def apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tup
         }
         if box.get("fill"):
             fill = ET.Element("graphic", {"id": str(ids.next()), "GraphicType": "Rectangle",
-                                          "RectangleType": "RoundEdge" if box.get("rounded") else "Filled",
+                                          "RectangleType": "RoundEdge Filled" if box.get("rounded") else "Filled",
                                           "BoundingBox": bbox, "color": colors.index(box["fill"]),
                                           "FillType": "Solid", "Z": "1", **geom})
             page.insert(0, fill)
@@ -1558,6 +1714,119 @@ def apply_species_boxes(cdxml: Any, brief: Mapping, grounded: list[dict]) -> tup
             page.append(frame)
         count += 1
     return _wrap(root, cdxml), [f"species boxes ({count})"] if count else []
+
+
+def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
+    """Draw native ChemDraw filled rounded pills behind reaction-step condition text blocks."""
+    default_pill = brief.get("condition_pill")
+    steps = brief.get("steps") or []
+    step_pills: list[tuple[dict, Mapping]] = []
+    for step in steps:
+        if not isinstance(step, Mapping):
+            continue
+        pill = step.get("pill")
+        if pill is False:
+            continue
+        effective = pill if isinstance(pill, Mapping) else (default_pill if isinstance(default_pill, Mapping) else None)
+        if effective is not None:
+            step_pills.append((step, effective))
+    if not step_pills:
+        return cdxml, []
+
+    from ..text_formatting import normalize_condition_text
+
+    root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
+    page = root.find("page")
+    if page is None:
+        return cdxml, []
+    colors = _Colors(root)
+    ids = _new_ids(root)
+    page_texts = list(page.findall("t"))
+    used_t: set[int] = set()
+    drawn_count = 0
+
+    for step, pill in step_pills:
+        lines: list[str] = []
+        for side in ("above", "below"):
+            for item in _as_list(step.get(side)):
+                txt = normalize_condition_text(condition_text(item)).strip()
+                if txt:
+                    lines.append(txt)
+        if not lines:
+            continue
+        want_norm = " ".join(" ".join(lines).split())
+        target_t = None
+        for t in page_texts:
+            if id(t) in used_t:
+                continue
+            got = " ".join(_text_of(t).split())
+            if got == want_norm or all(line in got for line in lines):
+                target_t = t
+                break
+        if target_t is None:
+            continue
+        used_t.add(id(target_t))
+        fill_hex = str(pill["fill"])
+        text_hex = str(pill.get("text_color") or ("#FFFFFF" if _is_dark_hex(fill_hex) else "#000000"))
+        rounded = pill.get("rounded", True) is not False
+        min_w = float(pill.get("min_width") or 58.0)
+
+        # Compute exact multi-line text box around target_t
+        px, py = _point(target_t)
+        raw_lines = [ln.strip() for ln in _text_of(target_t).splitlines() if ln.strip()] or lines
+        est_w = max((renderer._estimate_text_width([ln]) for ln in raw_lines), default=24.0)
+        pill_w = max(min_w, est_w + 22.0)
+        n_lines = max(1, len(raw_lines))
+        # First baseline is at py; cap top ~ py - 7.5, last line bottom ~ py + (n_lines - 1) * 12.0 + 2.5
+        text_top = py - 7.5
+        text_bot = py + (n_lines - 1) * renderer._LINE_ADVANCE + 2.5
+        pad_y = 6.0
+        y1, y2 = text_top - pad_y, text_bot + pad_y
+        just = (target_t.get("Justification") or target_t.get("CaptionJustification") or "Center").lower()
+        if just == "left":
+            cx = px + est_w / 2.0
+        elif just == "right":
+            cx = px - est_w / 2.0
+        else:
+            cx = px
+        x1, x2 = cx - pill_w / 2.0, cx + pill_w / 2.0
+        cy = (y1 + y2) / 2.0
+        bbox = f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}"
+        geom = {
+            "Center3D": f"{cx:.2f} {cy:.2f} 0",
+            "MajorAxisEnd3D": f"{x2:.2f} {cy:.2f} 0",
+            "MinorAxisEnd3D": f"{cx:.2f} {y2:.2f} 0",
+        }
+        pill_el = ET.Element("graphic", {
+            "id": str(ids.next()),
+            "Z": "1",
+            "color": colors.index(fill_hex),
+            "GraphicType": "Rectangle",
+            "RectangleType": "RoundEdge Filled" if rounded else "Filled",
+            "FillType": "Solid",
+            "BoundingBox": bbox,
+            **geom,
+        })
+        page.insert(0, pill_el)
+        if pill.get("border"):
+            b_el = ET.Element("graphic", {
+                "id": str(ids.next()),
+                "Z": "2",
+                "color": colors.index(str(pill["border"])),
+                "GraphicType": "Rectangle",
+                "RectangleType": "RoundEdge" if rounded else "Plain",
+                "FillType": "None",
+                "BoundingBox": bbox,
+                **geom,
+            })
+            page.insert(1, b_el)
+        txt_cidx = colors.index(text_hex)
+        for s in target_t.iter("s"):
+            s.set("color", txt_cidx)
+        drawn_count += 1
+    if not drawn_count:
+        return cdxml, []
+    return _wrap(root, cdxml), [f"condition_pills ({drawn_count})"]
 
 
 def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
@@ -1818,6 +2087,7 @@ def _charge_obstacles(root: ET.Element):
                                             or "Left", size_of(t)), _written_box(t))))
     segments = [(at[b.get("B")], at[b.get("E")]) for b in root.iter("b") if b.get("B") in at and b.get("E") in at]
     symbols = [g for g in root.iter("graphic") if g.get("GraphicType") == "Symbol"
+               and g.get("SymbolType") in ("CirclePlus", "CircleMinus")
                and g.find("represent") is not None
                and g.find("represent").get("attribute") == "Charge"
                and g.get("BoundingBox")]

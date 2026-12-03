@@ -564,37 +564,55 @@ def _recompute_bbox(frag: Any) -> tuple[float, float, float, float]:
     return frag.bbox
 
 
-def _snap_visible_hex_grid(frag: Any, vis_set: set[int]) -> None:
-    """Snap slightly tilted hexagonal-grid molecules (e.g. alkane chains tilted by RDKit PCA)
-    back onto ChemDraw's exact ±30°/±90° hexagonal grid via a small rigid-body rotation."""
+def _snap_visible_hex_grid(frag: Any, vis_set: set[int], mol: Any = None) -> None:
+    """Snap slightly tilted hexagonal-grid molecules (alkane chains or fused aryl rings tilted by
+    RDKit PCA) back onto ChemDraw's exact ±30°/±90° hexagonal grid via a small rigid-body rotation."""
     if not getattr(frag, "atoms", None) or not getattr(frag, "bonds", None):
         return
     idx_by_atom = {a["index"]: k for k, a in enumerate(frag.atoms)}
-    sum_c = sum_s = 0.0
-    count = 0
-    for b in frag.bonds:
-        i = idx_by_atom.get(b.get("atom1"))
-        j = idx_by_atom.get(b.get("atom2"))
-        if i is None or j is None or i not in vis_set or j not in vis_set:
-            continue
-        dx = frag.atoms[j]["x"] - frag.atoms[i]["x"]
-        dy = frag.atoms[j]["y"] - frag.atoms[i]["y"]
-        if math.hypot(dx, dy) < 1e-3:
-            continue
-        theta = math.atan2(dy, dx)
-        sum_c += math.cos(6.0 * theta)
-        sum_s += math.sin(6.0 * theta)
-        count += 1
-    if count < 2:
-        return
-    coherence = math.hypot(sum_c, sum_s) / count
-    if coherence < 0.85:
-        return
-    phi = math.atan2(sum_s, sum_c)
-    # Standard ChemDraw ±30°/±90° hexagonal grid satisfies 6 * theta ≡ pi (mod 2*pi).
-    d_phi = (math.pi - phi + math.pi) % (2.0 * math.pi) - math.pi
-    d_theta = d_phi / 6.0
-    if not (math.radians(0.4) < abs(d_theta) <= math.radians(15.0)):
+
+    def _fit_pairs(pairs: list[tuple[int, int]], max_deg: float) -> float | None:
+        sum_c = sum_s = 0.0
+        count = 0
+        for i, j in pairs:
+            dx = frag.atoms[j]["x"] - frag.atoms[i]["x"]
+            dy = frag.atoms[j]["y"] - frag.atoms[i]["y"]
+            if math.hypot(dx, dy) < 1e-3:
+                continue
+            theta = math.atan2(dy, dx)
+            sum_c += math.cos(6.0 * theta)
+            sum_s += math.sin(6.0 * theta)
+            count += 1
+        if count < 2:
+            return None
+        if math.hypot(sum_c, sum_s) / count < 0.85:
+            return None
+        phi = math.atan2(sum_s, sum_c)
+        # Standard ChemDraw ±30°/±90° hexagonal grid satisfies 6 * theta ≡ pi (mod 2*pi).
+        d_phi = (math.pi - phi + math.pi) % (2.0 * math.pi) - math.pi
+        d_theta = d_phi / 6.0
+        if math.radians(0.4) < abs(d_theta) <= math.radians(max_deg):
+            return d_theta
+        return None
+
+    all_vis_pairs = [
+        (i, j)
+        for b in frag.bonds
+        for i, j in ((idx_by_atom.get(b.get("atom1")), idx_by_atom.get(b.get("atom2"))),)
+        if i is not None and j is not None and i in vis_set and j in vis_set
+    ]
+    d_theta = _fit_pairs(all_vis_pairs, 15.0)
+    if d_theta is None and mol is not None:
+        # Fallback for polycyclic scaffolds (e.g. norbornane-fused benzo-heterocycles): snap any
+        # visible 6-membered aromatic ring onto the standard upright ChemDraw benzene orientation.
+        arom_pairs: list[tuple[int, int]] = []
+        for ring in mol.GetRingInfo().AtomRings():
+            if len(ring) == 6 and all(idx in vis_set and mol.GetAtomWithIdx(idx).GetIsAromatic() for idx in ring):
+                for k in range(6):
+                    arom_pairs.append((ring[k], ring[(k + 1) % 6]))
+        if arom_pairs:
+            d_theta = _fit_pairs(arom_pairs, 20.0)
+    if d_theta is None:
         return
     cx, cy = frag.cx, frag.cy
     cos_a, sin_a = math.cos(d_theta), math.sin(d_theta)
@@ -602,6 +620,84 @@ def _snap_visible_hex_grid(frag: Any, vis_set: set[int]) -> None:
         dx, dy = a["x"] - cx, a["y"] - cy
         a["x"] = cx + dx * cos_a - dy * sin_a
         a["y"] = cy + dx * sin_a + dy * cos_a
+
+
+def _regularize_fused_bicyclo221(frag: Any, mol: Any) -> None:
+    """Replace RDKit's pinched 36-deg bridged bicyclo[2.2.1]heptane depiction on a fused ring
+    with ChemDraw's crisp hexagonal-grid perspective norbornane geometry."""
+    if mol is None or not getattr(frag, "atoms", None):
+        return
+    ri = mol.GetRingInfo()
+    rings5 = [set(r) for r in ri.AtomRings() if len(r) == 5]
+    all_rings = [set(r) for r in ri.AtomRings()]
+    if len(rings5) < 2:
+        return
+    seen: set[frozenset[int]] = set()
+    for i in range(len(rings5)):
+        for j in range(i + 1, len(rings5)):
+            shared = rings5[i] & rings5[j]
+            if len(shared) != 3:
+                continue
+            union = rings5[i] | rings5[j]
+            if len(union) != 7 or frozenset(union) in seen:
+                continue
+            # Identify the 1-atom methano bridge (degree 2 inside union) and 2 bridgeheads (degree 3 inside union)
+            c7_cands = [a for a in shared if sum(1 for nb in mol.GetAtomWithIdx(a).GetNeighbors() if nb.GetIdx() in union) == 2]
+            bhs = [a for a in shared if a not in c7_cands]
+            if len(c7_cands) != 1 or len(bhs) != 2:
+                continue
+            c7 = c7_cands[0]
+            # The two 2-atom bridges are rings5[i] - shared and rings5[j] - shared
+            br_a = list(rings5[i] - shared)
+            br_b = list(rings5[j] - shared)
+            if len(br_a) != 2 or len(br_b) != 2:
+                continue
+            # Check which 2-atom bridge is fused to an external ring (not contained in union)
+            ext_rings = [r for r in all_rings if not (r <= union)]
+            a_fused = any(set(br_a) <= r for r in ext_rings)
+            b_fused = any(set(br_b) <= r for r in ext_rings)
+            if a_fused == b_fused:
+                continue  # need exactly one fused 2-atom bridge and one free 2-atom bridge
+            fused_br = br_a if a_fused else br_b
+            free_br = br_b if a_fused else br_a
+            # Order (f1, f2), (bh1, bh2), (b1, b2) so bh1 connects to f1 & b1, bh2 connects to f2 & b2
+            f1, f2 = fused_br[0], fused_br[1]
+            f1_nbs = {nb.GetIdx() for nb in mol.GetAtomWithIdx(f1).GetNeighbors()}
+            bh1 = bhs[0] if bhs[0] in f1_nbs else bhs[1]
+            bh2 = bhs[1] if bh1 == bhs[0] else bhs[0]
+            bh1_nbs = {nb.GetIdx() for nb in mol.GetAtomWithIdx(bh1).GetNeighbors()}
+            b1 = free_br[0] if free_br[0] in bh1_nbs else free_br[1]
+            b2 = free_br[1] if b1 == free_br[0] else free_br[0]
+            # Verify no external substituents on bh1, bh2, b1, b2, c7
+            if any(nb.GetIdx() not in union for a in (bh1, bh2, b1, b2, c7) for nb in mol.GetAtomWithIdx(a).GetNeighbors()):
+                continue
+            seen.add(frozenset(union))
+
+            x1, y1 = frag.atoms[f1]["x"], frag.atoms[f1]["y"]
+            x2, y2 = frag.atoms[f2]["x"], frag.atoms[f2]["y"]
+            dx, dy = x2 - x1, y2 - y1
+            blen = math.hypot(dx, dy)
+            if blen < 1e-3:
+                continue
+            ux, uy = dx / blen, dy / blen
+            # Outward normal pointing toward existing cage centroid
+            nx, ny = -uy, ux
+            cage_cx = sum(frag.atoms[a]["x"] for a in (bh1, bh2, b1, b2, c7)) / 5.0
+            cage_cy = sum(frag.atoms[a]["y"] for a in (bh1, bh2, b1, b2, c7)) / 5.0
+            mid_x, mid_y = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+            if (cage_cx - mid_x) * nx + (cage_cy - mid_y) * ny < 0:
+                nx, ny = -nx, -ny
+
+            def _put(idx: int, s_u: float, s_n: float) -> None:
+                frag.atoms[idx]["x"] = x1 + (s_u * ux + s_n * nx) * blen
+                frag.atoms[idx]["y"] = y1 + (s_u * uy + s_n * ny) * blen
+
+            # Exact hexagonal-grid 2-carbon bridge (every outer bond = 1.000 * blen) + textbook ~126° perspective C7 roof
+            _put(bh1, -0.500, 0.866)
+            _put(bh2, 1.500, 0.866)
+            _put(b1, 0.000, 1.732)
+            _put(b2, 1.000, 1.732)
+            _put(c7, 0.500, 1.380)
 
 
 def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | None) -> None:
@@ -656,7 +752,8 @@ def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | N
                 else:
                     label_pads[head_idx] = (max(3.5, w - 2.5), 3.5, 5.0, 5.0)
     if not hidden:
-        _snap_visible_hex_grid(frag, set(range(len(frag.atoms))))
+        _snap_visible_hex_grid(frag, set(range(len(frag.atoms))), mol)
+        _regularize_fused_bicyclo221(frag, mol)
         _recompute_bbox(frag)
         return
     vis = [i for i in range(len(frag.atoms)) if i not in hidden]
@@ -670,7 +767,8 @@ def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | N
     frag._vis_atoms = vis
     frag._vis_labels = label_pads
     _recompute_bbox(frag)
-    _snap_visible_hex_grid(frag, set(vis))
+    _snap_visible_hex_grid(frag, set(vis), mol)
+    _regularize_fused_bicyclo221(frag, mol)
     _recompute_bbox(frag)
 
 

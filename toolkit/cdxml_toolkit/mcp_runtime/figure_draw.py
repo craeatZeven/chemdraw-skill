@@ -54,7 +54,7 @@ SPECIES_KEYS = {
 } | set(figure_house.SPECIES_STYLE_KEYS) | set(figure_house.RECORD_KEYS)
 
 BRIEF_KEYS = {"kind", "species", "steps", "max_width", "title", "panel_label", "style", "layout", "overlays",
-              "wrap", "charges", "label_face", "connector_style", "cycle_center_text"}
+              "wrap", "charges", "label_face", "connector_style", "cycle_center_text", "condition_pill"}
 WRAPS = ("continue", "repeat", "serpentine")
 CONNECTOR_STYLES = ("straight", "curved")
 
@@ -128,6 +128,7 @@ def _validate(brief: dict) -> list[str]:
         if not (isinstance(cct, str) or (isinstance(cct, list) and all(isinstance(x, str) for x in cct))):
             errors.append("cycle_center_text must be a string or a list of strings.")
     errors += figure_house.panel_errors(brief)
+    errors += figure_house.condition_pill_errors(brief)
 
     species = brief.get("species")
     ids: set[str] = set()
@@ -154,8 +155,14 @@ def _validate(brief: dict) -> list[str]:
             if any(entry.get(key) for key in ("ring_fills", "atom_halos", "generic_rings")):
                 errors.append(f"Species {ident}: ring_fills, atom_halos and generic_rings need a SMILES structure; "
                               "ts_bracket is available for a conformer.")
-        if entry.get("orientation") not in (None, *renderer.ORIENTATIONS):
-            errors.append(f"Species {ident}: orientation must be one of {list(renderer.ORIENTATIONS)}.")
+        orient = entry.get("orientation")
+        if orient is not None:
+            bad_orient = (
+                (isinstance(orient, list) and (not orient or len(orient) > 2 or any(o not in renderer.ORIENTATIONS for o in orient)))
+                or (not isinstance(orient, list) and orient not in renderer.ORIENTATIONS)
+            )
+            if bad_orient:
+                errors.append(f"Species {ident}: orientation must be one of {list(renderer.ORIENTATIONS)}.")
         unknown = sorted(set(entry) - SPECIES_KEYS)
         if unknown:
             errors.append(f"Species {ident}: unknown keys {unknown}; use {sorted(SPECIES_KEYS)}.")
@@ -303,6 +310,23 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
     layout, order = _route_layout(steps, brief.get("layout"))
     stacked = house is not None and house.convention("substrate_layout") == "stacked_plus"
     center_text = [str(t) for t in _as_list(brief.get("cycle_center_text"))]
+    abbrev_map: dict[str, list[str]] = {}
+    brief_abbrev = brief.get("abbreviate") if isinstance(brief.get("abbreviate"), list) else None
+    hub_box_shape: str | None = None
+    for entry in brief.get("species") or []:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        sid = str(entry["id"])
+        if isinstance(entry.get("abbreviate"), list):
+            abbrev_map[sid] = [str(g) for g in entry["abbreviate"]]
+        elif brief_abbrev:
+            abbrev_map[sid] = [str(g) for g in brief_abbrev]
+        box = entry.get("box")
+        if isinstance(box, dict) and box.get("shape"):
+            hub_box_shape = str(box["shape"])
+    has_pill = bool(brief.get("condition_pill")) or any(
+        isinstance(s, dict) and isinstance(s.get("pill"), dict) for s in brief.get("steps") or []
+    )
     return SchemeDescriptor(
         structures=structures, steps=[steps[i] for i in order], layout=layout,
         max_row_width=max_width, gap_scale=gap_scale, title=brief.get("title"),
@@ -312,6 +336,9 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
         substrate_layout="stacked_plus" if stacked else "inline",
         connector_style=brief.get("connector_style", "straight"),
         cycle_center_text=center_text,
+        abbreviate_map=abbrev_map,
+        hub_box_shape=hub_box_shape,
+        has_condition_pill=has_pill,
     )
 
 
@@ -368,6 +395,11 @@ def _route_layout(steps: list[StepDescriptor], requested_layout: str | None = No
 
         return "catalytic-cycle", cycle_order(steps)
     kind, order = classify_route(steps)
+    if requested_layout == "radial":
+        if kind != "divergent" or not 2 <= len(steps) <= 6:
+            raise ValueError("layout radial needs one starting material with two to six products, each made from it "
+                             "in one step (hub-and-spoke derivatization grid).")
+        return "radial", order
     if requested_layout == "fan":
         if kind != "divergent" or not 2 <= len(steps) <= 4:
             raise ValueError("layout fan needs one starting material with two to four products, each made from it "
@@ -809,9 +841,11 @@ def _draw(brief: dict, grounded: list[dict], layout_width: float, gap_scale: flo
     record["applied"] += applied
     record["warnings"] += warnings
     issues = figure_lint.lint_cdxml(cdxml, max_width=budget / scale)
-    # Frames go on after the overlap check: a frame is meant to surround its structure.
+    # Frames and condition pills go on after the overlap check: each surrounds its structure or text.
     cdxml, applied = figure_house.apply_species_boxes(cdxml, brief, grounded)
     record["applied"] += applied
+    cdxml, pill_applied = figure_house.apply_condition_pills(cdxml, brief)
+    record["applied"] += pill_applied
     # Overlays too: one rings its fragment, so it crosses that structure's bonds by design.
     cdxml, applied, warnings = figure_house.apply_fragment_overlays(cdxml, brief, grounded)
     record["applied"] += applied
