@@ -193,12 +193,18 @@ def test_radial_hub_with_circle_backdrop_pills_and_synthon_dot(tmp_path):
         [(s.get("face"), s.text) for s in ti_texts[0].iter("s")]
     )
 
-    # 8. Charged [N+] on j uses a clear overhead Plus symbol with zero charge-clearance warnings
+    # 8. Charged [N+] on j uses a clear overhead Plus symbol and standalone [Cl-] uses a crisp native Minus symbol
     plus_syms = [
         g for g in salt_frags[0].findall("graphic")
         if g.get("GraphicType") == "Symbol" and g.get("SymbolType") == "Plus"
     ]
     assert len(plus_syms) == 1, "Expected native overhead Plus symbol on [N+] in j"
+    minus_syms = [
+        g for g in salt_frags[0].findall("graphic")
+        if g.get("GraphicType") == "Symbol" and g.get("SymbolType") == "Minus"
+    ]
+    assert len(minus_syms) == 1, "Expected native Minus symbol on standalone [Cl-] in j"
+    assert "-" not in "".join(cl_node.itertext()), "Inline hyphen should be replaced by native SymbolType=Minus"
     assert not any("Charge symbol" in w for w in report.get("warnings", [])), report.get("warnings")
 
 

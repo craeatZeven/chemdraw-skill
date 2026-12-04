@@ -107,6 +107,36 @@ def _wait_until_readable(path: Path, deadline: float) -> bool:
     return False
 
 
+DEFAULT_PNG_MARGIN_PT = 12.0
+
+
+def _pad_png_margin(path: Path, dpi: int, margin_pt: float = DEFAULT_PNG_MARGIN_PT) -> None:
+    """Add a clean uniform breathing margin around tightly cropped ChemDraw PNG exports while preserving DPI."""
+    if path.suffix.lower() != ".png" or margin_pt <= 0:
+        return
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return
+    with Image.open(path) as img:
+        if img.width < 32 or img.height < 32:
+            return
+        pad_px = max(1, int(round(margin_pt * float(dpi) / 72.0)))
+        info_dpi = img.info.get("dpi") or (dpi, dpi)
+        if img.mode == "RGBA":
+            corner = img.getpixel((0, 0))
+            fill = (255, 255, 255, 0) if corner[3] == 0 else (255, 255, 255, 255)
+        elif img.mode == "LA":
+            corner = img.getpixel((0, 0))
+            fill = (255, 0) if corner[1] == 0 else (255, 255)
+        elif img.mode == "L":
+            fill = 255
+        else:
+            fill = (255, 255, 255)
+        padded = ImageOps.expand(img, border=pad_px, fill=fill)
+        padded.save(path, dpi=info_dpi)
+
+
 class NativeRenderSession:
     """Lazily acquire and reuse one ChemDraw application for native exports."""
 
@@ -182,7 +212,13 @@ class NativeRenderSession:
                 _cleanup_failed("restore PNG preferences", exc)
         self.application = None
 
-    def render(self, source: str | Path, destination: str | Path, dpi: int = 300) -> str:
+    def render(
+        self,
+        source: str | Path,
+        destination: str | Path,
+        dpi: int = 300,
+        margin_pt: float = DEFAULT_PNG_MARGIN_PT,
+    ) -> str:
         source_path = Path(source).expanduser().resolve()
         destination_path = Path(destination).expanduser().resolve()
         if not source_path.is_file():
@@ -192,7 +228,7 @@ class NativeRenderSession:
         destination_path.parent.mkdir(parents=True, exist_ok=True)
         self._start()
         if self._mac_session is not None:
-            return self._render_macos(source_path, destination_path, dpi)
+            return self._render_macos(source_path, destination_path, dpi, margin_pt=margin_pt)
         deadline = time.monotonic() + self.timeout_seconds
         document = None
         try:
@@ -206,6 +242,7 @@ class NativeRenderSession:
                 )
                 if _wait_until_readable(destination_path, wait_deadline):
                     native_io.validate_native_output(destination_path)
+                    _pad_png_margin(destination_path, dpi, margin_pt=margin_pt)
                     return str(destination_path)
             raise NativeRenderError(
                 "native_saveas_silent_failure",
@@ -224,7 +261,13 @@ class NativeRenderSession:
                 except Exception:
                     pass
 
-    def _render_macos(self, source_path: Path, destination_path: Path, dpi: int) -> str:
+    def _render_macos(
+        self,
+        source_path: Path,
+        destination_path: Path,
+        dpi: int,
+        margin_pt: float = DEFAULT_PNG_MARGIN_PT,
+    ) -> str:
         deadline = time.monotonic() + self.timeout_seconds
         try:
             self._mac_session.export(source_path, destination_path)
@@ -236,6 +279,7 @@ class NativeRenderSession:
             if destination_path.suffix.lower() == ".png":
                 mac_automation.flatten_png(destination_path, dpi=dpi)
             native_io.validate_native_output(destination_path)
+            _pad_png_margin(destination_path, dpi, margin_pt=margin_pt)
             return str(destination_path)
         except NativeRenderError:
             raise
@@ -259,6 +303,7 @@ def render_cdxml(
     *,
     dpi: int = 300,
     timeout_seconds: int = 30,
+    margin_pt: float = DEFAULT_PNG_MARGIN_PT,
 ) -> str:
     with NativeRenderSession(timeout_seconds=timeout_seconds) as session:
-        return session.render(source, destination, dpi=dpi)
+        return session.render(source, destination, dpi=dpi, margin_pt=margin_pt)

@@ -171,6 +171,28 @@ class NativeRendererTests(unittest.TestCase):
         self.assertTrue(first.is_file())
         self.assertTrue(second.is_file())
 
+    def test_png_render_adds_uniform_breathing_margin_and_preserves_dpi(self):
+        output = self.root / "padded.png"
+
+        class _SizedDocument(_Document):
+            def SaveAs(self, target):
+                self.save_attempts += 1
+                Image.new("RGB", (100, 60), "white").save(target, dpi=(300, 300))
+
+        application = _Application(_SizedDocument())
+        with mock.patch(
+            "cdxml_toolkit.mcp_runtime.native_renderer._acquire_application",
+            return_value=(application, True),
+        ):
+            native_renderer.render_cdxml(self.source, output, dpi=300, timeout_seconds=2)
+
+        with Image.open(output) as rendered:
+            # 12 pt at 300 dpi = 50 px on each side -> (200, 160)
+            self.assertEqual(rendered.size, (200, 160))
+            dpi = rendered.info.get("dpi")
+            self.assertIsNotNone(dpi)
+            self.assertAlmostEqual(dpi[0], 300, delta=1)
+
 
 class CleanupFailureTests(unittest.TestCase):
     """A ChemDraw that refuses cleanup is reported in the log, never raised over the real result."""

@@ -1117,6 +1117,33 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
             ET.SubElement(g_plus, "represent", {"attribute": "Charge", "object": nid})
             frag.append(g_plus)
             charge_promoted += 1
+        # Promote inline stubby '-' on standalone monoatomic anions (e.g. Cl-, Br-, I-) to crisp native SymbolType="Minus"
+        for n in nodes:
+            nid = n.get("id")
+            if n.get("Charge") != "-1" or not nid or neighbors.get(nid):
+                continue
+            t_el = n.find("t")
+            if t_el is None or "-" not in _text_of(t_el):
+                continue
+            ax, ay = _point(n)
+            for s in t_el.iter("s"):
+                if s.text and "-" in s.text:
+                    s.text = s.text.replace("-", "")
+            base_txt = _text_of(t_el).strip() or "Cl"
+            # Left-justified label starts at ax - 3.25; account for narrow glyphs ('l', 'I') so Minus sits tightly at upper-right
+            glyph_w = sum(2.4 if ch in "ilI1" else (7.2 if ch in "MW" else 6.2) for ch in base_txt)
+            mx = ax - 3.25 + glyph_w + 2.2
+            my = ay - 5.2
+            g_minus = ET.Element("graphic", {
+                "id": str(ids.next()),
+                "BoundingBox": f"{mx:.2f} {my:.2f} {ax:.2f} {ay:.2f}",
+                "Z": str(ids.next()),
+                "GraphicType": "Symbol",
+                "SymbolType": "Minus",
+            })
+            ET.SubElement(g_minus, "represent", {"attribute": "Charge", "object": nid})
+            frag.append(g_minus)
+            charge_promoted += 1
         for n in nodes:
             is_rad = n.get("Radical") == "Doublet" or (
                 n.get("NodeType") == "Fragment"

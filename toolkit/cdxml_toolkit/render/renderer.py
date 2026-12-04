@@ -490,15 +490,18 @@ def _align_mol_to_reference(
                 if opp_atoms:
                     ax = conf_t.GetAtomPosition(opp_atoms[0]).x
                     ay = conf_t.GetAtomPosition(opp_atoms[0]).y
-                    best_xy = (ax + 1.8, ay)
+                    best_xy = (ax + 1.65, ay - 0.35)
                     best_clear = -1.0
-                    for cand_dx, cand_dy in ((1.8, 0.2), (1.8, -0.5), (1.5, -1.2), (-1.8, 0.2), (0.0, -1.8), (0.0, 1.8)):
+                    chosen_xy = None
+                    for cand_dx, cand_dy in ((1.65, -0.35), (1.75, 0.20), (1.65, -0.95), (-1.70, 0.20), (0.0, -1.75), (0.0, 1.75)):
                         tx, ty = ax + cand_dx, ay + cand_dy
                         clr = min(math.hypot(tx - px, ty - py) for px, py in main_pts)
+                        if chosen_xy is None and clr >= 1.10:
+                            chosen_xy = (tx, ty)
                         if clr > best_clear:
                             best_clear = clr
                             best_xy = (tx, ty)
-                    target_x, target_y = best_xy
+                    target_x, target_y = chosen_xy if chosen_xy is not None else best_xy
                 else:
                     target_x, target_y = mx_max + 2.0, my_mid
                 dx_s, dy_s = target_x - fcx, target_y - fcy
