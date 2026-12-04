@@ -2071,7 +2071,7 @@ OVERLAY_KEYS = {"fragment", "species", "shape"}
 
 CHARGE_GAP = 3.0       # P1: a charge symbol from every text, bond and other symbol (P42)
 CHARGE_TARGET = 3.5    # what a moved symbol is set at: the P1 gap with 0.5 pt to spare
-CHARGE_MOVE = 8.0      # how far beyond its first spot a symbol may be pushed to get there
+CHARGE_MOVE = 12.0     # how far beyond its first spot a symbol may be pushed to get there
 
 
 def _written_box(t: ET.Element):
@@ -2116,6 +2116,27 @@ def _charge_obstacles(root: ET.Element):
         boxes.append((None, _union(text_box(text, px, py, t.get("Justification") or t.get("CaptionJustification")
                                             or "Left", size_of(t)), _written_box(t))))
     segments = [(at[b.get("B")], at[b.get("E")]) for b in root.iter("b") if b.get("B") in at and b.get("E") in at]
+    # Also sample curved electron-pushing <arrow AngularSize="..."> arcs so formal charges never sit on curved arrows
+    for arrow in root.iter("arrow"):
+        ang_s = arrow.get("AngularSize")
+        c3d = arrow.get("Center3D")
+        t3d = arrow.get("Tail3D")
+        if not (ang_s and c3d and t3d):
+            continue
+        try:
+            sweep = math.radians(float(ang_s))
+            cx, cy = (float(v) for v in c3d.split()[:2])
+            tx, ty = (float(v) for v in t3d.split()[:2])
+        except ValueError:
+            continue
+        rad = math.hypot(tx - cx, ty - cy)
+        if rad < 1.0 or abs(sweep) < 1e-3:
+            continue
+        a0 = math.atan2(-(ty - cy), tx - cx)
+        n_seg = 12
+        pts = [(cx + rad * math.cos(a0 + sweep * k / n_seg), cy - rad * math.sin(a0 + sweep * k / n_seg))
+               for k in range(n_seg + 1)]
+        segments.extend(zip(pts, pts[1:]))
     symbols = [g for g in root.iter("graphic") if g.get("GraphicType") == "Symbol"
                and g.get("SymbolType") in ("CirclePlus", "CircleMinus")
                and g.find("represent") is not None

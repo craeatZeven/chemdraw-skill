@@ -738,6 +738,100 @@ def test_radical_fishhook_bond_forming_pair_does_not_flag_arrow_clash(tmp_path):
     assert not any("passes through the arrow" in w for w in rep.get("warnings", [])), rep.get("warnings")
 
 
+def test_hover_substrates_align_to_pmp_cross_eq_and_charge_clears_curved_arrows(tmp_path):
+    # Exercises universal mechanism upgrades: PMP/PhCO abbreviations to center the reactive C=C core,
+    # hover_substrates above the attacked atom, align_to cross-step backbone lock, orthogonal cross_eq,
+    # and circled formal charges automatically clearing curved electron-pushing arrows (>= 3 pt).
+    from cdxml_toolkit.mcp_runtime import figure_house
+
+    brief = {
+        "kind": "mechanism",
+        "wrap": "serpentine",
+        "charges": "circled",
+        "label_face": "bold",
+        "species": [
+            {
+                "id": "chalc",
+                "smiles": "O=C(c1ccccc1)/C=C/c1ccc(OC)cc1",
+                "label": "chalcone",
+                "abbreviate": ["PhCO", "PMP"],
+            },
+            {
+                "id": "koser",
+                "smiles": "O[I+]c1ccccc1",
+                "abbreviate": ["Ph"],
+            },
+            {
+                "id": "int1",
+                "smiles": "O=C(c1ccccc1)[C@H]([I](O)c1ccccc1)[CH+]c1ccc(OC)cc1",
+                "label": "Int1",
+                "abbreviate": ["PhCO", "PMP", "Ph"],
+                "align_to": "chalc",
+            },
+            {
+                "id": "ots",
+                "smiles": "[O-]S(=O)(=O)c1ccc(C)cc1",
+                "abbreviate": ["Ts"],
+            },
+            {
+                "id": "int2",
+                "smiles": "O=C(c1ccccc1)[C@H]([I](O)c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "Int2",
+                "abbreviate": ["PhCO", "PMP", "Ph", "OTs"],
+                "align_to": "chalc",
+            },
+        ],
+        "steps": [
+            {
+                "substrates": ["chalc", "koser"],
+                "hover_substrates": ["koser"],
+                "products": ["int1"],
+                "cross_eq": {"from": "PhI(OH)OTs", "to": "[PhI(OH)]+ -OTs"},
+                "moves": [
+                    {"from": {"species": "chalc", "bond": [8, 9]}, "to": {"species": "koser", "atom": 1}},
+                ],
+            },
+            {
+                "substrates": ["int1", "ots"],
+                "hover_substrates": ["ots"],
+                "products": ["int2"],
+                "above": ["syn-addition"],
+                "moves": [
+                    {"from": {"species": "ots", "atom": 0}, "to": {"species": "int1", "atom": 17}},
+                ],
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "mech_hover_eq.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert rep["readback"]["status"] == "matched"
+
+    root = _root(rep)
+    page = root.find("page")
+
+    # 1. PhCO and PMP contracted cleanly on chalcone/Int1/Int2
+    node_texts = ["".join(t.itertext()).strip() for f in page.findall("fragment") for n in f.findall("n") for t in n.findall("t")]
+    assert any(t in ("PhOC", "COPh") for t in node_texts), node_texts
+    assert "PMP" in node_texts, node_texts
+
+    # 2. Hover substrates leave NO '+' sign between chalc/koser or int1/ots, and hover above their host
+    plus_texts = [t for t in page.findall("t") if "".join(t.itertext()).strip() == "+"]
+    assert plus_texts == [], "Hover substrates should not emit inline '+' signs"
+
+    # 3. Orthogonal cross_eq equilibrium arrow + labels emitted
+    page_texts = ["".join(t.itertext()).strip() for t in page.findall("t")]
+    assert any("PhI(OH)OTs" in txt for txt in page_texts), page_texts
+    eq_arrows = [a for a in page.findall("arrow") if a.get("ArrowheadHead") == "HalfLeft" and a.get("ArrowheadTail") == "HalfLeft"]
+    assert len(eq_arrows) >= 1, "Expected native reversible equilibrium arrow for orthogonal cross_eq"
+
+    # 4. Every circled charge symbol clears all bonds, labels, AND curved electron-pushing arrows by >= 3.0 pt
+    clearances = figure_house.charge_symbol_clearance(root)
+    assert clearances, "Expected circled charge symbols"
+    assert min(c for _, c in clearances) >= 3.0 - 1e-6, clearances
+
+
+
 
 
 

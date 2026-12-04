@@ -232,13 +232,15 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "NAc": ("[#7;H0][CX3](=[OX1])[CH3]", "NC(C)=O", "NAc", "AcN"),
     "NCbz": ("[#7;H0][CX3](=[OX1])[OX2][CH2]c1[cH][cH][cH][cH][cH]1", "NC(=O)OCc1ccccc1", "NCbz", "CbzN"),
     "SMe": ("[SX2][CH3]", "SC", "SMe", "MeS"),
+    "PMP": ("c1[cH][cH]c([OX2][CH3])[cH][cH]1", "c1ccc(OC)cc1", "PMP", "PMP"),
+    "PhCO": ("[CX3](=[OX1])c1[cH][cH][cH][cH][cH]1", "C(=O)c1ccccc1", "COPh", "PhOC"),
 }
 
 # Other spellings accepted in cards.
 GROUP_ALIASES: Mapping[str, str] = {"t-Bu": "tBu", "NPhth": "PhthN", "n-Bu": "nBu",
                                      "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin",
                                      "TsN": "NTs", "BocN": "NBoc", "MsN": "NMs",
-                                     "AcN": "NAc", "CbzN": "NCbz"}
+                                     "AcN": "NAc", "CbzN": "NCbz", "PhOC": "PhCO"}
 
 
 def group_name(name: str) -> str:
