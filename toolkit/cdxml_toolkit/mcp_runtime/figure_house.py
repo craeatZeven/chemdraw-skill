@@ -256,7 +256,7 @@ def _label_of(page: ET.Element, frag_el: ET.Element, label: str | None) -> ET.El
     atom_labels = {id(t) for f in page.iter("fragment") for t in f.iter("t")}
     candidates = [t for t in page.iter("t") if id(t) not in atom_labels and _text_of(t) == label
                   and x1 - 12 <= _point(t)[0] <= x2 + 12
-                  and (y1 - 36 <= _point(t)[1] <= y2 + 44)]
+                  and (y1 - 36 <= _point(t)[1] <= y2 + 72)]
     return min(candidates, key=lambda t: min(abs(_point(t)[1] - y2), abs(_point(t)[1] - y1)), default=None)
 
 
@@ -829,6 +829,7 @@ def _apply_dashed_bond(
     color_idx: str | None,
     ids: Any,
     doc_lw: str | None,
+    frag_el: ET.Element | None = None,
 ) -> None:
     """Render an existing or forming/breaking bond as dashed or partial-double without altering graph readback."""
     if bond_el is not None:
@@ -838,6 +839,28 @@ def _apply_dashed_bond(
                 _paint(bond_el, color_idx)
             return
         if style == "partial_double":
+            # A partial-double backbone bond must stay a plain solid sigma bond + parallel dashed
+            # curve, never a hashed/wedged bond stacked with dashes. If RDKit put stereo Display on
+            # this bond, transfer it to an adjacent non-partial single substituent bond on the
+            # chiral endpoint (which preserves CIP parity on any standard 120-deg 3-bond vertex).
+            old_disp = bond_el.get("Display")
+            if old_disp in ("WedgeBegin", "WedgedHashBegin", "WedgeEnd", "WedgedHashEnd"):
+                bond_el.attrib.pop("Display", None)
+                if frag_el is not None:
+                    chiral_id = bond_el.get("B") if old_disp.endswith("Begin") else bond_el.get("E")
+                    new_disp = "WedgeBegin" if "Hash" not in old_disp else "WedgedHashBegin"
+                    for nb_b in frag_el.findall("b"):
+                        if nb_b is bond_el or nb_b.get("Order") not in (None, "1") or nb_b.get("Display"):
+                            continue
+                        if nb_b.get("B") == chiral_id:
+                            nb_b.set("Display", new_disp)
+                            break
+                        if nb_b.get("E") == chiral_id:
+                            other_end = nb_b.get("B")
+                            nb_b.set("B", chiral_id)
+                            nb_b.set("E", other_end)
+                            nb_b.set("Display", new_disp)
+                            break
             # Existing single bond styled as partial double: keep Order="1" for exact readback and
             # add a parallel dashed curve offset to one side.
             ax, ay = _point(node_a)
@@ -1157,9 +1180,9 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
             ax, ay = _point(n)
             if any(math.hypot(dx - ax, dy - ay) < 14.0 for dx, dy in existing_dots):
                 continue
-            # ChemDraw scales SymbolType="Electron" visibly by the BoundingBox vector length
-            # (~10 pt matches ChemDraw's own native radical dot size consistently on C and N).
-            dist = 10.0
+            # ChemDraw scales SymbolType="Electron" visibly by the BoundingBox vector length;
+            # 9.2 pt keeps the radical dot crisp and readable while closer to its radical atom.
+            dist = 9.2
             nbs = neighbors.get(n.get("id"), [])
 
             def _pt_seg_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
@@ -1362,7 +1385,7 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
                         continue
                     b = bonds.get(frozenset((nodes[i].get("id"), nodes[j].get("id"))))
                     cidx = colors.index(dcolor) if dcolor else None
-                    _apply_dashed_bond(page, nodes[i], nodes[j], b, dstyle, cidx, ids, doc_lw)
+                    _apply_dashed_bond(page, nodes[i], nodes[j], b, dstyle, cidx, ids, doc_lw, frag_el=frag_el)
                     dashed_drawn += 1
                 for badge in sp.get("atom_badges") or []:
                     idx = badge["atom"]
@@ -1395,6 +1418,7 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
         count = 0
         from_card = False
         paint_attach = brief.get("highlight_attaching_bond", True) is not False
+        prot_atoms, prot_bonds = move_protected_atoms(brief)
         for sp_id, frag_el, frag_mol in drawn:
             sp = species.get(sp_id) or {}
             if "abbreviate" in sp and sp["abbreviate"] is not None:
@@ -1411,8 +1435,12 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
             if nodes is None:
                 warnings.append(f"Species {sp_id}: the drawn structure could not be matched, so no group was abbreviated.")
                 continue
-            contracted = _abbreviate(frag_el, src, nodes, [str(g) for g in groups], ids, colors=colors,
-                                     paint_attaching_bond=paint_attach)
+            contracted = _abbreviate(
+                frag_el, src, nodes, [str(g) for g in groups], ids, colors=colors,
+                paint_attaching_bond=paint_attach,
+                protected_atoms=prot_atoms.get(sp_id),
+                protected_bond_atoms=prot_bonds.get(sp_id),
+            )
             if contracted:
                 vx1, vy1, vx2, vy2 = _visible_frag_box(frag_el)
                 frag_el.set("BoundingBox", f"{vx1:.2f} {vy1:.2f} {vx2:.2f} {vy2:.2f}")
@@ -2162,58 +2190,129 @@ def _room(cx, cy, radius, boxes, segments, others):
                + [math.hypot(cx - ox, cy - oy) - radius - orr for ox, oy, orr in others] or [99.0])
 
 
+CHARGE_SYMBOL_RADIUS = 3.5   # ChemDraw renders SymbolType="CirclePlus|CircleMinus" centered at BoundingBox (x1, y1) with ~3.4 pt visual radius
+
+
+def _charge_symbol_pos(g: ET.Element) -> tuple[float, float, float]:
+    """Visual (cx, cy, radius) of a ChemDraw CirclePlus/CircleMinus graphic.
+
+    ChemDraw draws Symbol graphics centered at the first coordinate pair (x1, y1) of
+    BoundingBox="x1 y1 x2 y2" (with (x2, y2) as the owner/reference point), not at the
+    midpoint of the four numbers.
+    """
+    x1, y1, _, _ = map(float, g.get("BoundingBox").split()[:4])
+    return x1, y1, CHARGE_SYMBOL_RADIUS
+
+
 def charge_symbol_clearance(root: ET.Element) -> list[tuple[str, float]]:
     """(symbol id, its clearance in pt) for every charge symbol of a page: the least distance
     from its circle to any text box (its own atom's label included), bond or other symbol."""
     _, boxes, segments, symbols = _charge_obstacles(root)
     out = []
     for g in symbols:
-        x1, y1, x2, y2 = map(float, g.get("BoundingBox").split())
-        others = [((float(o.get("BoundingBox").split()[0]) + float(o.get("BoundingBox").split()[2])) / 2,
-                   (float(o.get("BoundingBox").split()[1]) + float(o.get("BoundingBox").split()[3])) / 2,
-                   (float(o.get("BoundingBox").split()[2]) - float(o.get("BoundingBox").split()[0])) / 2)
-                  for o in symbols if o is not g]
-        out.append((g.get("id"), _room((x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 2, boxes, segments, others)))
+        cx, cy, rad = _charge_symbol_pos(g)
+        others = [_charge_symbol_pos(o) for o in symbols if o is not g]
+        out.append((g.get("id"), _room(cx, cy, rad, boxes, segments, others)))
     return out
 
 
-def clear_charge_symbols(cdxml: Any) -> tuple[Any, int, list[str]]:
+CHARGE_MAX_REACH = 11.25
+CHARGE_MAX_RATIO = 0.68
+
+
+def clear_charge_symbols(cdxml: Any, *, enforce_ownership: bool = False) -> tuple[Any, int, list[str]]:
     """Move every charge symbol that sits under 3 pt from a text, bond or other symbol to the
     nearest spot round its atom that clears them all, at most CHARGE_MOVE beyond where it was.
+    When ``enforce_ownership`` is True, also tighten symbols that drifted past ``CHARGE_MAX_REACH``
+    or sit ambiguously close to a neighbor atom (ownership ratio > ``CHARGE_MAX_RATIO``).
     Returns (page, how many moved, ids of symbols that could not be cleared)."""
     text = str(cdxml)
     root = ET.fromstring(text.split("?>", 1)[-1])
     at, boxes, segments, symbols = _charge_obstacles(root)
     moved, crowded = 0, []
-    centre = lambda g: [float(v) for v in g.get("BoundingBox").split()]
     for g in symbols:
-        x1, y1, x2, y2 = centre(g)
-        cx, cy, radius = (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 2
-        others = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, (b[2] - b[0]) / 2) for b in map(centre, symbols) if b != [x1, y1, x2, y2]]
-        if _room(cx, cy, radius, boxes, segments, others) >= CHARGE_TARGET - 1e-6:
-            continue
-        owner = at.get(g.find("represent").get("object"))
+        cx, cy, radius = _charge_symbol_pos(g)
+        others = [_charge_symbol_pos(o) for o in symbols if o is not g]
+        cur_room = _room(cx, cy, radius, boxes, segments, others)
+        owner_id = g.find("represent").get("object")
+        owner = at.get(owner_id)
         if owner is None:
-            crowded.append(g.get("id")); continue
-        start = math.hypot(cx - owner[0], cy - owner[1])
+            if cur_room < CHARGE_TARGET - 1e-6:
+                crowded.append(g.get("id"))
+            continue
+        other_atoms = [pt for nid, pt in at.items() if nid != owner_id]
+        cur_d = math.hypot(cx - owner[0], cy - owner[1])
+        cur_other = min((math.hypot(cx - ox, cy - oy) for ox, oy in other_atoms), default=99.0)
+        cur_ratio = cur_d / max(cur_other, 1e-6)
+        if not enforce_ownership:
+            if cur_room >= CHARGE_TARGET - 1e-6:
+                continue
+        else:
+            if (cur_room >= CHARGE_TARGET - 1e-6
+                    and cur_d <= CHARGE_MAX_REACH + 1e-6
+                    and cur_ratio <= CHARGE_MAX_RATIO + 1e-6):
+                continue
+        start = cur_d
         best = None
-        for step in range(0, int(CHARGE_MOVE * 2) + 1):
-            reach = start + step * 0.5
-            for k in range(24):
-                angle = math.radians(k * 15)
-                px, py = owner[0] + reach * math.cos(angle), owner[1] + reach * math.sin(angle)
-                room = _room(px, py, radius, boxes, segments, others)
-                shift = math.hypot(px - cx, py - cy)
-                if room >= CHARGE_TARGET - 1e-6 and (best is None or best[0] < CHARGE_TARGET or shift < best[1]):
-                    best = (room, shift, px, py)
-                elif best is None or (best[0] < CHARGE_TARGET and room > best[0]):
-                    best = (room, shift, px, py)
-            if best and best[0] >= CHARGE_TARGET - 1e-6:
-                break
-        room, _, px, py = best
+        if enforce_ownership:
+            # Search from tightest reach (6.0 pt) up to CHARGE_MAX_REACH in 0.25 pt steps across 72 angles,
+            # preferring clean clearance (>= CHARGE_TARGET / CHARGE_GAP) with tight ownership ratio (<= CHARGE_MAX_RATIO).
+            radii = [6.0 + 0.25 * s for s in range(int((CHARGE_MAX_REACH - 6.0) * 4) + 1)]
+            # Fallback outward radii only if nothing clears CHARGE_GAP within CHARGE_MAX_REACH
+            ext_radii = [CHARGE_MAX_REACH + 0.5 * s for s in range(1, int(CHARGE_MOVE * 2) + 1)]
+            found_target_owned = False
+            for r_list in (radii, ext_radii):
+                for reach in r_list:
+                    for k in range(72):
+                        angle = math.radians(k * 5)
+                        px, py = owner[0] + reach * math.cos(angle), owner[1] + reach * math.sin(angle)
+                        room = _room(px, py, radius, boxes, segments, others)
+                        d_other = min((math.hypot(px - ox, py - oy) for ox, oy in other_atoms), default=99.0)
+                        ratio = reach / max(d_other, 1e-6)
+                        target_ok = room >= CHARGE_TARGET - 1e-6
+                        gap_ok = room >= CHARGE_GAP - 1e-6
+                        owned_ok = ratio <= CHARGE_MAX_RATIO + 1e-6 and reach <= CHARGE_MAX_REACH + 1e-6
+                        # Lexicographic priority:
+                        # 0: clears CHARGE_TARGET (3.5 pt) AND tightly owned -> minimize (reach, ratio)
+                        # 1: clears CHARGE_GAP (3.0 pt) AND tightly owned -> minimize (reach, ratio, -room)
+                        # 2: clears CHARGE_GAP (3.0 pt) -> minimize (ratio, reach)
+                        # 3: fallback -> maximize room, minimize ratio
+                        if target_ok and owned_ok:
+                            key = (0, round(reach, 3), round(ratio, 3), -room)
+                            found_target_owned = True
+                        elif gap_ok and owned_ok:
+                            key = (1, round(reach, 3), round(ratio, 3), -room)
+                        elif gap_ok:
+                            key = (2, round(ratio, 3), round(reach, 3), -room)
+                        else:
+                            key = (3, -round(room, 3), round(ratio, 3), round(reach, 3))
+                        if best is None or key < best[0]:
+                            best = (key, room, px, py)
+                    if found_target_owned:
+                        break
+                if best is not None and best[0][0] <= 1:
+                    break
+            _, room, px, py = best
+        else:
+            for step in range(0, int(CHARGE_MOVE * 2) + 1):
+                reach = start + step * 0.5
+                for k in range(24):
+                    angle = math.radians(k * 15)
+                    px, py = owner[0] + reach * math.cos(angle), owner[1] + reach * math.sin(angle)
+                    room = _room(px, py, radius, boxes, segments, others)
+                    shift = math.hypot(px - cx, py - cy)
+                    if room >= CHARGE_TARGET - 1e-6 and (best is None or best[0] < CHARGE_TARGET or shift < best[1]):
+                        best = (room, shift, px, py)
+                    elif best is None or (best[0] < CHARGE_TARGET and room > best[0]):
+                        best = (room, shift, px, py)
+                if best and best[0] >= CHARGE_TARGET - 1e-6:
+                    break
+            room, _, px, py = best
         if room < CHARGE_GAP - 1e-6:
             crowded.append(g.get("id"))
-        g.set("BoundingBox", f"{px - radius:.2f} {py - radius:.2f} {px + radius:.2f} {py + radius:.2f}")
+        # Constant (+8, +8) offset keeps every CirclePlus/CircleMinus at uniform ACS 1996 size
+        # regardless of whether d_own is 7 pt (carbon) or 11 pt (oxygen).
+        g.set("BoundingBox", f"{px:.2f} {py:.2f} {px + 8.0:.2f} {py + 8.0:.2f}")
         moved += 1
     if not moved:
         return cdxml, 0, crowded
@@ -2690,6 +2789,35 @@ def _pick_abbreviated_group_color(
     return colors.index(chosen)
 
 
+def move_protected_atoms(brief: Mapping) -> tuple[dict[str, set[int]], dict[str, set[int]]]:
+    """Return ``(atom_endpoints, bond_atoms)`` per species from ``steps[].moves``.
+
+    An explicit ``atom`` endpoint must stay visibly drawn (never absorbed into an abbreviation like
+    ``OTs``); a ``bond`` endpoint only protects the non-head interior atoms of a contracted group so
+    an external bond to an abbreviated substituent (like ``C-PMP``) can still contract ``PMP``.
+    """
+    atom_ends: dict[str, set[int]] = {}
+    bond_ends: dict[str, set[int]] = {}
+    for step in brief.get("steps") or []:
+        if not isinstance(step, Mapping):
+            continue
+        for mv in step.get("moves") or []:
+            if not isinstance(mv, Mapping):
+                continue
+            for side in ("from", "to"):
+                end = mv.get(side)
+                if not isinstance(end, Mapping) or not end.get("species"):
+                    continue
+                sp = str(end["species"])
+                if isinstance(end.get("atom"), int) and not isinstance(end.get("atom"), bool):
+                    atom_ends.setdefault(sp, set()).add(end["atom"])
+                elif isinstance(end.get("bond"), (list, tuple)) and len(end["bond"]) == 2:
+                    i, j = end["bond"]
+                    if isinstance(i, int) and isinstance(j, int):
+                        bond_ends.setdefault(sp, set()).update((i, j))
+    return atom_ends, bond_ends
+
+
 def _abbreviate(
     frag_el: ET.Element,
     src: Any,
@@ -2698,8 +2826,12 @@ def _abbreviate(
     ids,
     colors: _Colors | None = None,
     paint_attaching_bond: bool = True,
+    protected_atoms: set[int] | None = None,
+    protected_bond_atoms: set[int] | None = None,
 ) -> int:
     used: set[int] = set()
+    prot_a = protected_atoms or set()
+    prot_b = protected_bond_atoms or set()
     # Protect any ring/atom carrying an attached Markush hydrogen marker (e.g. G = H) from contraction.
     frag_nodes_by_id = {n.get("id"): n for n in frag_el.findall("n")}
     node_id_to_idx = {n.get("id"): idx for idx, n in enumerate(nodes)}
@@ -2726,11 +2858,18 @@ def _abbreviate(
         if spec is not None:
             resolved[key] = spec
     order = sorted(resolved, key=lambda g: -Chem.MolFromSmarts(resolved[g][0]).GetNumAtoms())
+    fallback_subgroups: list[str] = []
     for name in order:
         smarts, expansion, left_label, right_label = resolved[name]
         for match in src.GetSubstructMatches(Chem.MolFromSmarts(smarts)):
             group = set(match)
             if group & used or any(nodes[i].get("NodeType") == "Fragment" for i in match):
+                continue
+            if (group & prot_a) or (set(match[1:]) & prot_b):
+                if match[0] in prot_a and name.startswith("O") and len(name) > 1:
+                    sub = name[1:]
+                    if sub not in resolved and resolve_abbreviation(sub) is not None and sub not in fallback_subgroups:
+                        fallback_subgroups.append(sub)
                 continue
             external = [(a, nb.GetIdx()) for a in match for nb in src.GetAtomWithIdx(a).GetNeighbors()
                         if nb.GetIdx() not in group]
@@ -2749,6 +2888,28 @@ def _abbreviate(
                 _contract_divalent(frag_el, nodes, match, [external[0][1], external[1][1]], expansion,
                                    left_label, right_label, ids, colors=colors)
                 count += 1
+    for sub in fallback_subgroups:
+        spec = resolve_abbreviation(sub)
+        if spec is None:
+            continue
+        smarts, expansion, left_label, right_label = spec
+        for match in src.GetSubstructMatches(Chem.MolFromSmarts(smarts)):
+            group = set(match)
+            if group & used or any(nodes[i].get("NodeType") == "Fragment" for i in match):
+                continue
+            if (group & prot_a) or (set(match[1:]) & prot_b):
+                continue
+            external = [(a, nb.GetIdx()) for a in match for nb in src.GetAtomWithIdx(a).GetNeighbors()
+                        if nb.GetIdx() not in group]
+            if len(external) != 1 or any(a != match[0] for a, _ in external):
+                continue
+            head_atom = src.GetAtomWithIdx(match[0])
+            used |= group
+            _contract(frag_el, nodes, match, external[0][1], expansion,
+                      left_label, right_label, ids, colors=colors,
+                      paint_attaching_bond=paint_attaching_bond,
+                      head_radical=(head_atom.GetNumRadicalElectrons() == 1))
+            count += 1
     return count
 
 

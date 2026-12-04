@@ -12,6 +12,7 @@ that looks wrong is drawn as given and reported.
 """
 from __future__ import annotations
 
+import copy
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -29,6 +30,7 @@ from ..constants import (
     LAYOUT_INTER_GAP_BONDS,
     LAYOUT_PLUS_GAP,
 )
+from ..label_geometry import label_box as _label_box, text_box as _text_box
 from ..render import conformer as conformer_runtime
 from ..render import renderer as R
 from ..render.schema import StructureRef
@@ -74,8 +76,9 @@ RELAYOUT_BULGE = 1.35
 SAMPLES = 24
 CARBON_REACH, LABEL_REACH = 3.5, 6.5   # how close a curve may pass an atom
 CARBON_STANDOFF, LABEL_STANDOFF = 3.0, 7.0   # where an arrow starts or stops from an atom
-HEIGHT_STEPS = (1.0, 1.4, 1.9, 2.5)   # arc heights tried, relative to the default
+HEIGHT_STEPS = (1.0, 0.72, 0.55, 1.35, 1.75)   # arc heights tried, relative to the default
 LABEL_OBSTACLE = 8.0
+BOX_CLEARANCE = 1.8        # minimum clearance from any non-endpoint printed label box
 BOND_CLEARANCE = 2.0       # how close an arrow may pass a bond it does not start or end at
 ARROW_CLEARANCE = 3.0      # how close two arrows may run, away from their tails
 HEAD_CLEARANCE = 6.0       # how close two arrowheads may come
@@ -180,13 +183,11 @@ def _validate(brief: dict) -> list[str]:
                 errors.append(f"Species {ident}: orientation is not available for a conformer template.")
         elif entry.get("orientation") is not None:
             ori = entry["orientation"]
-            if isinstance(ori, str):
-                if ori not in R.ORIENTATIONS:
-                    errors.append(f"Species {ident}: orientation must be one of {list(R.ORIENTATIONS)}.")
-            elif isinstance(ori, list) and 1 <= len(ori) <= 2 and all(o in R.ORIENTATIONS for o in ori):
-                pass
-            else:
-                errors.append(f"Species {ident}: orientation must be one of {list(R.ORIENTATIONS)} or a 1-2 step list.")
+            if not R.is_valid_orientation(ori):
+                errors.append(
+                    f"Species {ident}: orientation must be one of {list(R.ORIENTATIONS)}, "
+                    "{'bond': [i, j], 'angle': deg}, {'rotate': deg}, or a 1-3 step list."
+                )
         if entry.get("align_to") is not None and not (isinstance(entry["align_to"], str) and entry["align_to"].strip()):
             errors.append(f"Species {ident}: align_to must name another species id.")
         if entry.get("ts_bracket"):
@@ -559,6 +560,7 @@ class _Drawing:
     bonds: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     marks: list = field(default_factory=list)
+    text_boxes: list = field(default_factory=list)
 
 
 def _reach(atom: dict) -> float:
@@ -588,14 +590,15 @@ def _recompute_bbox(frag: Any) -> tuple[float, float, float, float]:
     return frag.bbox
 
 
-def _snap_visible_hex_grid(frag: Any, vis_set: set[int], mol: Any = None) -> None:
+def _snap_visible_hex_grid(frag: Any, vis_set: set[int], mol: Any = None, *, skip_snap: bool = False) -> None:
     """Snap slightly tilted hexagonal-grid molecules (alkane chains or fused aryl rings tilted by
-    RDKit PCA) back onto ChemDraw's exact ±30°/±90° hexagonal grid via a small rigid-body rotation."""
-    if not getattr(frag, "atoms", None) or not getattr(frag, "bonds", None):
+    RDKit PCA) back onto ChemDraw's exact ±30°/±90° or 0°/±60°/±120° hexagonal grid via a small
+    rigid-body rotation. Skipped when the species pinned an explicit angle or aligned to a reference."""
+    if skip_snap or not getattr(frag, "atoms", None) or not getattr(frag, "bonds", None):
         return
     idx_by_atom = {a["index"]: k for k, a in enumerate(frag.atoms)}
 
-    def _fit_pairs(pairs: list[tuple[int, int]], max_deg: float) -> float | None:
+    def _fit_pairs(pairs: list[tuple[int, int]], max_deg: float, *, allow_zero_grid: bool = True) -> float | None:
         sum_c = sum_s = 0.0
         count = 0
         for i, j in pairs:
@@ -612,8 +615,14 @@ def _snap_visible_hex_grid(frag: Any, vis_set: set[int], mol: Any = None) -> Non
         if math.hypot(sum_c, sum_s) / count < 0.85:
             return None
         phi = math.atan2(sum_s, sum_c)
-        # Standard ChemDraw ±30°/±90° hexagonal grid satisfies 6 * theta ≡ pi (mod 2*pi).
-        d_phi = (math.pi - phi + math.pi) % (2.0 * math.pi) - math.pi
+        # Standard ChemDraw ±30°/±90° hexagonal grid satisfies 6 * theta ≡ pi (mod 2*pi);
+        # horizontal sawhorse 0°/±60°/±120° grid satisfies 6 * theta ≡ 0 (mod 2*pi).
+        d_phi_30 = (math.pi - phi + math.pi) % (2.0 * math.pi) - math.pi
+        if allow_zero_grid:
+            d_phi_0 = (-phi + math.pi) % (2.0 * math.pi) - math.pi
+            d_phi = d_phi_0 if abs(d_phi_0) < abs(d_phi_30) else d_phi_30
+        else:
+            d_phi = d_phi_30
         d_theta = d_phi / 6.0
         if math.radians(0.4) < abs(d_theta) <= math.radians(max_deg):
             return d_theta
@@ -625,7 +634,7 @@ def _snap_visible_hex_grid(frag: Any, vis_set: set[int], mol: Any = None) -> Non
         for i, j in ((idx_by_atom.get(b.get("atom1")), idx_by_atom.get(b.get("atom2"))),)
         if i is not None and j is not None and i in vis_set and j in vis_set
     ]
-    d_theta = _fit_pairs(all_vis_pairs, 15.0)
+    d_theta = _fit_pairs(all_vis_pairs, 15.0, allow_zero_grid=True)
     if d_theta is None and mol is not None:
         # Fallback for polycyclic scaffolds (e.g. norbornane-fused benzo-heterocycles): snap any
         # visible 6-membered aromatic ring onto the standard upright ChemDraw benzene orientation.
@@ -635,7 +644,7 @@ def _snap_visible_hex_grid(frag: Any, vis_set: set[int], mol: Any = None) -> Non
                 for k in range(6):
                     arom_pairs.append((ring[k], ring[(k + 1) % 6]))
         if arom_pairs:
-            d_theta = _fit_pairs(arom_pairs, 20.0)
+            d_theta = _fit_pairs(arom_pairs, 20.0, allow_zero_grid=False)
     if d_theta is None:
         return
     cx, cy = frag.cx, frag.cy
@@ -724,15 +733,37 @@ def _regularize_fused_bicyclo221(frag: Any, mol: Any) -> None:
             _put(c7, 0.500, 1.380)
 
 
-def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | None) -> None:
-    """Pre-compute which atoms survive abbreviation and their visible text label extents for layout."""
+def _init_visible_footprint(
+    frag: Any,
+    smiles: str | None,
+    groups: list[str] | None,
+    *,
+    protected_atoms: set[int] | None = None,
+    protected_bond_atoms: set[int] | None = None,
+    skip_hex_snap: bool = False,
+) -> None:
+    """Pre-compute which atoms survive abbreviation and their exact visible label boxes for layout."""
     if not smiles or not getattr(frag, "atoms", None):
         return
     mol = Chem.MolFromSmiles(smiles)
     if mol is None or mol.GetNumAtoms() != len(frag.atoms):
         return
+    prot_a = protected_atoms or set()
+    prot_b = protected_bond_atoms or set()
     hidden: set[int] = set()
     label_pads: dict[int, tuple[float, float, float, float]] = {}
+    label_texts: dict[int, str] = {}
+
+    def _record_abbrev_label(head_idx: int, external: list[tuple[int, int]], left_label: str, right_label: str) -> None:
+        ax = frag.atoms[head_idx]["x"]
+        mean_nx = sum(frag.atoms[o]["x"] for _, o in external) / len(external)
+        rest_on_left = (mean_nx <= ax)
+        txt = left_label if rest_on_left else right_label
+        just = "Left" if rest_on_left else "Right"
+        x1, y1, x2, y2 = _label_box(txt, 0.0, 0.0, just, 10.0)
+        label_pads[head_idx] = (max(0.0, -x1), max(0.0, x2), max(0.0, -y1), max(0.0, y2))
+        label_texts[head_idx] = txt
+
     if groups:
         resolved: dict[str, tuple[str, str, str, str]] = {}
         for raw in groups:
@@ -744,11 +775,18 @@ def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | N
                 resolved[key] = spec
         order = sorted(resolved, key=lambda g: -Chem.MolFromSmarts(resolved[g][0]).GetNumAtoms())
         used: set[int] = set()
+        fallback_subgroups: list[str] = []
         for name in order:
             smarts, _exp, left_label, right_label = resolved[name]
             for match in mol.GetSubstructMatches(Chem.MolFromSmarts(smarts)):
                 group = set(match)
                 if group & used:
+                    continue
+                if (group & prot_a) or (set(match[1:]) & prot_b):
+                    if match[0] in prot_a and name.startswith("O") and len(name) > 1:
+                        sub = name[1:]
+                        if sub not in resolved and figure_house.resolve_abbreviation(sub) is not None and sub not in fallback_subgroups:
+                            fallback_subgroups.append(sub)
                     continue
                 external = [
                     (a, nb.GetIdx())
@@ -766,32 +804,52 @@ def _init_visible_footprint(frag: Any, smiles: str | None, groups: list[str] | N
                 used |= group
                 head_idx = match[0]
                 hidden.update(match[1:])
-                ax = frag.atoms[head_idx]["x"]
-                mean_nx = sum(frag.atoms[o]["x"] for _, o in external) / len(external)
-                rest_on_left = (mean_nx <= ax)
-                txt = left_label if rest_on_left else right_label
-                w = figure_house._label_width(txt)
-                if rest_on_left:
-                    label_pads[head_idx] = (3.5, max(3.5, w - 2.5), 5.0, 5.0)
-                else:
-                    label_pads[head_idx] = (max(3.5, w - 2.5), 3.5, 5.0, 5.0)
-    if not hidden:
-        _snap_visible_hex_grid(frag, set(range(len(frag.atoms))), mol)
-        _regularize_fused_bicyclo221(frag, mol)
-        _recompute_bbox(frag)
-        return
+                _record_abbrev_label(head_idx, external, left_label, right_label)
+        for sub in fallback_subgroups:
+            spec = figure_house.resolve_abbreviation(sub)
+            if spec is None:
+                continue
+            smarts, _exp, left_label, right_label = spec
+            for match in mol.GetSubstructMatches(Chem.MolFromSmarts(smarts)):
+                group = set(match)
+                if group & used:
+                    continue
+                if (group & prot_a) or (set(match[1:]) & prot_b):
+                    continue
+                external = [
+                    (a, nb.GetIdx())
+                    for a in match
+                    for nb in mol.GetAtomWithIdx(a).GetNeighbors()
+                    if nb.GetIdx() not in group
+                ]
+                if len(external) != 1 or any(a != match[0] for a, _ in external):
+                    continue
+                used |= group
+                head_idx = match[0]
+                hidden.update(match[1:])
+                _record_abbrev_label(head_idx, external, left_label, right_label)
+
     vis = [i for i in range(len(frag.atoms)) if i not in hidden]
     for i in vis:
         if i in label_pads:
             continue
         atom = frag.atoms[i]
         sym = atom.get("symbol", "C")
-        if sym != "C" or atom.get("charge") or atom.get("radical"):
-            label_pads[i] = (4.0, 4.0, 5.0, 5.0)
-    frag._vis_atoms = vis
+        charge = int(atom.get("charge") or 0)
+        circled = (R._CHARGE_STYLE.get() == "circled" and abs(charge) == 1)
+        if sym != "C" or (charge and not circled) or atom.get("isotope"):
+            nh = int(atom.get("num_hydrogens") or 0)
+            h_str = "" if nh <= 0 else ("H" if nh == 1 else f"H{nh}")
+            shown = f"{sym}{h_str}"
+            x1, y1, x2, y2 = _label_box(shown, 0.0, 0.0, "Left", 10.0)
+            label_pads[i] = (max(0.0, -x1), max(0.0, x2), max(0.0, -y1), max(0.0, y2))
+            label_texts[i] = shown
     frag._vis_labels = label_pads
+    frag._vis_label_texts = label_texts
+    if hidden:
+        frag._vis_atoms = vis
     _recompute_bbox(frag)
-    _snap_visible_hex_grid(frag, set(vis), mol)
+    _snap_visible_hex_grid(frag, set(vis), mol, skip_snap=skip_hex_snap)
     _regularize_fused_bicyclo221(frag, mol)
     _recompute_bbox(frag)
 
@@ -945,14 +1003,53 @@ def _snap_serpentine_grid(
             arrow_x.append((a_left, a_right))
             cursor = a_right + arrow_margin
 
-    # Pass 2: center every species in its column and snap every horizontal arrow to shared [a_left, a_right]
+    # Pass 2: center every species in its column and snap every horizontal arrow to shared [a_left, a_right].
+    # If Row 0 has fewer columns than n_cols (e.g., 3 species turning into a 4-species Row 1), keep Row 0's
+    # turn species plumb above Row 1's start (col n_cols-1) and spread Row 0 evenly from col 0 to n_cols-1
+    # so there is no empty left column.
     hover_by_host: dict[int, list[dict]] = {}
     for row in rows:
         for it in row:
             host = it.get("hover_host")
             if it["t"] == "frag" and host is not None:
                 hover_by_host.setdefault(host.uid, []).append(it)
-    for cols_here in row_slots:
+
+    spread_row0 = (
+        len(row_slots) >= 2
+        and len(row_slots[0]) >= 2
+        and len(row_slots[0]) < n_cols
+        and row_dirs[0] == 1
+        and (row_slots[0][0][0] - min_c) > 0
+        and (row_slots[0][-1][0] - min_c) == n_cols - 1
+    )
+    row0_arrows = [it for it in rows[0] if it["t"] == "arrow"] if spread_row0 else []
+    row0_arrow_ids = {id(a) for a in row0_arrows}
+    if spread_row0:
+        n_r0 = len(row_slots[0])
+        x_start, x_end = col_cx[0], col_cx[n_cols - 1]
+        r0_cxs = [x_start + (x_end - x_start) * k / (n_r0 - 1) for k in range(n_r0)]
+        for k, (_, f_it) in enumerate(row_slots[0]):
+            frag = f_it["inst"].frag
+            dx = r0_cxs[k] - frag.cx
+            if abs(dx) > 1e-6:
+                R._shift_atoms(frag.atoms, dx, 0.0)
+                _recompute_bbox(frag)
+                for h_it in hover_by_host.get(f_it["inst"].uid, ()):
+                    h_frag = h_it["inst"].frag
+                    R._shift_atoms(h_frag.atoms, dx, 0.0)
+                    _recompute_bbox(h_frag)
+        if len(row0_arrows) == n_r0 - 1:
+            for k, a_it in enumerate(row0_arrows):
+                f_left = row_slots[0][k][1]
+                f_right = row_slots[0][k + 1][1]
+                rpad_l = f_left.get("pads", (0.0, 0.0, 0.0, 0.0))[1]
+                lpad_r = f_right.get("pads", (0.0, 0.0, 0.0, 0.0))[0]
+                a_it["tail"] = f_left["inst"].frag.bbox[2] + rpad_l + arrow_margin
+                a_it["head"] = f_right["inst"].frag.bbox[0] - lpad_r - arrow_margin
+
+    for r_idx, cols_here in enumerate(row_slots):
+        if r_idx == 0 and spread_row0:
+            continue
         for col, f_it in cols_here:
             c = col - min_c
             frag = f_it["inst"].frag
@@ -965,6 +1062,8 @@ def _snap_serpentine_grid(
                     R._shift_atoms(h_frag.atoms, dx, 0.0)
                     _recompute_bbox(h_frag)
     for c_lo, c_hi, a_it in arrow_spans:
+        if id(a_it) in row0_arrow_ids:
+            continue
         g = c_lo - min_c
         a_left, a_right = arrow_x[g]
         if a_it["head"] >= a_it["tail"]:
@@ -983,6 +1082,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
     by_id = {g["id"]: g for g in grounded}
     raw_species = {str(e["id"]): e for e in brief.get("species") or [] if isinstance(e, dict) and e.get("id")}
     ts_ids = _ts_species_ids(brief)
+    prot_atoms, prot_bonds = figure_house.move_protected_atoms(brief)
     insts: list[_Inst] = []
     notes: list[str] = []
     resolved_refs: dict[str, Any] = {}
@@ -1004,6 +1104,10 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         except Exception:
             return None
 
+    def _species_groups(species: str) -> list[str] | None:
+        sp_cfg = raw_species.get(species) or {}
+        return sp_cfg["abbreviate"] if ("abbreviate" in sp_cfg and sp_cfg["abbreviate"] is not None) else brief.get("abbreviate")
+
     def structure(species: str, label: str | None = None) -> Any:
         item = by_id[species]
         if item.get("newman"):
@@ -1022,8 +1126,14 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             StructureRef(id=species, smiles=item["smiles"], label=label, orientation=orient),
             reference_mol=ref_mol,
         )
-        groups = sp_cfg["abbreviate"] if ("abbreviate" in sp_cfg and sp_cfg["abbreviate"] is not None) else brief.get("abbreviate")
-        _init_visible_footprint(frag, item.get("smiles"), groups)
+        groups = _species_groups(species)
+        skip_snap = bool(align_target) or R.has_explicit_angle_orientation(orient)
+        _init_visible_footprint(
+            frag, item.get("smiles"), groups,
+            protected_atoms=prot_atoms.get(species),
+            protected_bond_atoms=prot_bonds.get(species),
+            skip_hex_snap=skip_snap,
+        )
         if species not in resolved_refs:
             rm = _ref_mol_from_frag(item.get("smiles"), frag)
             if rm is not None:
@@ -1103,13 +1213,50 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         placed_h: dict[str, _Inst] = {}
         host_frag = host_inst.frag
         row_idx = host_inst.row
-        for h_idx, h_sp in enumerate(hover_ids):
+        host_vis = _vis_atom_set(host_frag)
+        host_labels = getattr(host_frag, "_vis_labels", {}) or {}
+        host_idx_map = {a["index"]: k for k, a in enumerate(host_frag.atoms)}
+        host_bonds = [
+            (i, j, (host_frag.atoms[i]["x"], host_frag.atoms[i]["y"]),
+             (host_frag.atoms[j]["x"], host_frag.atoms[j]["y"]))
+            for b in host_frag.bonds
+            for i, j in ((host_idx_map.get(b.get("atom1")), host_idx_map.get(b.get("atom2"))),)
+            if i is not None and j is not None and i in host_vis and j in host_vis
+        ]
+        host_boxes: list[tuple[int | None, tuple[float, float, float, float]]] = []
+        for idx in host_vis:
+            ax, ay = host_frag.atoms[idx]["x"], host_frag.atoms[idx]["y"]
+            dl, dr, du, dd = host_labels.get(idx, (3.0, 3.0, 3.0, 3.0))
+            host_boxes.append((idx, (ax - dl, ay - du, ax + dr, ay + dd)))
+        if host_frag.ref.label:
+            lw = R._estimate_text_width([host_frag.ref.label]) / 2.0 + 16.0
+            host_boxes.append((None, (host_frag.cx - lw, host_frag.bbox[3] + 4.0,
+                                      host_frag.cx + lw, host_frag.bbox[3] + 32.0)))
+        placed_boxes: list[tuple[float, float, float, float]] = [
+            tb["box"] for tb in _row_text_boxes([it for it in row_items if it["t"] == "arrow"], y_offset=0.0)
+        ]
+        # Reserve the outgoing horizontal reaction-arrow shaft corridor beside the host so a hover
+        # reagent never sits across the upcoming reaction arrow tail.
+        if direction == 1:
+            placed_boxes.append((host_frag.bbox[2] + 4.0, -9.0, host_frag.bbox[2] + 110.0, 9.0))
+        else:
+            placed_boxes.append((host_frag.bbox[0] - 110.0, -9.0, host_frag.bbox[0] - 4.0, 9.0))
+
+        def _boxes_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float], pad: float = 0.0) -> bool:
+            return not (a[2] + pad < b[0] or b[2] + pad < a[0] or a[3] + pad < b[1] or b[3] + pad < a[1])
+
+        def _pt_box_d(px: float, py: float, b: tuple[float, float, float, float]) -> float:
+            return math.hypot(max(b[0] - px, 0.0, px - b[2]), max(b[1] - py, 0.0, py - b[3]))
+
+        for h_sp in hover_ids:
             h_inst = new(h_sp)
             h_inst.row = row_idx
             h_frag = h_inst.frag
-            # Find the host atom/bond AND the hover reagent's reactive atom in step_moves
-            anchor_x = host_frag.cx + direction * 14.0
-            h_atom_x = h_frag.cx
+            h_smiles = by_id[h_sp].get("smiles")
+            h_groups = _species_groups(h_sp)
+            target_pt = (host_frag.cx, host_frag.cy)
+            target_atoms: set[int] = set()
+            self_atom_idx: int | None = None
             for mv in step_moves:
                 f_end, t_end = mv.get("from") or {}, mv.get("to") or {}
                 other_end, self_end = None, None
@@ -1119,27 +1266,151 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                     self_end, other_end = t_end, f_end
                 if other_end is not None:
                     if isinstance(self_end.get("atom"), int) and self_end["atom"] < len(h_frag.atoms):
-                        h_atom_x = h_frag.atoms[self_end["atom"]]["x"]
+                        self_atom_idx = self_end["atom"]
                     if isinstance(other_end.get("atom"), int) and other_end["atom"] < len(host_frag.atoms):
-                        tx = host_frag.atoms[other_end["atom"]]["x"]
-                        out_sign = -1.0 if tx < host_frag.cx - 1.0 else (1.0 if tx > host_frag.cx + 1.0 else float(direction))
-                        anchor_x = tx + out_sign * 10.0
+                        a_idx = other_end["atom"]
+                        target_pt = (host_frag.atoms[a_idx]["x"], host_frag.atoms[a_idx]["y"])
+                        target_atoms = {a_idx}
                         break
                     if isinstance(other_end.get("bond"), list) and len(other_end["bond"]) == 2:
                         i0, i1 = other_end["bond"]
                         if i0 < len(host_frag.atoms) and i1 < len(host_frag.atoms):
-                            bx = (host_frag.atoms[i0]["x"] + host_frag.atoms[i1]["x"]) / 2.0
-                            out_sign = -1.0 if bx < host_frag.cx - 1.0 else (1.0 if bx > host_frag.cx + 1.0 else float(direction))
-                            anchor_x = bx + out_sign * 10.0
+                            target_pt = ((host_frag.atoms[i0]["x"] + host_frag.atoms[i1]["x"]) / 2.0,
+                                         (host_frag.atoms[i0]["y"] + host_frag.atoms[i1]["y"]) / 2.0)
+                            target_atoms = {i0, i1}
                             break
-            h_target_x = anchor_x + h_idx * 42.0 * direction
-            # Position cleanly above host's visible top edge so the reactive atom sits right above the target site
-            target_bottom = host_frag.bbox[1] - 20.0
-            dy_shift = target_bottom - h_frag.bbox[3]
-            dx_shift = h_target_x - h_atom_x
+
+            # Precompute 4 dihedral candidates for the hover reagent so its reactive atom can face the target
+            ori_candidates: list[Any] = []
+            for ori in (None, "flip_horizontal", "flip_vertical", "rotate_180"):
+                cand = copy.deepcopy(h_frag)
+                if ori is not None:
+                    R._orient_fragment(cand, ori)
+                    _init_visible_footprint(
+                        cand, h_smiles, h_groups,
+                        protected_atoms=prot_atoms.get(h_sp),
+                        protected_bond_atoms=prot_bonds.get(h_sp),
+                        skip_hex_snap=True,
+                    )
+                ori_candidates.append(cand)
+
+            # Search open angular sectors around target_pt (in screen +y-down degrees: -90 is straight up, +90 is down)
+            angles_deg = (-90, -60, -120, -45, -135, 90, 60, 120, 45, 135, -30, -150, 30, 150, 0, 180)
+            dists = (2.2 * bond, 2.75 * bond, 3.3 * bond, 3.85 * bond)
+            best_score: float | None = None
+            best_frag = None
+            col_lo = host_frag.bbox[0] - 6.0
+            col_hi = host_frag.bbox[2] + 6.0
+
+            for cand_base in ori_candidates:
+                c_vis = _vis_atom_set(cand_base)
+                c_labels = getattr(cand_base, "_vis_labels", {}) or {}
+                if self_atom_idx is not None:
+                    rx0, ry0 = cand_base.atoms[self_atom_idx]["x"], cand_base.atoms[self_atom_idx]["y"]
+                else:
+                    rx0, ry0 = cand_base.cx, cand_base.cy
+                # Vector from reactive atom to hover reagent's visible centroid (bulky tail direction)
+                tail_vx = cand_base.cx - rx0
+                tail_vy = cand_base.cy - ry0
+                tail_len = math.hypot(tail_vx, tail_vy)
+
+                for dist in dists:
+                    for ang_deg in angles_deg:
+                        rad_a = math.radians(ang_deg)
+                        ux, uy = math.cos(rad_a), math.sin(rad_a)
+                        px = target_pt[0] + dist * ux
+                        py = target_pt[1] + dist * uy
+                        dx, dy = px - rx0, py - ry0
+                        c_bbox = (cand_base.bbox[0] + dx, cand_base.bbox[1] + dy,
+                                  cand_base.bbox[2] + dx, cand_base.bbox[3] + dy)
+
+                        score = 0.0
+                        # 1. Hard collision check against host label boxes, bonds, and arrow/hover boxes
+                        for h_idx_b, hbox in host_boxes:
+                            if _boxes_overlap(c_bbox, hbox, pad=7.5):
+                                score += 5000.0
+                        for pbox in placed_boxes:
+                            if _boxes_overlap(c_bbox, pbox, pad=14.0):
+                                score += 5000.0
+                        for idx_c in c_vis:
+                            ax_c = cand_base.atoms[idx_c]["x"] + dx
+                            ay_c = cand_base.atoms[idx_c]["y"] + dy
+                            dl, dr, du, dd = c_labels.get(idx_c, (3.0, 3.0, 3.0, 3.0))
+                            abox = (ax_c - dl, ay_c - du, ax_c + dr, ay_c + dd)
+                            for _, _, ba, bb in host_bonds:
+                                # Check bond endpoints and midpoint against reagent's visible atom box
+                                for t_u in (0.0, 0.25, 0.5, 0.75, 1.0):
+                                    bx_s = ba[0] + t_u * (bb[0] - ba[0])
+                                    by_s = ba[1] + t_u * (bb[1] - ba[1])
+                                    if _pt_box_d(bx_s, by_s, abox) < 8.5:
+                                        score += 500.0
+                                        break
+
+                        # 2. Line-of-sight AND curved-arc clearance from reactive atom to target_pt
+                        for s_i in range(2, 11):
+                            u_s = s_i / 12.0
+                            lx = px + u_s * (target_pt[0] - px)
+                            ly = py + u_s * (target_pt[1] - py)
+                            for h_idx_b, hbox in host_boxes:
+                                if h_idx_b in target_atoms:
+                                    continue
+                                if _pt_box_d(lx, ly, hbox) < 4.5:
+                                    score += 250.0
+                            for bi, bj, ba, bb in host_bonds:
+                                if bi in target_atoms or bj in target_atoms:
+                                    continue
+                                if _segment_distance((lx, ly), (lx, ly), ba, bb) < 4.0:
+                                    score += 180.0
+                        # Ensure at least one curved-arc bulge side clears every host box and non-target bond
+                        arc_penalties = []
+                        for a_side in (-1.0, 1.0):
+                            test_arc = _arc((px, py), 5.0, target_pt, 3.0, a_side, 1.0)
+                            ap = 0.0
+                            for ax_p, ay_p in test_arc["pts"][2:-2]:
+                                for h_idx_b, hbox in host_boxes:
+                                    if h_idx_b in target_atoms:
+                                        continue
+                                    if _pt_box_d(ax_p, ay_p, hbox) < 2.2:
+                                        ap += 450.0
+                                        break
+                                for bi, bj, ba, bb in host_bonds:
+                                    if bi in target_atoms or bj in target_atoms:
+                                        continue
+                                    if _segment_distance((ax_p, ay_p), (ax_p, ay_p), ba, bb) < 2.5:
+                                        ap += 350.0
+                                        break
+                            arc_penalties.append(ap)
+                        score += min(arc_penalties)
+
+                        # 3. Prefer reactive atom facing target_pt (bulky tail pointing outward along (ux, uy))
+                        if tail_len > 1.0:
+                            dot = (tail_vx * ux + tail_vy * uy) / tail_len
+                            score += (1.0 - dot) * 35.0
+
+                        # 4. Keep hover reagent within host column (tight on the incoming-arrow side so it never
+                        # crowds the previous step's cross_eq/conditions, slightly open on the outgoing upper side).
+                        eff_col_lo = col_lo - (14.0 if (uy < -0.15 and direction == -1) else 0.0)
+                        eff_col_hi = col_hi + (14.0 if (uy < -0.15 and direction == 1) else 0.0)
+                        if c_bbox[0] < eff_col_lo:
+                            score += 220.0 + (eff_col_lo - c_bbox[0]) * 6.0
+                        if c_bbox[2] > eff_col_hi:
+                            score += 220.0 + (c_bbox[2] - eff_col_hi) * 6.0
+
+                        # 5. Prefer close direct attack in the upper hemisphere (away from compound label below host)
+                        score += (dist / bond) * 8.0
+                        if uy > 0.15:
+                            score += 55.0
+
+                        if best_score is None or score < best_score:
+                            best_score = score
+                            best_frag = (cand_base, dx, dy, c_bbox)
+
+            chosen_base, dx_shift, dy_shift, chosen_bbox = best_frag
+            h_frag = copy.deepcopy(chosen_base)
             R._shift_atoms(h_frag.atoms, dx_shift, dy_shift)
             _recompute_bbox(h_frag)
-            # Also lift row's hover reagent clear of host's left/right atoms when target is already near top
+            h_inst.frag = h_frag
+            placed_boxes.append(chosen_bbox)
             lpad, rpad, tpad, bpad = _species_pads(h_sp, raw_species, ts_ids)
             row_items.append({"t": "frag", "inst": h_inst, "pads": (lpad, rpad, tpad, bpad),
                               "hover_host": host_inst})
@@ -1315,14 +1586,29 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
     return rows, step_insts, notes, v_arrows
 
 
-def _row_extent(row: list[dict]) -> tuple[float, float]:
+def _frag_label_drop(frag: Any, circled_charges: bool) -> float:
+    """Vertical offset below ``frag.bbox[3]`` for the species label; adds 7 pt when a bottom-edge
+    visible atom carries a circled formal charge so the charge symbol never collides with the label."""
+    if circled_charges and getattr(frag, "atoms", None):
+        vis = _vis_atom_set(frag)
+        if any(
+            abs(int(frag.atoms[i].get("charge") or 0)) == 1
+            and frag.atoms[i]["y"] >= frag.bbox[3] - 8.5
+            for i in vis
+        ):
+            return 24.0
+    return 14.0
+
+
+def _row_extent(row: list[dict], circled_charges: bool = False) -> tuple[float, float]:
     top = bottom = 0.0
     for item in row:
         if item["t"] == "frag":
             frag = item["inst"].frag
             _, _, tpad, bpad = item.get("pads", (0.0, 0.0, 0.0, 0.0))
             top = min(top, frag.bbox[1] - tpad)
-            bottom = max(bottom, frag.bbox[3] + bpad + (20.0 if frag.ref.label else 0.0))
+            lbl_extra = (_frag_label_drop(frag, circled_charges) + 6.0) if frag.ref.label else 0.0
+            bottom = max(bottom, frag.bbox[3] + bpad + lbl_extra)
         elif item["t"] == "arrow":
             if item.get("above_arc"):
                 top = min(top, -36.0)
@@ -1363,34 +1649,50 @@ def _up_angle(point, centre) -> float:
     return math.atan2(-(point[1] - centre[1]), point[0] - centre[0])
 
 
-def _arc(src, src_r: float, dst, dst_r: float, side: float, scale: float) -> dict:
+def _arc(
+    src,
+    src_r: float,
+    dst,
+    dst_r: float,
+    side: float,
+    scale: float,
+    *,
+    from_bond_offset: bool = False,
+    to_bond_offset: bool = False,
+) -> dict:
     """A circular arc from ``src`` to ``dst`` that bulges to ``side`` of the chord.
 
     The bulge (the sagitta) is 0.45 of the chord, kept between BULGE_MIN and BULGE_MAX and
-    multiplied by ``scale``; ``side`` +1 or -1 picks the normal (-uy, ux) or its opposite. The
-    arc then stops ``src_r`` and ``dst_r`` short of the atoms, along the circle itself, so it
-    lands on an atom's edge from the side it arrives on. ``pts`` samples the arc from source
-    to target; ``sweep`` is signed, positive when the arc turns anticlockwise on the page.
+    multiplied by ``scale``, capped so the subtended sweep never exceeds 188 deg; ``side`` +1
+    or -1 picks the normal (-uy, ux) or its opposite. Bond-midpoint endpoints are offset 2.0 pt
+    toward the bulge normal so tails/heads sit cleanly beside the bond stroke.
     """
-    chord = max(math.dist(src, dst), 1.0)
-    ux, uy = _unit(dst[0] - src[0], dst[1] - src[1])
+    ux0, uy0 = _unit(dst[0] - src[0], dst[1] - src[1])
+    nx, ny = -uy0 * side, ux0 * side
+    eff_src = (src[0] + nx * 2.0, src[1] + ny * 2.0) if from_bond_offset else src
+    eff_dst = (dst[0] + nx * 2.0, dst[1] + ny * 2.0) if to_bond_offset else dst
+    chord = max(math.dist(eff_src, eff_dst), 1.0)
+    ux, uy = _unit(eff_dst[0] - eff_src[0], eff_dst[1] - eff_src[1])
     nx, ny = -uy * side, ux * side
     height = min(max(0.45 * chord, BULGE_MIN), BULGE_MAX) * scale
     if chord < 15.0:
-        height = min(height, 0.60 * chord * min(scale, 1.25))
+        height = min(height, 0.38 * chord)
+    # Hard cap: never exceed 188 deg total subtended angle (prevents giant 248 deg balloon loops).
+    max_height = 0.5 * chord * math.tan(math.radians(188.0) / 4.0)
+    height = max(min(height, max_height), 1.0)
     radius = chord * chord / (8.0 * height) + height / 2.0
-    mx, my = (src[0] + dst[0]) / 2.0, (src[1] + dst[1]) / 2.0
+    mx, my = (eff_src[0] + eff_dst[0]) / 2.0, (eff_src[1] + eff_dst[1]) / 2.0
     centre = (mx - nx * (radius - height), my - ny * (radius - height))
     total = 4.0 * math.atan(2.0 * height / chord)          # the angle the whole arc subtends
-    begin = _up_angle(src, centre)
+    begin = _up_angle(eff_src, centre)
     apex = (mx + nx * height, my + ny * height)
 
     def at(angle):
         return centre[0] + radius * math.cos(angle), centre[1] - radius * math.sin(angle)
     # Turn the way that passes the apex half-way: anticlockwise (+1) or clockwise (-1) on the page.
     turn = 1.0 if math.dist(at(begin + total / 2.0), apex) <= math.dist(at(begin - total / 2.0), apex) else -1.0
-    eff_src_r = min(src_r, 0.55 * chord) if chord < 15.0 else src_r
-    eff_dst_r = min(dst_r, 0.55 * chord) if chord < 15.0 else dst_r
+    eff_src_r = min(src_r, 0.45 * chord) if chord < 15.0 else src_r
+    eff_dst_r = min(dst_r, 0.45 * chord) if chord < 15.0 else dst_r
     trim_src = 2.0 * math.asin(min(1.0, eff_src_r / (2.0 * radius)))
     trim_dst = 2.0 * math.asin(min(1.0, eff_dst_r / (2.0 * radius)))
     sweep = max(total - trim_src - trim_dst, 0.15 * total)
@@ -1399,9 +1701,94 @@ def _arc(src, src_r: float, dst, dst_r: float, side: float, scale: float) -> dic
     return {"centre": centre, "radius": radius, "sweep": turn * sweep, "pts": pts}
 
 
+def _short_hook_arc(
+    other_pt: tuple[float, float],
+    atom_pt: tuple[float, float],
+    is_bond_to_atom: bool,
+    atom_pad: tuple[float, float, float, float],
+    side: float,
+    scale: float,
+    *,
+    tucked: bool = False,
+) -> dict:
+    """Dedicated ChemDraw-style short-hook arc for bond <-> endpoint-atom moves (heterolysis,
+    lone-pair push into adjacent bond, carbonyl pi-cleavage). Guarantees radius >= 5.8 pt
+    (>= 0.40 BL), 95-145 deg sweep, clean 2.3 pt bond standoff, and landing outside the
+    target atom's printed label box. When ``tucked`` is True (for spiro/ring-junction carbons),
+    the tip lands beside the atom before the junction rather than overshooting into ring bonds."""
+    blen = max(math.dist(other_pt, atom_pt), 8.0)
+    ux, uy = _unit(atom_pt[0] - other_pt[0], atom_pt[1] - other_pt[1])
+    nx, ny = -uy * side, ux * side
+    dl, dr, du, dd = atom_pad
+    if dl == 0.0 and dr == 0.0 and du == 0.0 and dd == 0.0:
+        if tucked:
+            ex, ey = _unit(0.95 * nx - 0.18 * ux, 0.95 * ny - 0.18 * uy)
+            edge_r = 4.0 + max(scale - 1.0, 0.0) * 1.0
+        else:
+            ex, ey = _unit(0.86 * nx + 0.36 * ux, 0.86 * ny + 0.36 * uy)
+            edge_r = 4.0 + max(scale - 1.0, 0.0) * 1.4
+    else:
+        if tucked:
+            ex, ey = _unit(0.95 * nx - 0.28 * ux, 0.95 * ny - 0.28 * uy)
+        else:
+            ex, ey = _unit(0.88 * nx + 0.32 * ux, 0.88 * ny + 0.32 * uy)
+        # Exact ray-exit distance from atom center to its printed label rectangle [-dl, dr] x [-du, dd],
+        # never clamped below the actual label width (so multi-letter labels like "OH" are never pierced).
+        ray_x = (dr / ex) if ex > 1e-4 else ((-dl / ex) if ex < -1e-4 else 99.0)
+        ray_y = (dd / ey) if ey > 1e-4 else ((-du / ey) if ey < -1e-4 else 99.0)
+        edge_r = max(min(ray_x, ray_y) + 2.8 + max(scale - 1.0, 0.0) * 1.0, 5.6)
+    bond_off = 2.3 + max(scale - 1.0, 0.0) * 0.8
+    p_bond = (other_pt[0] + (0.24 if tucked else 0.36) * blen * ux + bond_off * nx,
+              other_pt[1] + (0.24 if tucked else 0.36) * blen * uy + bond_off * ny)
+    p_atom = (atom_pt[0] + edge_r * ex, atom_pt[1] + edge_r * ey)
+    p0, p1 = (p_bond, p_atom) if is_bond_to_atom else (p_atom, p_bond)
+    chord = max(math.dist(p0, p1), 8.0)
+    cux, cuy = _unit(p1[0] - p0[0], p1[1] - p0[1])
+    cnx, cny = -cuy, cux
+    hook_side = 1.0 if (cnx * nx + cny * ny) >= 0.0 else -1.0
+    hnx, hny = cnx * hook_side, cny * hook_side
+    height = min(0.24 * chord + 0.6 * max(scale - 1.0, 0.0), 0.32 * chord) if tucked else min(0.28 * chord + 0.75 * max(scale - 1.0, 0.0), 0.36 * chord)
+    radius = chord * chord / (8.0 * height) + height / 2.0
+    mx, my = (p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0
+    centre = (mx - hnx * (radius - height), my - hny * (radius - height))
+    sweep = 4.0 * math.atan(2.0 * height / chord)
+    begin = _up_angle(p0, centre)
+    apex = (mx + hnx * height, my + hny * height)
+
+    def at(angle):
+        return centre[0] + radius * math.cos(angle), centre[1] - radius * math.sin(angle)
+
+    turn = 1.0 if math.dist(at(begin + sweep / 2.0), apex) <= math.dist(at(begin - sweep / 2.0), apex) else -1.0
+    pts = [at(begin + turn * sweep * k / SAMPLES) for k in range(SAMPLES + 1)]
+    return {"centre": centre, "radius": radius, "sweep": turn * sweep, "pts": pts}
+
+
 def _shift_arc(arc: dict, dy: float) -> dict:
     return {**arc, "centre": (arc["centre"][0], arc["centre"][1] + dy),
             "pts": [(x, y + dy) for x, y in arc["pts"]]}
+
+
+def _pt_box_dist(px: float, py: float, box: tuple[float, float, float, float]) -> float:
+    x1, y1, x2, y2 = box
+    return math.hypot(max(x1 - px, 0.0, px - x2), max(y1 - py, 0.0, py - y2))
+
+
+def _box_hits(points, text_boxes: list[dict], endpoint_atom_keys: set, bond_atom_keys: set | None = None) -> list[dict]:
+    """Printed atom, abbreviation, compound-label or condition text boxes an arrow slices or grazes."""
+    if not text_boxes:
+        return []
+    b_atoms = bond_atom_keys or set()
+    found: dict[Any, dict] = {}
+    for tb in text_boxes:
+        if tb["key"] in endpoint_atom_keys:
+            continue
+        box = tb["box"]
+        # For atoms terminating a moved bond (e.g. O in O-C or PMP in C-PMP), check the interior body
+        # points[3:-3] so starting/landing at the bond midpoint does not false-flag the adjacent label.
+        samples = points[3:-3] if (tb["key"] in b_atoms and len(points) > 6) else points[1:-1]
+        if any(_pt_box_dist(x, y, box) < BOX_CLEARANCE for x, y in samples):
+            found[tb["key"]] = tb
+    return list(found.values())
 
 
 def _hits(points, atoms: list[dict], skip: set) -> list[dict]:
@@ -1430,15 +1817,70 @@ def _segment_distance(p, q, a, b) -> float:
     return min(point(p, a, b), point(q, a, b), point(a, p, q), point(b, p, q))
 
 
-def _bond_hits(points, bonds: list[dict], skip: set) -> list[dict]:
-    """Bonds an arrow cuts or grazes, other than those at the atoms it starts or ends on."""
+def _bond_hits(
+    points,
+    bonds: list[dict],
+    skip: set,
+    *,
+    moved_bonds: set | None = None,
+    endpoint_pts: list[tuple[float, float]] | None = None,
+    incident_crossing_only: bool = False,
+) -> list[dict]:
+    """Bonds an arrow cuts or grazes.
+
+    When ``moved_bonds`` is provided, only the exact bond(s) participating in the electron move
+    are wholly exempt; other bonds incident to ``src`` or ``dst`` flag grazing/crossings during
+    routing (and actual geometric crossings during hard self-check) outside a 4.5 pt grace zone.
+    """
     found = []
     for bond in bonds:
-        if bond["atoms"] & skip:
-            continue
-        if any(_segment_distance(p, q, bond["a"], bond["b"]) < BOND_CLEARANCE for p, q in zip(points, points[1:])):
-            found.append(bond)
+        if moved_bonds is not None:
+            if bond["key"] in moved_bonds:
+                continue
+            is_incident = bool(bond["atoms"] & skip)
+            thresh = 1e-6 if (is_incident and incident_crossing_only) else BOND_CLEARANCE
+            hit = False
+            for p, q in zip(points, points[1:]):
+                if is_incident and endpoint_pts:
+                    mx, my = (p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0
+                    if any(math.hypot(mx - ep[0], my - ep[1]) < 4.5 for ep in endpoint_pts):
+                        continue
+                if _segment_distance(p, q, bond["a"], bond["b"]) < thresh:
+                    hit = True
+                    break
+            if hit:
+                found.append(bond)
+        else:
+            if bond["atoms"] & skip:
+                continue
+            if any(_segment_distance(p, q, bond["a"], bond["b"]) < BOND_CLEARANCE for p, q in zip(points, points[1:])):
+                found.append(bond)
     return found
+
+
+def _tangent_penalties(points, bonds: list[dict], endpoint_atom_keys: set, moved_bonds: set) -> int:
+    """Count departure/arrival tangents that leave or land nearly collinear with a non-moved incident bond."""
+    if not endpoint_atom_keys or len(points) < 3:
+        return 0
+    bad = 0
+    v_start = _unit(points[1][0] - points[0][0], points[1][1] - points[0][1])
+    v_end = _unit(points[-2][0] - points[-1][0], points[-2][1] - points[-1][1])
+    for bond in bonds:
+        if bond["key"] in moved_bonds:
+            continue
+        shared = bond["atoms"] & endpoint_atom_keys
+        if not shared:
+            continue
+        pa, pb = bond["a"], bond["b"]
+        for end_pt, v_tan in ((points[0], v_start), (points[-1], v_end)):
+            da, db = math.dist(end_pt, pa), math.dist(end_pt, pb)
+            if min(da, db) > 9.5:
+                continue
+            root_pt, far_pt = (pa, pb) if da <= db else (pb, pa)
+            b_dir = _unit(far_pt[0] - root_pt[0], far_pt[1] - root_pt[1])
+            if v_tan[0] * b_dir[0] + v_tan[1] * b_dir[1] > 0.85:  # within ~32 deg of bond ray
+                bad += 1
+    return bad
 
 
 def _arrows_clash(first, second, *, shared_fishhook_head: bool = False) -> bool:
@@ -1458,35 +1900,180 @@ def _arrows_clash(first, second, *, shared_fishhook_head: bool = False) -> bool:
     return any(_segment_distance(p, q, r, t) < ARROW_CLEARANCE for p, q in zip(a, a[1:]) for r, t in zip(b, b[1:]))
 
 
-def _choose_arc(src, src_r: float, dst, dst_r: float, *, atoms: list[dict], bonds: list[dict], skip: set,
-                placed: list, bulge: float, centre, electrons: int = 2, dst_keys: set | None = None) -> dict:
-    """The arc that meets the fewest atoms, bonds and arrows already drawn; then the lowest; then
-    the preferred side (outside the molecule for a move within one, else higher on the page)."""
+def _row_charge_spots(row: list[dict]) -> list[tuple[float, float]]:
+    """Estimated open-bisector positions of circled formal charges on a row, used as soft
+    obstacles so curved arrows avoid stealing a charged atom's only open charge sector."""
+    spots: list[tuple[float, float]] = []
+    for item in row:
+        if item["t"] != "frag":
+            continue
+        frag = item["inst"].frag
+        vis = _vis_atom_set(frag)
+        idx_map = {a["index"]: k for k, a in enumerate(frag.atoms)}
+        nbs: dict[int, list[float]] = {i: [] for i in vis}
+        for b in frag.bonds:
+            i, j = idx_map.get(b.get("atom1")), idx_map.get(b.get("atom2"))
+            if i is None or j is None or i not in vis or j not in vis:
+                continue
+            ai, aj = frag.atoms[i], frag.atoms[j]
+            nbs[i].append(math.atan2(aj["y"] - ai["y"], aj["x"] - ai["x"]))
+            nbs[j].append(math.atan2(ai["y"] - aj["y"], ai["x"] - aj["x"]))
+        for i in vis:
+            a = frag.atoms[i]
+            if abs(int(a.get("charge") or 0)) != 1:
+                continue
+            angs = sorted(nbs.get(i) or [])
+            if not angs:
+                bis = -math.pi / 4.0
+            elif len(angs) == 1:
+                bis = angs[0] + math.pi
+            else:
+                best_gap, bis = -1.0, -math.pi / 2.0
+                for k in range(len(angs)):
+                    a0 = angs[k]
+                    a1 = angs[(k + 1) % len(angs)] + (2.0 * math.pi if k + 1 == len(angs) else 0.0)
+                    gap = a1 - a0
+                    if gap > best_gap:
+                        best_gap = gap
+                        bis = a0 + gap / 2.0
+            reach = 8.0 if a.get("symbol", "C") == "C" else 11.2
+            spots.append((a["x"] + reach * math.cos(bis), a["y"] + reach * math.sin(bis)))
+    return spots
+
+
+def _own_box_hits(points, text_boxes: list[dict], endpoint_atom_keys: set) -> int:
+    """Count if an arrow's tail or arrowhead tip lands inside or within 1.4 pt of its own endpoint's label box."""
+    if not text_boxes or not endpoint_atom_keys or len(points) < 2:
+        return 0
+    hits = 0
+    for tb in text_boxes:
+        if tb["key"] not in endpoint_atom_keys:
+            continue
+        box = tb["box"]
+        if _pt_box_dist(points[0][0], points[0][1], box) < 1.4 or _pt_box_dist(points[-1][0], points[-1][1], box) < 1.4:
+            hits += 1
+    return hits
+
+
+def _endpoint_bond_hits(points, bonds: list[dict], moved_bonds: set) -> int:
+    """Count if an arrow's arrowhead tip or tail sits within 2.5 pt of any non-moved bond stroke
+    (including bonds incident to the target atom such as O-Ts, C-I, or spiro ring bonds)."""
+    if len(points) < 2:
+        return 0
+    hits = 0
+    p0, p1 = points[0], points[-1]
+    for bond in bonds:
+        if bond["key"] in moved_bonds:
+            continue
+        if _segment_distance(p1, p1, bond["a"], bond["b"]) < 2.2 or _segment_distance(p0, p0, bond["a"], bond["b"]) < 2.2:
+            hits += 1
+    return hits
+
+
+def _choose_arc(
+    src,
+    src_r: float,
+    dst,
+    dst_r: float,
+    *,
+    atoms: list[dict],
+    bonds: list[dict],
+    skip: set,
+    placed: list,
+    bulge: float,
+    centre,
+    electrons: int = 2,
+    dst_keys: set | None = None,
+    text_boxes: list[dict] = (),
+    moved_bonds: set | None = None,
+    endpoint_atom_keys: set | None = None,
+    from_is_bond: bool = False,
+    to_is_bond: bool = False,
+    short_hook: tuple | None = None,
+    charge_spots: list[tuple[float, float]] = (),
+) -> dict:
+    """Select the cleanest curved arrow using a weighted cost over text boxes, bonds, atoms,
+    other arrows, endpoint tangents, endpoint-bond/own-label clearance, reserved charge bisectors,
+    arc sweep/radius quality, and outside-of-molecule preference."""
     best = None
+    ep_atoms = endpoint_atom_keys if endpoint_atom_keys is not None else skip
+    m_bonds = moved_bonds if moved_bonds is not None else set()
+    ep_pts = [src, dst]
     for height, scale in enumerate(HEIGHT_STEPS):
         for side in (-1.0, 1.0):
-            arc = _arc(src, src_r, dst, dst_r, side, scale * bulge)
-            points = arc["pts"]
-            arrow_hits = 0
-            for other in placed:
-                if isinstance(other, dict):
-                    other_pts = other["pts"]
-                    shared = (electrons == 1 and other.get("electrons") == 1
-                              and bool(dst_keys) and bool(dst_keys & other.get("dst_keys", set())))
-                else:
-                    other_pts = other
-                    shared = False
-                if _arrows_clash(points, other_pts, shared_fishhook_head=shared):
-                    arrow_hits += 1
-            hits = len(_hits(points, atoms, skip)) + len(_bond_hits(points, bonds, skip)) + arrow_hits
-            mid = points[SAMPLES // 2]
-            if centre is not None:
-                preference = -math.hypot(mid[0] - centre[0], mid[1] - centre[1])
+            if short_hook is not None:
+                if scale < 1.0:
+                    continue
+                other_pt, atom_pt, is_b2a, atom_pad = short_hook
+                cand_arcs = [
+                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=False), 0.0),
+                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=True), 6.0),
+                ]
             else:
-                preference = mid[1]
-            key = (hits, height, preference)
-            if best is None or key < best[0]:
-                best = (key, arc)
+                cand_arcs = [(_arc(
+                    src, src_r, dst, dst_r, side, scale * bulge,
+                    from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
+                ), 0.0)]
+                if not to_is_bond and dst_r == CARBON_STANDOFF:
+                    cand_arcs.append((_arc(
+                        src, src_r, dst, dst_r + 1.8, side, scale * bulge,
+                        from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
+                    ), 4.0))
+            for arc, extra_pen in cand_arcs:
+                points = arc["pts"]
+                arrow_hits = 0
+                for other in placed:
+                    if isinstance(other, dict):
+                        other_pts = other["pts"]
+                        shared = (electrons == 1 and other.get("electrons") == 1
+                                  and bool(dst_keys) and bool(dst_keys & other.get("dst_keys", set())))
+                    else:
+                        other_pts = other
+                        shared = False
+                    if _arrows_clash(points, other_pts, shared_fishhook_head=shared):
+                        arrow_hits += 1
+                n_box = len(_box_hits(points, list(text_boxes), ep_atoms, skip - ep_atoms))
+                n_own_box = _own_box_hits(points, list(text_boxes), ep_atoms)
+                n_bond_cross = len(_bond_hits(
+                    points, bonds, skip, moved_bonds=moved_bonds, endpoint_pts=ep_pts,
+                    incident_crossing_only=True,
+                ))
+                n_bond_all = len(_bond_hits(points, bonds, skip, moved_bonds=moved_bonds, endpoint_pts=ep_pts))
+                n_bond_graze = max(0, n_bond_all - n_bond_cross)
+                n_ep_bond = _endpoint_bond_hits(points, bonds, m_bonds) if moved_bonds is not None else 0
+                n_atom = len(_hits(points, atoms, skip))
+                n_tan = _tangent_penalties(points, bonds, ep_atoms, m_bonds) if moved_bonds is not None else 0
+                n_chg = sum(
+                    1 for cx_s, cy_s in charge_spots
+                    if any(math.hypot(x - cx_s, y - cy_s) < 6.8 for x, y in points)
+                )
+                sweep_deg = abs(math.degrees(arc["sweep"]))
+                arc_len = arc["radius"] * abs(arc["sweep"])
+                mid = points[SAMPLES // 2]
+                if centre is not None:
+                    pref = -math.hypot(mid[0] - centre[0], mid[1] - centre[1])
+                else:
+                    pref = mid[1]
+                cost = (
+                    240.0 * n_bond_cross
+                    + 180.0 * arrow_hits
+                    + 140.0 * n_own_box
+                    + 135.0 * n_box
+                    + 65.0 * n_ep_bond
+                    + 70.0 * n_chg
+                    + 45.0 * n_bond_graze
+                    + 35.0 * n_atom
+                    + 20.0 * n_tan
+                    + extra_pen
+                    + (60.0 if sweep_deg > 175.0 else 0.0)
+                    + (250.0 if sweep_deg > 195.0 else 0.0)
+                    + (100.0 if arc["radius"] < 5.6 else 0.0)
+                    + 4.0 * height
+                    + 0.08 * arc_len
+                    + 0.02 * pref
+                )
+                if best is None or cost < best[0]:
+                    best = (cost, arc)
     return best[1]
 
 
@@ -1528,6 +2115,59 @@ def _label_obstacles(row: list[dict]) -> list[dict]:
     return found
 
 
+def _row_text_boxes(row: list[dict], y_offset: float = 0.0, circled_charges: bool = False) -> list[dict]:
+    """Exact printed text rectangles for visible atom/abbreviation labels, compound labels,
+    and reaction-arrow conditions on a row."""
+    found: list[dict] = []
+    for item in row:
+        if item["t"] == "frag":
+            inst = item["inst"]
+            frag = inst.frag
+            vis = _vis_atom_set(frag)
+            vis_labels = getattr(frag, "_vis_labels", None) or {}
+            vis_texts = getattr(frag, "_vis_label_texts", None) or {}
+            for idx in vis:
+                if idx not in vis_labels:
+                    continue
+                ax, ay = frag.atoms[idx]["x"], frag.atoms[idx]["y"]
+                dl, dr, du, dd = vis_labels[idx]
+                txt = vis_texts.get(idx, f"atom {idx}")
+                found.append({
+                    "key": (inst.uid, idx),
+                    "label": f"the {inst.species} label {txt!r}",
+                    "box": (ax - dl, ay - du, ax + dr, ay + dd),
+                })
+            if frag.ref.label:
+                drop = _frag_label_drop(frag, circled_charges)
+                bx = _text_box(frag.ref.label, frag.cx, frag.bbox[3] + drop, "Center", 10.0)
+                found.append({"key": ("label", inst.uid), "label": f"the label {frag.ref.label}", "box": bx})
+        elif item["t"] == "arrow":
+            mid = (item["tail"] + item["head"]) / 2.0
+            y = y_offset
+            if item.get("cross_eq"):
+                ceq = item["cross_eq"]
+                to_t = normalize_condition_text(str(ceq.get("to") or "")).strip()
+                from_t = normalize_condition_text(str(ceq.get("from") or "")).strip()
+                if to_t:
+                    found.append({"key": ("ceq_to", id(item)), "label": f"the text {to_t!r}",
+                                  "box": _text_box(to_t, mid, y - 24.0, "Center", 10.0)})
+                if from_t:
+                    found.append({"key": ("ceq_from", id(item)), "label": f"the text {from_t!r}",
+                                  "box": _text_box(from_t, mid, y + 30.0, "Center", 10.0)})
+            if item.get("above"):
+                txt = "\n".join(item["above"])
+                below_bl = (len(item["above"]) - 1) * R._LINE_ADVANCE + R._DESCENT
+                extra_up = 26.0 if isinstance(item.get("above_arc"), dict) else (32.0 if item.get("cross_eq") else 0.0)
+                found.append({"key": ("above", id(item)), "label": f"the condition {txt!r}",
+                              "box": _text_box(txt, mid, y - LAYOUT_BELOW_GAP - below_bl - extra_up, "Center", 10.0)})
+            if item.get("below"):
+                txt = "\n".join(item["below"])
+                extra_dn = 32.0 if item.get("cross_eq") else 0.0
+                found.append({"key": ("below", id(item)), "label": f"the condition {txt!r}",
+                              "box": _text_box(txt, mid, y + LAYOUT_BELOW_GAP + R._CAP_HEIGHT + extra_dn, "Center", 10.0)})
+    return found
+
+
 def _row_curves(brief: dict, step_insts: list[dict], rows: list[list[dict]], bulge: float) -> dict[int, list[dict]]:
     """Curved arrows in row-local coordinates, keyed by row."""
     atoms_by_row: dict[int, list[dict]] = {}
@@ -1540,15 +2180,58 @@ def _row_curves(brief: dict, step_insts: list[dict], rows: list[list[dict]], bul
             for number, a in enumerate(item["inst"].frag.atoms) if number in vis
         ] + _label_obstacles(row)
     bonds_by_row = {row_index: _row_bonds(row) for row_index, row in enumerate(rows)}
+    use_circled = brief.get("charges") == "circled"
+    boxes_by_row = {row_index: _row_text_boxes(row, y_offset=0.0, circled_charges=use_circled) for row_index, row in enumerate(rows)}
+    charges_by_row = {row_index: (_row_charge_spots(row) if use_circled else []) for row_index, row in enumerate(rows)}
     curves: dict[int, list[dict]] = {i: [] for i in range(len(rows))}
     for number, step in enumerate(brief["steps"], 1):
         subs = step_insts[number - 1]["subs"]
         for index, move in enumerate(step.get("moves") or [], 1):
-            src_inst, dst_inst = subs[move["from"]["species"]], subs[move["to"]["species"]]
-            (sx, sy), src_r, src_keys = _anchor(src_inst, move["from"])
-            (tx, ty), dst_r, dst_keys = _anchor(dst_inst, move["to"])
+            m_from, m_to = move["from"], move["to"]
+            src_inst, dst_inst = subs[m_from["species"]], subs[m_to["species"]]
+            (sx, sy), src_r, src_keys = _anchor(src_inst, m_from)
+            (tx, ty), dst_r, dst_keys = _anchor(dst_inst, m_to)
             row = src_inst.row
             skip = src_keys | dst_keys
+            from_is_bond = m_from.get("bond") is not None
+            to_is_bond = m_to.get("bond") is not None
+            moved_bonds: set = set()
+            if from_is_bond:
+                i, j = m_from["bond"]
+                moved_bonds.add(("bond", src_inst.uid, min(i, j), max(i, j)))
+            if to_is_bond:
+                i, j = m_to["bond"]
+                moved_bonds.add(("bond", dst_inst.uid, min(i, j), max(i, j)))
+            endpoint_atom_keys: set = set()
+            if m_from.get("atom") is not None:
+                endpoint_atom_keys.add((src_inst.uid, m_from["atom"]))
+            if m_to.get("atom") is not None:
+                endpoint_atom_keys.add((dst_inst.uid, m_to["atom"]))
+
+            # Detect bond <-> own-endpoint-atom heterolytic / lone-pair push moves for dedicated short-hook geometry
+            short_hook = None
+            if src_inst is dst_inst:
+                atoms_list = src_inst.frag.atoms
+                vis_labels = getattr(src_inst.frag, "_vis_labels", None) or {}
+                if from_is_bond and m_to.get("atom") is not None and m_to["atom"] in m_from["bond"]:
+                    a_idx = m_to["atom"]
+                    o_idx = m_from["bond"][1] if m_from["bond"][0] == a_idx else m_from["bond"][0]
+                    short_hook = (
+                        (atoms_list[o_idx]["x"], atoms_list[o_idx]["y"]),
+                        (atoms_list[a_idx]["x"], atoms_list[a_idx]["y"]),
+                        True,
+                        vis_labels.get(a_idx, (0.0, 0.0, 0.0, 0.0)),
+                    )
+                elif to_is_bond and m_from.get("atom") is not None and m_from["atom"] in m_to["bond"]:
+                    a_idx = m_from["atom"]
+                    o_idx = m_to["bond"][1] if m_to["bond"][0] == a_idx else m_to["bond"][0]
+                    short_hook = (
+                        (atoms_list[o_idx]["x"], atoms_list[o_idx]["y"]),
+                        (atoms_list[a_idx]["x"], atoms_list[a_idx]["y"]),
+                        False,
+                        vis_labels.get(a_idx, (0.0, 0.0, 0.0, 0.0)),
+                    )
+
             centre = None
             if src_inst is dst_inst:
                 vis = _vis_atom_set(src_inst.frag)
@@ -1556,22 +2239,49 @@ def _row_curves(brief: dict, step_insts: list[dict], rows: list[list[dict]], bul
                 centre = (sum(a["x"] for a in pts) / len(pts), sum(a["y"] for a in pts) / len(pts))
             # Arrows are routed in the order given, each around those already drawn in its row.
             elec = move.get("electrons", 2)
-            arc = _choose_arc((sx, sy), src_r, (tx, ty), dst_r, atoms=atoms_by_row[row], bonds=bonds_by_row[row],
-                              skip=skip, placed=curves[row], bulge=bulge, centre=centre,
-                              electrons=elec, dst_keys=dst_keys)
-            curves[row].append({"step": number, "move": index, "electrons": elec, "dst_keys": dst_keys,
-                                "color": move.get("color"), "arc": arc, "pts": arc["pts"], "skip": skip})
+            arc = _choose_arc(
+                (sx, sy), src_r, (tx, ty), dst_r,
+                atoms=atoms_by_row[row], bonds=bonds_by_row[row],
+                skip=skip, placed=curves[row], bulge=bulge, centre=centre,
+                electrons=elec, dst_keys=dst_keys,
+                text_boxes=boxes_by_row[row],
+                moved_bonds=moved_bonds,
+                endpoint_atom_keys=endpoint_atom_keys,
+                from_is_bond=from_is_bond,
+                to_is_bond=to_is_bond,
+                short_hook=short_hook,
+                charge_spots=charges_by_row[row],
+            )
+            curves[row].append({
+                "step": number, "move": index, "electrons": elec, "dst_keys": dst_keys,
+                "color": move.get("color"), "arc": arc, "pts": arc["pts"], "skip": skip,
+                "moved_bonds": moved_bonds, "endpoint_atom_keys": endpoint_atom_keys,
+                "endpoint_pts": [(sx, sy), (tx, ty)],
+            })
     return curves
 
 
-def _crossings(curves: list[dict], atoms: list[dict], bonds: list[dict] = ()) -> list[dict]:
-    """Atoms, bonds and other arrows a curved arrow runs into (other than at its own endpoints)."""
+def _crossings(
+    curves: list[dict],
+    atoms: list[dict],
+    bonds: list[dict] = (),
+    text_boxes: list[dict] = (),
+) -> list[dict]:
+    """Atoms, bonds, printed text boxes and other arrows a curved arrow runs into."""
     found = []
     for number, curve in enumerate(curves):
         for atom in _hits(curve["pts"], atoms, curve["skip"]):
             found.append({"step": curve["step"], "move": curve["move"], "with": atom["label"]})
-        for bond in _bond_hits(curve["pts"], list(bonds), curve["skip"]):
+        for bond in _bond_hits(
+            curve["pts"], list(bonds), curve["skip"],
+            moved_bonds=curve.get("moved_bonds"),
+            endpoint_pts=curve.get("endpoint_pts"),
+            incident_crossing_only=True,
+        ):
             found.append({"step": curve["step"], "move": curve["move"], "with": bond["label"]})
+        ep_a = curve.get("endpoint_atom_keys", curve["skip"])
+        for tb in _box_hits(curve["pts"], list(text_boxes), ep_a, curve["skip"] - ep_a):
+            found.append({"step": curve["step"], "move": curve["move"], "with": tb["label"]})
         for other in curves[:number]:
             shared = (curve.get("electrons") == 1 and other.get("electrons") == 1
                       and bool(curve.get("dst_keys")) and bool(curve.get("dst_keys") & other.get("dst_keys", set())))
@@ -1625,9 +2335,10 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
     inline_title = brief.get("title") if (isinstance(brief.get("title"), str) and not brief.get("panel_label")) else None
     cell_room = 76.0 if brief.get("electrochemical_cell") else 0.0
     cursor = FIRST_ROW_TOP + cell_room + (TITLE_ROOM if (inline_title or brief.get("title") or brief.get("panel_label")) else 0.0)
+    use_circled = brief.get("charges") == "circled"
     offsets: list[float] = []
     for row_index, row in enumerate(rows):
-        top, bottom = _row_extent(row)
+        top, bottom = _row_extent(row, circled_charges=use_circled)
         for curve in local_curves[row_index]:
             ys = [y for _, y in curve["pts"]]
             top, bottom = min(top, min(ys)), max(bottom, max(ys))
@@ -1638,15 +2349,20 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
             from_inst = va["from_inst"]
             from_bpad = va["from_pads"][3]
             to_tpad = va["to_pads"][2]
-            from_bottom = from_inst.frag.bbox[3] + (16.0 if from_inst.frag.ref.label else 0.0) + from_bpad + 7.0
+            from_lbl = (_frag_label_drop(from_inst.frag, use_circled) + 2.0) if from_inst.frag.ref.label else 0.0
+            from_bottom = from_inst.frag.bbox[3] + from_lbl + from_bpad + 7.0
             # Reserve extra room if a downward curved arrow sits below the parent row.
             for curve in local_curves[from_inst.row]:
                 from_bottom = max(from_bottom, max(y for _, y in curve["pts"]) + 6.0)
             to_top_local = va["to_inst"].frag.bbox[1] - to_tpad
+            for curve in local_curves[row_index]:
+                to_top_local = min(to_top_local, min(y for _, y in curve["pts"]) - 4.0)
             extra_v = (14.0 if va.get("from_has_caption") else 0.0) + (16.0 if va.get("cross_eq") else 0.0)
             needed_offset = from_bottom + V_ARROW_MIN_LEN + extra_v + 7.0 - to_top_local
             if needed_offset > offset:
                 offset = needed_offset
+            va["from_label_extra"] = from_lbl
+            va["to_curve_top_pad"] = max(0.0, (va["to_inst"].frag.bbox[1] - to_tpad) - to_top_local)
         offsets.append(offset)
         cursor = offset + bottom + ROW_GAP
         for item in row:
@@ -1659,6 +2375,8 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
         for curve in local_curves[row_index]:
             curve["arc"] = _shift_arc(curve["arc"], offset)
             curve["pts"] = curve["arc"]["pts"]
+            if curve.get("endpoint_pts"):
+                curve["endpoint_pts"] = [(x, y + offset) for x, y in curve["endpoint_pts"]]
 
     curves = [c for row_index in range(len(rows)) for c in local_curves[row_index]]
     atoms = [
@@ -1669,7 +2387,29 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
         for number, a in enumerate(item["inst"].frag.atoms) if number in vis
     ] + [o for row in rows for o in _label_obstacles(row)]
     bonds = [b for row in rows for b in _row_bonds(row)]
+    text_boxes = [tb for row_index, row in enumerate(rows) for tb in _row_text_boxes(row, y_offset=offsets[row_index], circled_charges=use_circled)]
     marks = _clash_marks(brief, rows)
+
+    # Unify compound-label baselines across each serpentine row so sibling labels align on one horizon.
+    unify_labels = brief.get("wrap") == "serpentine"
+    row_label_y: dict[int, float] = {}
+    if unify_labels:
+        for row_index, row in enumerate(rows):
+            ys_lbl = [
+                item["inst"].frag.bbox[3] + _frag_label_drop(item["inst"].frag, use_circled)
+                for item in row
+                if item["t"] == "frag" and not item.get("hover_host") and item["inst"].frag.ref.label
+            ]
+            if ys_lbl:
+                row_label_y[row_index] = max(ys_lbl)
+        # Keep vertical arrow tails clear of unified row baselines
+        for va in v_arrows:
+            r_from = va["from_inst"].row
+            if r_from in row_label_y and va["from_inst"].frag.ref.label:
+                va["from_label_extra"] = max(
+                    va.get("from_label_extra", 0.0),
+                    row_label_y[r_from] - va["from_inst"].frag.bbox[3] + 2.0,
+                )
 
     def build(with_numbers: bool):
         def make(ids) -> str:
@@ -1689,7 +2429,11 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
                             xml, _, _ = R._build_fragment(frag.atoms, frag.bonds, ids)
                             parts.append(xml)
                         if frag.ref.label:
-                            label, _ = R._build_label_element(frag.ref.label, frag.cx, frag.bbox[3] + 14.0, ids)
+                            if row_index in row_label_y and not item.get("hover_host"):
+                                ly = row_label_y[row_index]
+                            else:
+                                ly = frag.bbox[3] + _frag_label_drop(frag, use_circled)
+                            label, _ = R._build_label_element(frag.ref.label, frag.cx, ly, ids)
                             parts.append(label)
                     elif item["t"] == "plus":
                         xml, _ = R._build_text_element(["+"], item["x"], y + 3.5, ids)
@@ -1725,7 +2469,7 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
     cdxml = R.render_with(build(numbers))
     clean = R.render_with(build(False)) if numbers else cdxml
     return _Drawing(cdxml=cdxml, lint_cdxml=clean, rows=rows, curves=curves, atoms=atoms, bonds=bonds, notes=notes,
-                    marks=marks)
+                    marks=marks, text_boxes=text_boxes)
 
 
 def _clash_marks(brief: dict, rows: list[list[dict]]) -> list[dict]:
@@ -1866,8 +2610,9 @@ def _v_arrow_xml(va: dict, ids) -> list[str]:
     from_bpad = va["from_pads"][3]
     to_tpad = va["to_pads"][2]
     x = (from_frag.cx + to_frag.cx) / 2.0
-    y_tail = from_frag.bbox[3] + (16.0 if from_frag.ref.label else 0.0) + (14.0 if va.get("from_has_caption") else 0.0) + from_bpad + 7.0
-    y_head = to_frag.bbox[1] - to_tpad - 7.0
+    from_lbl = va.get("from_label_extra", 16.0 if from_frag.ref.label else 0.0)
+    y_tail = from_frag.bbox[3] + from_lbl + (14.0 if va.get("from_has_caption") else 0.0) + from_bpad + 7.0
+    y_head = to_frag.bbox[1] - to_tpad - va.get("to_curve_top_pad", 0.0) - 7.0
     if y_head - y_tail < 14.0:
         y_head = y_tail + 14.0
     xml, _ = R._build_arrow(x, y_tail, x, y_head, ids, kind=R._arrow_kind(va["style"]))
@@ -2025,7 +2770,7 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     try:
         drawing = _draw(brief, grounded, width, gap_scale, bulge, numbers)
         issues = _lint_drawing(drawing.lint_cdxml)
-        crossings = _crossings(drawing.curves, drawing.atoms, drawing.bonds)
+        crossings = _crossings(drawing.curves, drawing.atoms, drawing.bonds, drawing.text_boxes)
         relayout = None
         if issues or crossings:
             first = {"issues": issues, "crossings": crossings}
@@ -2039,7 +2784,7 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
             if changed:
                 drawing = _draw(brief, grounded, new_width, new_gap, bulge, numbers)
                 issues = _lint_drawing(drawing.lint_cdxml)
-                crossings = _crossings(drawing.curves, drawing.atoms, drawing.bonds)
+                crossings = _crossings(drawing.curves, drawing.atoms, drawing.bonds, drawing.text_boxes)
                 relayout = {"changed": changed, "first_issues": first["issues"],
                             "first_crossings": first["crossings"]}
     except Exception as exc:
@@ -2090,8 +2835,9 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     final, rad_dots = figure_house.apply_radical_dots(final)
     if rad_dots:
         house_applied.append(f"radical_dots ({rad_dots})")
-    # Last, on the finished page: no charge symbol within 3 pt of a text, bond or another (P42).
-    final, moved, crowded = figure_house.clear_charge_symbols(final)
+    # Last, on the finished page: no charge symbol within 3 pt of a text, bond or another (P42),
+    # and keep every circled charge tightly owned by its atom.
+    final, moved, crowded = figure_house.clear_charge_symbols(final, enforce_ownership=True)
     house_applied += ring_applied
     try:
         target = artifact_safety.resolve_destination(

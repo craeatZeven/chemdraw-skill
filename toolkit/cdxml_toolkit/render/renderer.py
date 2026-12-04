@@ -430,37 +430,100 @@ def _align_mol_to_reference(
     except Exception:
         return None
 
-    if mcs_result.numAtoms < 3:
-        return None  # MCS too small for meaningful alignment
-
-    # Build the MCS query mol
-    mcs_mol = Chem.MolFromSmarts(mcs_result.smartsString)
-    if mcs_mol is None:
-        return None
-
-    # Get substructure matches
-    ref_match = ref_mol.GetSubstructMatch(mcs_mol)
-    target_match = target_mol.GetSubstructMatch(mcs_mol)
-
-    if not ref_match or not target_match:
-        return None
-
-    # Build atom map: (ref_idx, target_idx) for MCS atoms
-    atom_map = list(zip(ref_match, target_match))
-
-    # Ensure reference has 2D coordinates
-    if ref_mol.GetNumConformers() == 0:
-        AllChem.Compute2DCoords(ref_mol)
-
-    # Generate aligned 2D coordinates for target
+    # When a mechanistic ring closure/opening (e.g. phenonium 3-membered ring from an acyclic
+    # alkene) breaks strict ring-matching MCS, preserve exact local ring geometry via Compute2DCoords
+    # and apply a rigid 2D Kabsch rotation onto the relaxed MCS so the reaction axis stays aligned.
+    relaxed_result = None
     try:
-        AllChem.Compute2DCoords(target_mol)
-        AllChem.GenerateDepictionMatching2DStructure(
-            target_mol, ref_mol, atomMap=atom_map
+        relaxed_result = rdFMCS.FindMCS(
+            [target_mol, ref_mol],
+            timeout=5,
+            ringMatchesRingOnly=False,
+            completeRingsOnly=False,
+            bondCompare=rdFMCS.BondCompare.CompareAny,
         )
     except Exception:
-        # Alignment failed — fall back to standard coords
+        relaxed_result = None
+
+    use_rigid_kabsch = (
+        relaxed_result is not None
+        and relaxed_result.numAtoms >= 5
+        and (
+            mcs_result.numAtoms < 3
+            or relaxed_result.numAtoms >= max(mcs_result.numAtoms + 4, int(math.ceil(1.8 * mcs_result.numAtoms)))
+        )
+    )
+
+    if use_rigid_kabsch:
+        mcs_mol = Chem.MolFromSmarts(relaxed_result.smartsString)
+        if mcs_mol is None:
+            return None
+        ref_match = ref_mol.GetSubstructMatch(mcs_mol)
+        target_match = target_mol.GetSubstructMatch(mcs_mol)
+        if not ref_match or not target_match:
+            return None
+        if ref_mol.GetNumConformers() == 0:
+            AllChem.Compute2DCoords(ref_mol)
         AllChem.Compute2DCoords(target_mol)
+        try:
+            from rdkit.Geometry import Point3D
+            rconf = ref_mol.GetConformer()
+            tconf = target_mol.GetConformer()
+            n_m = len(ref_match)
+            rcx = sum(rconf.GetAtomPosition(i).x for i in ref_match) / n_m
+            rcy = sum(rconf.GetAtomPosition(i).y for i in ref_match) / n_m
+            tcx = sum(tconf.GetAtomPosition(i).x for i in target_match) / n_m
+            tcy = sum(tconf.GetAtomPosition(i).y for i in target_match) / n_m
+            num = sum(
+                (tconf.GetAtomPosition(ti).x - tcx) * (rconf.GetAtomPosition(ri).y - rcy)
+                - (tconf.GetAtomPosition(ti).y - tcy) * (rconf.GetAtomPosition(ri).x - rcx)
+                for ri, ti in zip(ref_match, target_match)
+            )
+            den = sum(
+                (tconf.GetAtomPosition(ti).x - tcx) * (rconf.GetAtomPosition(ri).x - rcx)
+                + (tconf.GetAtomPosition(ti).y - tcy) * (rconf.GetAtomPosition(ri).y - rcy)
+                for ri, ti in zip(ref_match, target_match)
+            )
+            theta = math.atan2(num, den)
+            ct, st = math.cos(theta), math.sin(theta)
+            for idx_a in range(target_mol.GetNumAtoms()):
+                p = tconf.GetAtomPosition(idx_a)
+                dx, dy = p.x - tcx, p.y - tcy
+                tconf.SetAtomPosition(idx_a, Point3D(rcx + dx * ct - dy * st, rcy + dx * st + dy * ct, 0.0))
+        except Exception:
+            pass
+    else:
+        if mcs_result.numAtoms < 3:
+            return None  # MCS too small for meaningful alignment
+
+        # Build the MCS query mol
+        mcs_mol = Chem.MolFromSmarts(mcs_result.smartsString)
+        if mcs_mol is None:
+            return None
+
+        # Get substructure matches
+        ref_match = ref_mol.GetSubstructMatch(mcs_mol)
+        target_match = target_mol.GetSubstructMatch(mcs_mol)
+
+        if not ref_match or not target_match:
+            return None
+
+        # Build atom map: (ref_idx, target_idx) for MCS atoms
+        atom_map = list(zip(ref_match, target_match))
+
+        # Ensure reference has 2D coordinates
+        if ref_mol.GetNumConformers() == 0:
+            AllChem.Compute2DCoords(ref_mol)
+
+        # Generate aligned 2D coordinates for target
+        try:
+            AllChem.Compute2DCoords(target_mol)
+            AllChem.GenerateDepictionMatching2DStructure(
+                target_mol, ref_mol, atomMap=atom_map
+            )
+        except Exception:
+            # Alignment failed — fall back to standard coords
+            AllChem.Compute2DCoords(target_mol)
 
     # For disconnected salts (e.g. [Cl-].[N+]...), GenerateDepictionMatching2DStructure aligns
     # the organic ion to ref_mol while leaving unmapped counterions far away near (0, 0).
@@ -1289,19 +1352,79 @@ def _estimate_text_height(lines: List[str]) -> float:
 ORIENTATIONS = ("flip_horizontal", "flip_vertical", "rotate_90", "rotate_180", "rotate_270")
 
 
+def _is_valid_orientation_step(step: Any) -> bool:
+    if isinstance(step, str):
+        return step in ORIENTATIONS
+    if isinstance(step, dict):
+        keys = set(step)
+        if keys == {"bond", "angle"}:
+            bond = step["bond"]
+            ang = step["angle"]
+            return (
+                isinstance(bond, (list, tuple))
+                and len(bond) == 2
+                and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in bond)
+                and bond[0] != bond[1]
+                and isinstance(ang, (int, float))
+                and not isinstance(ang, bool)
+            )
+        if keys == {"rotate"}:
+            ang = step["rotate"]
+            return isinstance(ang, (int, float)) and not isinstance(ang, bool)
+    return False
+
+
+def is_valid_orientation(orientation: Any) -> bool:
+    """True when ``orientation`` is a valid dihedral name, bond-angle/rotate object, or 1-3 step list."""
+    if _is_valid_orientation_step(orientation):
+        return True
+    if isinstance(orientation, (list, tuple)) and 1 <= len(orientation) <= 3:
+        return all(_is_valid_orientation_step(step) for step in orientation)
+    return False
+
+
+def has_explicit_angle_orientation(orientation: Any) -> bool:
+    """True when ``orientation`` explicitly pins a bond angle or arbitrary rotation."""
+    if not orientation:
+        return False
+    steps = list(orientation) if isinstance(orientation, (list, tuple)) else [orientation]
+    return any(isinstance(step, dict) for step in steps)
+
+
 def _orient_fragment(frag: ResolvedFragment, orientation: Optional[Any]) -> ResolvedFragment:
     """Mirror or turn a resolved structure about its centre, keeping its stereochemistry.
 
-    Accepts one orientation name from ``ORIENTATIONS`` or a short sequence of them (e.g.
-    ``["rotate_90", "flip_horizontal"]``) covering all 8 dihedral-group orientations.
+    Accepts one orientation name from ``ORIENTATIONS``, a bond-angle/rotation object
+    (``{"bond": [i, j], "angle": deg}`` or ``{"rotate": deg}`` with screen math angles
+    where 0 deg points right and +90 deg points up), or a 1-3 step sequence of them.
     """
     if not orientation:
         return frag
     steps = list(orientation) if isinstance(orientation, (list, tuple)) else [orientation]
     for step in steps:
-        if step not in ORIENTATIONS:
-            raise ValueError(f"orientation must be one of {list(ORIENTATIONS)}, not {step!r}")
+        if not _is_valid_orientation_step(step):
+            raise ValueError(
+                f"orientation step must be one of {list(ORIENTATIONS)}, "
+                f"{{'bond': [i, j], 'angle': deg}}, or {{'rotate': deg}}, not {step!r}"
+            )
         cx, cy = _bbox_center(_fragment_bbox(frag.atoms))
+        if isinstance(step, dict):
+            if "bond" in step:
+                i, j = step["bond"]
+                if not (0 <= i < len(frag.atoms) and 0 <= j < len(frag.atoms)):
+                    raise ValueError(f"orientation bond [{i}, {j}] out of range for {len(frag.atoms)} atoms")
+                ai, aj = frag.atoms[i], frag.atoms[j]
+                cur_math = math.atan2(-(aj["y"] - ai["y"]), aj["x"] - ai["x"])
+                tgt_math = math.radians(float(step["angle"]))
+                a_cdxml = -(tgt_math - cur_math)
+            else:
+                a_cdxml = -math.radians(float(step["rotate"]))
+            cos_a, sin_a = math.cos(a_cdxml), math.sin(a_cdxml)
+            for atom in frag.atoms:
+                dx, dy = atom["x"] - cx, atom["y"] - cy
+                atom["x"] = cx + dx * cos_a - dy * sin_a
+                atom["y"] = cy + dx * sin_a + dy * cos_a
+            continue
         if step == "rotate_90":
             for atom in frag.atoms:
                 dx, dy = atom["x"] - cx, atom["y"] - cy

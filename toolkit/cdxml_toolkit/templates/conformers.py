@@ -534,7 +534,7 @@ def _place_charges(atoms: list[dict[str, Any]], bonds: list[dict[str, Any]],
                 break
         _, px, py = best
         placed.append((px, py))
-        atom["charge_box"] = (px - half, py - half, px + half, py + half)
+        atom["charge_box"] = (px, py, px + 8.0, py + 8.0)
 
 
 def _charge_errors(charges: Any, front: Sequence[Any], rear: Sequence[Any]) -> None:

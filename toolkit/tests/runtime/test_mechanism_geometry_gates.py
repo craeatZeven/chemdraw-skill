@@ -1,0 +1,270 @@
+"""Independent CDXML geometry gates for mechanism figures:
+- curved arrow radius >= 0.38 BL (5.5 pt) and sweep <= 200 deg
+- no curved arrow slices through non-endpoint printed text boxes (measured via label_geometry)
+- move-endpoint atoms are never hidden inside contracted abbreviations (e.g. O in OTs)
+- circled formal charges maintain clear ownership ratio (<= 0.72) and <= 0.75 BL distance
+- reaction-axis orientation {"bond": [i, j], "angle": 0} + visible-core align_to keep C-C horizontal across cyclic TS/phenonium
+"""
+from __future__ import annotations
+
+import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from cdxml_toolkit.label_geometry import label_box, text_box
+from cdxml_toolkit.mcp_runtime.figure_draw import draw_figure
+
+
+def _sample_arc(arrow: ET.Element, n: int = 24) -> tuple[float, float, list[tuple[float, float]]]:
+    cx, cy = (float(v) for v in arrow.get("Center3D").split()[:2])
+    tx, ty = (float(v) for v in arrow.get("Tail3D").split()[:2])
+    ang_deg = float(arrow.get("AngularSize"))
+    sweep = math.radians(ang_deg)
+    rad = math.hypot(tx - cx, ty - cy)
+    a0 = math.atan2(-(ty - cy), tx - cx)
+    pts = [(cx + rad * math.cos(a0 + sweep * k / n), cy - rad * math.sin(a0 + sweep * k / n)) for k in range(n + 1)]
+    return rad, ang_deg, pts
+
+
+def _pt_box_dist(px: float, py: float, box: tuple[float, float, float, float]) -> float:
+    x1, y1, x2, y2 = box
+    return math.hypot(max(x1 - px, 0.0, px - x2), max(y1 - py, 0.0, py - y2))
+
+
+def _visible_label_boxes(root: ET.Element) -> list[tuple[str, tuple[float, float], tuple[float, float, float, float]]]:
+    hidden = {id(inner) for n in root.iter("n") for frag in n.findall("fragment") for inner in frag.iter()}
+    out = []
+    for n in root.iter("n"):
+        if id(n) in hidden or not n.get("p"):
+            continue
+        t = n.find("t")
+        if t is None:
+            continue
+        txt = "".join(t.itertext()).strip()
+        if not txt:
+            continue
+        ax, ay = (float(v) for v in n.get("p").split()[:2])
+        just = t.get("LabelJustification") or "Left"
+        s = t.find("s")
+        size = float(s.get("size")) if (s is not None and s.get("size")) else 10.0
+        box = label_box(txt, ax, ay, just, size)
+        bb = t.get("BoundingBox")
+        if bb:
+            p = [float(v) for v in bb.split()[:4]]
+            if len(p) == 4:
+                box = (min(box[0], p[0]), min(box[1], p[1]), max(box[2], p[2]), max(box[3], p[3]))
+        out.append((txt, (ax, ay), box))
+    return out
+
+
+def _charge_ownership_ratios(root: ET.Element) -> list[tuple[str, float, float]]:
+    hidden = {id(inner) for n in root.iter("n") for frag in n.findall("fragment") for inner in frag.iter()}
+    out = []
+    for frag in root.findall("./page/fragment"):
+        pts = {
+            n.get("id"): tuple(float(v) for v in n.get("p").split()[:2])
+            for n in frag.findall("n") if id(n) not in hidden and n.get("p")
+        }
+        for g in frag.findall("graphic"):
+            if g.get("GraphicType") != "Symbol" or g.get("SymbolType") not in ("CirclePlus", "CircleMinus"):
+                continue
+            rep = g.find("represent")
+            if rep is None or rep.get("attribute") != "Charge":
+                continue
+            oid = rep.get("object")
+            if oid not in pts or not g.get("BoundingBox"):
+                continue
+            x1, y1 = (float(v) for v in g.get("BoundingBox").split()[:2])
+            cx, cy = x1, y1
+            d_own = math.hypot(cx - pts[oid][0], cy - pts[oid][1])
+            others = [math.hypot(cx - p[0], cy - p[1]) for nid, p in pts.items() if nid != oid]
+            ratio = d_own / min(others) if others else 0.0
+            out.append((g.get("id"), d_own, ratio))
+    return out
+
+
+def test_bjoc_hypervalent_iodine_mechanism_passes_independent_geometry_gates(tmp_path):
+    brief = {
+        "kind": "mechanism",
+        "wrap": "serpentine",
+        "max_width": 780,
+        "style": "acs1996",
+        "charges": "circled",
+        "label_face": "bold",
+        "species": [
+            {
+                "id": "chalc",
+                "smiles": "O=C(c1ccccc1)/C=C/c1ccc(OC)cc1",
+                "label": "(chalcone)",
+                "abbreviate": ["PhCO", "PMP"],
+                "orientation": ["flip_horizontal", {"bond": [8, 9], "angle": 0}],
+            },
+            {
+                "id": "koser_cat",
+                "smiles": "O[I+]c1ccccc1",
+                "abbreviate": ["Ph"],
+            },
+            {
+                "id": "int1",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[CH+]c1ccc(OC)cc1",
+                "label": "(Int1)",
+                "abbreviate": ["PhCO", "PMP", "Ph"],
+                "align_to": "chalc",
+                "dashed_bonds": [{"atoms": [8, 17], "style": "partial_double"}],
+            },
+            {
+                "id": "ots",
+                "smiles": "[O-]S(=O)(=O)c1ccc(C)cc1",
+                "abbreviate": ["Ts"],
+            },
+            {
+                "id": "int2",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "(Int2)",
+                "caption": "syn-addition",
+                "abbreviate": ["PhCO", "PMP", "Ph", "OTs"],
+                "align_to": "chalc",
+            },
+            {
+                "id": "int3",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I+]c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "(Int3)",
+                "abbreviate": ["PhCO", "PMP", "Ph", "OTs"],
+                "align_to": "chalc",
+            },
+            {
+                "id": "int4",
+                "smiles": "O=C(c1ccccc1)[C@H]1[C@H](OS(=O)(=O)c2ccc(C)cc2)C21C=CC(=[O+]C)C=C2",
+                "label": "(Int4)",
+                "abbreviate": ["PhCO", "OTs"],
+                "align_to": "chalc",
+                "orientation": {"bond": [8, 9], "angle": 0},
+            },
+            {
+                "id": "int5",
+                "smiles": "O=C(c1ccccc1)[C@H](c1ccc(OC)cc1)C=[O+]S(=O)(=O)c1ccc(C)cc1",
+                "label": "(Int5)",
+                "abbreviate": ["PhCO", "PMP", "Ts"],
+                "align_to": "chalc",
+            },
+            {
+                "id": "prod",
+                "smiles": "O=C(c1ccccc1)[C@H](c1ccc(OC)cc1)C(OS(=O)(=O)c1ccc(C)cc1)OS(=O)(=O)c1ccc(C)cc1",
+                "label": "(beta,beta-ditosyloxy ketone)",
+                "abbreviate": ["PhCO", "PMP", "OTs"],
+                "align_to": "chalc",
+            },
+        ],
+        "steps": [
+            {
+                "substrates": ["chalc", "koser_cat"],
+                "hover_substrates": ["koser_cat"],
+                "products": ["int1"],
+                "cross_eq": {"from": "PhI(OH)OTs", "to": "[PhI(OH)]+ -OTs"},
+                "moves": [{"from": {"species": "chalc", "bond": [8, 9]}, "to": {"species": "koser_cat", "atom": 1}}],
+            },
+            {
+                "substrates": ["int1", "ots"],
+                "hover_substrates": ["ots"],
+                "products": ["int2"],
+                "moves": [{"from": {"species": "ots", "atom": 0}, "to": {"species": "int1", "atom": 17}}],
+            },
+            {
+                "substrates": ["int2"],
+                "products": ["int3"],
+                "direction": "down",
+                "cross_eq": {"from": "PhI(OH)OTs", "to": "[PhI(OH)]+ -OTs"},
+                "moves": [{"from": {"species": "int2", "bond": [9, 10]}, "to": {"species": "int2", "atom": 10}}],
+            },
+            {
+                "substrates": ["int3"],
+                "products": ["int4"],
+                "above": ["1,2-aryl"],
+                "below": ["migration"],
+                "moves": [
+                    {"from": {"species": "int3", "bond": [16, 28]}, "to": {"species": "int3", "atom": 8}},
+                    {"from": {"species": "int3", "bond": [8, 9]}, "to": {"species": "int3", "atom": 9}},
+                ],
+            },
+            {
+                "substrates": ["int4"],
+                "products": ["int5"],
+                "moves": [
+                    {"from": {"species": "int4", "atom": 10}, "to": {"species": "int4", "bond": [9, 10]}},
+                    {"from": {"species": "int4", "bond": [9, 21]}, "to": {"species": "int4", "atom": 21}},
+                ],
+            },
+            {
+                "substrates": ["int5", "ots"],
+                "hover_substrates": ["ots"],
+                "products": ["prod"],
+                "moves": [
+                    {"from": {"species": "ots", "atom": 0}, "to": {"species": "int5", "atom": 17}},
+                    {"from": {"species": "int5", "bond": [17, 18]}, "to": {"species": "int5", "atom": 18}},
+                ],
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "bjoc_gates.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["readback"]["status"] == "matched"
+
+    root = ET.fromstring(Path(rep["output_path"]).read_text(encoding="utf-8").split("?>", 1)[-1])
+    page = root.find("page")
+    arcs = [a for a in page.findall("arrow") if a.get("AngularSize")]
+    assert len(arcs) == 9
+
+    # 1. No collapsed 3.7 pt mini-circles and no > 200 deg giant fishbowl loops
+    for a in arcs:
+        rad, ang_deg, _ = _sample_arc(a)
+        assert rad >= 5.5, f"Arrow {a.get('id')} radius too small: {rad:.2f} pt"
+        assert ang_deg <= 200.0, f"Arrow {a.get('id')} sweep too large: {ang_deg:.1f} deg"
+
+    # 2. No curved arrow body cuts through any non-endpoint printed atom/abbreviation label box
+    lboxes = _visible_label_boxes(root)
+    for a in arcs:
+        _, _, pts = _sample_arc(a, n=32)
+        p0, p1 = pts[0], pts[-1]
+        for txt, anchor, box in lboxes:
+            if math.dist(p0, anchor) < 12.0 or math.dist(p1, anchor) < 12.0:
+                continue
+            min_d = min(_pt_box_dist(x, y, box) for x, y in pts[2:-2])
+            assert min_d >= 1.2, f"Arrow {a.get('id')} slices through label {txt!r} (min_d={min_d:.2f} pt)"
+
+    # 3. Move-endpoint O (atom 10) on Int4 must stay visible (O-Ts, never hidden inside contracted TsO)
+    int4_candidates = [f for f in page.findall("fragment") if len(f.findall("n")) >= 12]
+    assert len(int4_candidates) == 1, f"Expected single Int4 phenonium fragment, got {len(int4_candidates)}"
+    int4_labels = ["".join(t.itertext()).strip() for n in int4_candidates[0].findall("n") for t in n.findall("t")]
+    assert "O" in int4_labels and "Ts" in int4_labels, f"Int4 O should stay exposed for move endpoint: {int4_labels}"
+
+    # 4. Every circled charge symbol clearly belongs to its own atom (<= 11.25 pt, ownership ratio <= 0.68),
+    # has uniform (+8, +8) ACS 1996 sizing vector, and maintains >= 3.0 pt clearance from all labels, bonds, and arrows.
+    from cdxml_toolkit.mcp_runtime import figure_house
+    clearances = figure_house.charge_symbol_clearance(root)
+    assert clearances and min(c for _, c in clearances) >= 3.0 - 1e-6, clearances
+    for sid, d_own, ratio in _charge_ownership_ratios(root):
+        assert d_own <= 11.30, f"Charge {sid} too far from owner atom: {d_own:.2f} pt"
+        assert ratio <= 0.68, f"Charge {sid} ambiguous ownership ratio {ratio:.2f} (d_own={d_own:.2f} pt)"
+    for g in root.iter("graphic"):
+        if g.get("SymbolType") in ("CirclePlus", "CircleMinus") and g.get("BoundingBox"):
+            x1, y1, x2, y2 = (float(v) for v in g.get("BoundingBox").split()[:4])
+            assert abs((x2 - x1) - 8.0) < 0.05 and abs((y2 - y1) - 8.0) < 0.05
+
+    # 5. Partial-double backbone bond on Int1 never carries stereo Wedge/Hash Display stacked with dashes
+    int1_frag = page.findall("fragment")[2]
+    int1_by_id = {n.get("id"): n for n in int1_frag.findall("n")}
+    for b in int1_frag.findall("b"):
+        na, nb = int1_by_id.get(b.get("B")), int1_by_id.get(b.get("E"))
+        if na is not None and nb is not None and na.find("t") is None and nb.find("t") is None:
+            assert b.get("Display") is None, f"Int1 C-C partial_double bond should not carry stereo wedge/hash: {b.attrib}"
+
+    # 6. Serpentine row compound labels share one unified baseline per row
+    lbl_ys = {}
+    for t in page.findall("t"):
+        txt = "".join(t.itertext()).strip()
+        if txt in ("(chalcone)", "(Int1)", "(Int2)", "(Int3)", "(Int4)", "(Int5)", "(beta,beta-ditosyloxy ketone)"):
+            lbl_ys[txt] = float(t.get("p").split()[1])
+    row1 = [lbl_ys[k] for k in ("(chalcone)", "(Int1)", "(Int2)")]
+    row2 = [lbl_ys[k] for k in ("(Int3)", "(Int4)", "(Int5)", "(beta,beta-ditosyloxy ketone)")]
+    assert max(row1) - min(row1) < 0.1, f"Row 1 baselines misaligned: {row1}"
+    assert max(row2) - min(row2) < 0.1, f"Row 2 baselines misaligned: {row2}"
