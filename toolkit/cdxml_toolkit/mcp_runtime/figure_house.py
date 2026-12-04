@@ -1131,7 +1131,10 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
                     s.text = s.text.replace("-", "")
             base_txt = _text_of(t_el).strip() or "Cl"
             # Left-justified label starts at ax - 3.25; account for narrow glyphs ('l', 'I') so Minus sits tightly at upper-right
-            glyph_w = sum(2.4 if ch in "ilI1" else (7.2 if ch in "MW" else 6.2) for ch in base_txt)
+            glyph_w = sum(
+                2.4 if ch in "ilI1" else (3.4 if ch in "rftj" else (7.2 if ch in "MW" else 6.2))
+                for ch in base_txt
+            )
             mx = ax - 3.25 + glyph_w + 2.2
             my = ay - 5.2
             g_minus = ET.Element("graphic", {

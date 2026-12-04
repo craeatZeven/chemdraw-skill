@@ -65,7 +65,7 @@ def _is_compound_label(text: str, m: re.Match) -> bool:
 # Mechanism designators, where the trailing digit is a step count and stays on the baseline:
 # "Sn2" is written S_N2, never as a subscripted sulfur count. "S2" (disulfide) is a formula and
 # still subscripts, so only these whole tokens are exempt.
-_MECHANISM_TOKEN = re.compile(r'(?<![\w])Sn[12](?![\w])')
+_MECHANISM_TOKEN = re.compile(r'(?<![\w])(?:Sn[12]|SN[12]|E[12]|E1c[bB])(?![\w])')
 
 
 def subscript_matches(text: str) -> list[re.Match]:
@@ -344,9 +344,10 @@ def build_formatted_s_xml(
                 f'face="{face}">{xml_escape(chunk)}</s>'
             )
 
+        exempt = [(em.start(), em.end()) for em in _MECHANISM_TOKEN.finditer(rest)]
         pos = 0
         for m in SUBSCRIPT_RE.finditer(rest):
-            if _is_compound_label(rest, m):
+            if _is_compound_label(rest, m) or any(a <= m.start(1) < b for a, b in exempt):
                 run(rest[pos:m.start()], "96")
                 run(m.group(0), "0")
             else:

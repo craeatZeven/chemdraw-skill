@@ -1305,20 +1305,25 @@ def _bond_hits(points, bonds: list[dict], skip: set) -> list[dict]:
     return found
 
 
-def _arrows_clash(first, second) -> bool:
+def _arrows_clash(first, second, *, shared_fishhook_head: bool = False) -> bool:
     """Whether two arrows (sampled source to target) run into each other.
 
     Their heads may not come within HEAD_CLEARANCE, nor their bodies within ARROW_CLEARANCE;
     the first TAIL_SHARE of each is left out, as two arrows may leave the same atom.
+    When two 1e- fishhook arrows deliberately meet at the same target (radical bond formation
+    or beta-scission), their tips may converge without flagging a head clash.
     """
-    if math.dist(first[-1], second[-1]) < HEAD_CLEARANCE:
+    if not shared_fishhook_head and math.dist(first[-1], second[-1]) < HEAD_CLEARANCE:
         return True
-    a, b = first[int(len(first) * TAIL_SHARE):], second[int(len(second) * TAIL_SHARE):]
+    s_idx = int(len(first) * TAIL_SHARE)
+    e_a = max(s_idx + 1, len(first) - int(len(first) * TAIL_SHARE)) if shared_fishhook_head else len(first)
+    e_b = max(s_idx + 1, len(second) - int(len(second) * TAIL_SHARE)) if shared_fishhook_head else len(second)
+    a, b = first[s_idx:e_a], second[s_idx:e_b]
     return any(_segment_distance(p, q, r, t) < ARROW_CLEARANCE for p, q in zip(a, a[1:]) for r, t in zip(b, b[1:]))
 
 
 def _choose_arc(src, src_r: float, dst, dst_r: float, *, atoms: list[dict], bonds: list[dict], skip: set,
-                placed: list, bulge: float, centre) -> dict:
+                placed: list, bulge: float, centre, electrons: int = 2, dst_keys: set | None = None) -> dict:
     """The arc that meets the fewest atoms, bonds and arrows already drawn; then the lowest; then
     the preferred side (outside the molecule for a move within one, else higher on the page)."""
     best = None
@@ -1326,8 +1331,18 @@ def _choose_arc(src, src_r: float, dst, dst_r: float, *, atoms: list[dict], bond
         for side in (-1.0, 1.0):
             arc = _arc(src, src_r, dst, dst_r, side, scale * bulge)
             points = arc["pts"]
-            hits = (len(_hits(points, atoms, skip)) + len(_bond_hits(points, bonds, skip))
-                    + sum(_arrows_clash(points, other) for other in placed))
+            arrow_hits = 0
+            for other in placed:
+                if isinstance(other, dict):
+                    other_pts = other["pts"]
+                    shared = (electrons == 1 and other.get("electrons") == 1
+                              and bool(dst_keys) and bool(dst_keys & other.get("dst_keys", set())))
+                else:
+                    other_pts = other
+                    shared = False
+                if _arrows_clash(points, other_pts, shared_fishhook_head=shared):
+                    arrow_hits += 1
+            hits = len(_hits(points, atoms, skip)) + len(_bond_hits(points, bonds, skip)) + arrow_hits
             mid = points[SAMPLES // 2]
             if centre is not None:
                 preference = -math.hypot(mid[0] - centre[0], mid[1] - centre[1])
@@ -1394,9 +1409,11 @@ def _row_curves(brief: dict, step_insts: list[dict], rows: list[list[dict]], bul
                 pts = src_inst.frag.atoms
                 centre = (sum(a["x"] for a in pts) / len(pts), sum(a["y"] for a in pts) / len(pts))
             # Arrows are routed in the order given, each around those already drawn in its row.
+            elec = move.get("electrons", 2)
             arc = _choose_arc((sx, sy), src_r, (tx, ty), dst_r, atoms=atoms_by_row[row], bonds=bonds_by_row[row],
-                              skip=skip, placed=[c["pts"] for c in curves[row]], bulge=bulge, centre=centre)
-            curves[row].append({"step": number, "move": index, "electrons": move.get("electrons", 2),
+                              skip=skip, placed=curves[row], bulge=bulge, centre=centre,
+                              electrons=elec, dst_keys=dst_keys)
+            curves[row].append({"step": number, "move": index, "electrons": elec, "dst_keys": dst_keys,
                                 "color": move.get("color"), "arc": arc, "pts": arc["pts"], "skip": skip})
     return curves
 
@@ -1410,7 +1427,9 @@ def _crossings(curves: list[dict], atoms: list[dict], bonds: list[dict] = ()) ->
         for bond in _bond_hits(curve["pts"], list(bonds), curve["skip"]):
             found.append({"step": curve["step"], "move": curve["move"], "with": bond["label"]})
         for other in curves[:number]:
-            if _arrows_clash(curve["pts"], other["pts"]):
+            shared = (curve.get("electrons") == 1 and other.get("electrons") == 1
+                      and bool(curve.get("dst_keys")) and bool(curve.get("dst_keys") & other.get("dst_keys", set())))
+            if _arrows_clash(curve["pts"], other["pts"], shared_fishhook_head=shared):
                 found.append({"step": curve["step"], "move": curve["move"],
                               "with": f"the arrow of step {other['step']} move {other['move']}"})
     return found

@@ -702,5 +702,42 @@ def test_text_formatting_fraction_outside_formula_face():
     assert not any(face == "96" and "1/2" in (txt or "") for face, txt in runs), runs
 
 
+def test_text_formatting_mechanism_designators_not_subscripted():
+    from cdxml_toolkit.text_formatting import build_formatted_s_xml
+    for label in ("E1cb (-OH-)", "SN2 displacement", "E2 elimination"):
+        xml = build_formatted_s_xml(label)
+        root = ET.fromstring(f"<t>{xml}</t>")
+        runs = [(s.get("face"), s.text) for s in root.findall("s")]
+        assert not any(face == "32" for face, _ in runs), f"{label} should not subscript digits: {runs}"
+
+
+def test_radical_fishhook_bond_forming_pair_does_not_flag_arrow_clash(tmp_path):
+    # Two 1e- fishhook arrows meeting at the same target (e.g. decarboxylation beta-scission) are valid bond formation
+    brief = {
+        "kind": "mechanism",
+        "species": [
+            {"id": "co2rad", "smiles": "[O]C(=O)C1CCCC1", "label": "A"},
+            {"id": "rad", "smiles": "[CH]1CCCC1", "label": "B"},
+        ],
+        "steps": [
+            {
+                "substrates": ["co2rad"],
+                "products": ["rad"],
+                "above": ["-CO2"],
+                "moves": [
+                    {"from": {"species": "co2rad", "atom": 0}, "to": {"species": "co2rad", "bond": [0, 1]}, "electrons": 1},
+                    {"from": {"species": "co2rad", "bond": [1, 3]}, "to": {"species": "co2rad", "bond": [0, 1]}, "electrons": 1},
+                    {"from": {"species": "co2rad", "bond": [1, 3]}, "to": {"species": "co2rad", "atom": 3}, "electrons": 1},
+                ],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "fishhook_pair.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("warnings")
+    assert not any("passes through the arrow" in w for w in rep.get("warnings", [])), rep.get("warnings")
+
+
+
 
 
