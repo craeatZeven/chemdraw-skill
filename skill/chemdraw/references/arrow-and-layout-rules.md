@@ -41,7 +41,7 @@ Never use a curved electron-pushing arrow as a reaction step arrow, and never dr
 - **Consistent core orientation**: align every product in a reaction scheme or substrate-scope table to the same core orientation as the general reaction header (never mirror-flip products randomly).
 - **Clean functional-group abbreviations**: use `GenericNickname` abbreviations (`Me`, `OMe`, `CF3`, `Boc`, `NO2`, `CO2Me`, `C10H21`) with right-side label reversal (`H21C10`, `MeO2C`) rather than sprawling expanded skeletons.
 - **Condition & yield typography**: reagents/catalysts above the arrow, solvent/temperature/time below the arrow, yields under the product number; keep at least ~25 pt clearance between molecule boxes and condition text.
-- **Native 300 dpi verification**: accept a figure only on the native ChemDraw 300 dpi PNG rendered from the delivered CDXML, and inspect the PNG visually for clipped labels, misplaced arrow tips, and mark collisions.
+- **Native 300 dpi verification**: accept a figure only on the native ChemDraw 300 dpi PNG rendered from the delivered CDXML, and inspect the PNG (plus 2× per-species zooms for multi-step mechanisms) for clipped labels, misplaced arrow tips, and mark collisions. For multi-step mechanisms, follow the staged pose-first workflow (`main pathway poses` → `layout & scale` → `hover reagents & charges` → `curved arrows`) in [scheme-drawing.md](scheme-drawing.md#mechanism) rather than forcing curved arrows around unposed structures.
 
 ## 5. Aromatic Variable R-Groups & Journal Scope Conventions
 
