@@ -109,12 +109,12 @@
 
 ## `render.renderer`
 
-- **function**, line 639: `charge_style(style: str)` - No public docstring in the audited version.
-- **function**, line 1386: `has_explicit_angle_orientation(orientation: Any) -> bool` - True when ``orientation`` explicitly pins a bond angle or arbitrary rotation.
-- **function**, line 1377: `is_valid_orientation(orientation: Any) -> bool` - True when ``orientation`` is a valid dihedral name, bond-angle/rotate object, or 1-3 step list.
-- **function**, line 4692: `render(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> str` - Render a scheme and retain per-fragment output-derived validation receipts.
-- **function**, line 4722: `render_to_file(scheme: SchemeDescriptor, output_path: str, yaml_dir: Optional[str] = None) -> None` - Render and write to a file.
-- **function**, line 4680: `render_with(build) -> str` - Build page content with ``build(ids) -> inner_xml`` and wrap it like a rendered scheme.
+- **function**, line 725: `charge_style(style: str)` - No public docstring in the audited version.
+- **function**, line 1472: `has_explicit_angle_orientation(orientation: Any) -> bool` - True when ``orientation`` explicitly pins a bond angle or arbitrary rotation.
+- **function**, line 1463: `is_valid_orientation(orientation: Any) -> bool` - True when ``orientation`` is a valid dihedral name, bond-angle/rotate object, or 1-3 step list.
+- **function**, line 4782: `render(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> str` - Render a scheme and retain per-fragment output-derived validation receipts.
+- **function**, line 4812: `render_to_file(scheme: SchemeDescriptor, output_path: str, yaml_dir: Optional[str] = None) -> None` - Render and write to a file.
+- **function**, line 4770: `render_with(build) -> str` - Build page content with ``build(ids) -> inner_xml`` and wrap it like a rendered scheme.
 - **class**, line 151: `ResolvedFragment` - A structure that has been resolved to atom/bond data + XML.
 - **class**, line 166: `ResolvedStep` - A step with all structures resolved and laid out.
 
@@ -126,12 +126,12 @@
 
 ## `render.schema`
 
-- **class**, line 31: `ArrowContent` - Content placed above or below an arrow.
-- **class**, line 52: `RunArrowEntry` - A single run (one scale) of a reaction step.
-- **class**, line 85: `SchemeDescriptor` - Complete scheme description.
-- **class**, line 77: `SectionDescriptor` - A section in a stacked-rows layout.
-- **class**, line 38: `StepDescriptor` - A single reaction step.
-- **class**, line 60: `StepRunArrows` - Run arrows for a specific step (may have multiple scales).
+- **class**, line 32: `ArrowContent` - Content placed above or below an arrow.
+- **class**, line 53: `RunArrowEntry` - A single run (one scale) of a reaction step.
+- **class**, line 86: `SchemeDescriptor` - Complete scheme description.
+- **class**, line 78: `SectionDescriptor` - A section in a stacked-rows layout.
+- **class**, line 39: `StepDescriptor` - A single reaction step.
+- **class**, line 61: `StepRunArrows` - Run arrows for a specific step (may have multiple scales).
 - **class**, line 15: `StructureRef` - Reference to a chemical structure — resolved later by the renderer.
 
 ## `render.scheme_maker`
