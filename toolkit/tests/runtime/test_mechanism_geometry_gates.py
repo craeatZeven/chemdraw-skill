@@ -469,3 +469,102 @@ def test_mechanism_hover_side_hint_and_draw_moves_staged_draft(tmp_path):
     assert sum(ots_ys) / len(ots_ys) < sum(int1_ys) / len(int1_ys), (
         f"Expected hover ots above Int1 with side='top-right', got ots_y={sum(ots_ys)/len(ots_ys):.1f} vs int1_y={sum(int1_ys)/len(int1_ys):.1f}"
     )
+
+
+def test_lone_pair_tail_alignment_and_charge_clearance_on_unabbreviated_nucleophile(tmp_path):
+    """Lone-pair donor arrows originate cleanly right off the native '..' dots, circled charges
+    clear the '..' dots by >= 3 pt, and explicit H on Int2 C-beta avoids the cramped I-C bay."""
+    brief = {
+        "kind": "mechanism",
+        "charges": "circled",
+        "lone_pairs": True,
+        "species": [
+            {
+                "id": "int1",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[CH+]c1ccc(OC)cc1",
+                "label": "(Int1)",
+                "abbreviate": ["PhCO", "PMP", "Ph"],
+                "orientation": ["flip_horizontal", {"bond": [8, 17], "angle": 0}],
+                "explicit_hydrogens": [8, 17],
+                "rotate_bonds": [[8, 9], [8, 17]],
+                "stretch_bonds": [{"atoms": [8, 17], "scale": 1.45}],
+            },
+            {
+                "id": "ots_full",
+                "smiles": "[O-]S(=O)(=O)c1ccc(C)cc1",
+            },
+            {
+                "id": "int2_full",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "(Int2)",
+                "abbreviate": ["PhCO", "PMP", "Ph"],
+                "align_to": "int1",
+                "explicit_hydrogens": [8, 17],
+                "rotate_bonds": [[8, 9], [8, 17]],
+                "stretch_bonds": [{"atoms": [8, 17], "scale": 1.45}],
+            },
+        ],
+        "steps": [
+            {
+                "substrates": ["int1", "ots_full"],
+                "hover_substrates": [{"id": "ots_full", "side": "top-right", "dist": 2.9}],
+                "products": ["int2_full"],
+                "moves": [{"from": {"species": "ots_full", "atom": 0}, "to": {"species": "int1", "atom": 17}}],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "full_ots_lp.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["readback"]["status"] == "matched"
+    root = ET.fromstring(Path(rep["output_path"]).read_text(encoding="utf-8").split("?>", 1)[-1])
+    page = root.find("page")
+
+    # 1. Native LonePair graphic emitted on ots_full O- and sits tightly behind the curved arrow tail
+    lps = [g for g in root.iter("graphic") if g.get("SymbolType") == "LonePair"]
+    assert len(lps) == 1, f"Expected 1 LonePair on ots_full O-, got {len(lps)}"
+    lx1, ly1, lx2, ly2 = (float(v) for v in lps[0].get("BoundingBox").split()[:4])
+    lp_mid = ((lx1 + lx2) / 2.0, (ly1 + ly2) / 2.0)
+
+    arcs = [a for a in page.findall("arrow") if a.get("AngularSize")]
+    assert len(arcs) == 1
+    a0 = arcs[0]
+    tail_str = a0.get("Head3D") if a0.get("ArrowheadTail") == "Full" else a0.get("Tail3D")
+    tail_pt = tuple(float(v) for v in tail_str.split()[:2])
+    assert math.dist(lp_mid, tail_pt) <= 3.2, (
+        f"Curved arrow tail should originate right off LonePair (dist={math.dist(lp_mid, tail_pt):.2f} pt > 3.2 pt)"
+    )
+
+    # 2. Circled charge on O- must clear the LonePair midpoint by >= 4.5 pt (circle radius ~3.5 + gap)
+    neg_syms = [g for g in root.iter("graphic") if g.get("SymbolType") == "CircleMinus"]
+    assert len(neg_syms) == 1
+    cx1, cy1, cx2, cy2 = (float(v) for v in neg_syms[0].get("BoundingBox").split()[:4])
+    chg_c = ((cx1 + cx2) / 2.0, (cy1 + cy2) / 2.0)
+    assert math.dist(chg_c, lp_mid) >= 5.0, (
+        f"Circled minus overlaps LonePair (center dist={math.dist(chg_c, lp_mid):.2f} pt)"
+    )
+
+    # 3. Explicit H on Int2 C-beta (right carbon of C-C backbone) clears I and every other non-parent
+    #    atom cleanly (>= 10 pt), never tucked into a collision with I or the expanded -OSO2Tol group.
+    int2_frag = page.findall("fragment")[2]
+    n_by_id = {n.get("id"): n for n in int2_frag.findall("n")}
+    i_node = [n for n in n_by_id.values() if n.get("Element") == "53"][0]
+    ix, iy = (float(v) for v in i_node.get("p").split()[:2])
+    h_nodes = [n for n in n_by_id.values() if n.get("Element") == "1"]
+    assert len(h_nodes) == 2
+    cb_h = max(h_nodes, key=lambda n: float(n.get("p").split()[0]))
+    cb_hx, cb_hy = (float(v) for v in cb_h.get("p").split()[:2])
+    parent_id = next(
+        b.get("B") if b.get("E") == cb_h.get("id") else b.get("E")
+        for b in int2_frag.findall("b")
+        if cb_h.get("id") in (b.get("B"), b.get("E"))
+    )
+    assert math.hypot(cb_hx - ix, cb_hy - iy) >= 20.0, (
+        f"Int2 C-beta H ({cb_hx:.1f}, {cb_hy:.1f}) crowds I ({ix:.1f}, {iy:.1f})"
+    )
+    for nid, node in n_by_id.items():
+        if nid in (cb_h.get("id"), parent_id) or not node.get("p"):
+            continue
+        nx, ny = (float(v) for v in node.get("p").split()[:2])
+        assert math.hypot(cb_hx - nx, cb_hy - ny) >= 10.0, (
+            f"Int2 C-beta H ({cb_hx:.1f}, {cb_hy:.1f}) collides with node {nid} ({nx:.1f}, {ny:.1f})"
+        )

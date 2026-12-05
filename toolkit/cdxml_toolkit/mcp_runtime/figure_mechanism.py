@@ -948,6 +948,91 @@ def _apply_stretch_bonds(frag: Any, stretch_specs: list) -> None:
                 a["y"] -= sy
 
 
+def _reposition_explicit_hs(frag: Any, explicit_hs: tuple[int, ...]) -> None:
+    """After post-abbreviation footprint, bond rotation, and stretching, place each single explicit H
+    on a multi-gap stereocenter into the cleanest visible open gap (avoiding visible non-neighbor
+    atoms, printed abbreviation boxes, and visible bonds) while preserving exact wedge/hash stereo."""
+    if not explicit_hs or not getattr(frag, "atoms", None) or not getattr(frag, "bonds", None):
+        return
+    vis = _vis_atom_set(frag)
+    vis_labels = getattr(frag, "_vis_labels", None) or {}
+    idx_map = {a["index"]: k for k, a in enumerate(frag.atoms)}
+    adj: dict[int, list[int]] = {k: [] for k in range(len(frag.atoms))}
+    vis_bonds: list[tuple[int, int]] = []
+    for b in frag.bonds:
+        u = idx_map.get(b.get("atom1"))
+        v = idx_map.get(b.get("atom2"))
+        if u is None or v is None:
+            continue
+        adj[u].append(v)
+        adj[v].append(u)
+        if u in vis and v in vis:
+            vis_bonds.append((u, v))
+    vis_heavy = [i for i in vis if frag.atoms[i].get("symbol") != "H"]
+    if not vis_heavy:
+        return
+    mol_cx = sum(frag.atoms[i]["x"] for i in vis_heavy) / len(vis_heavy)
+    mol_cy = sum(frag.atoms[i]["y"] for i in vis_heavy) / len(vis_heavy)
+
+    for p_idx in explicit_hs:
+        if p_idx not in vis or not (0 <= p_idx < len(frag.atoms)):
+            continue
+        h_nbs = [nb for nb in adj[p_idx] if nb in vis and frag.atoms[nb].get("symbol") == "H"]
+        heavy_nbs = [nb for nb in adj[p_idx] if nb in vis and frag.atoms[nb].get("symbol") != "H"]
+        if len(h_nbs) != 1 or len(heavy_nbs) < 3:
+            continue
+        h_idx = h_nbs[0]
+        px, py = frag.atoms[p_idx]["x"], frag.atoms[p_idx]["y"]
+        blen = math.hypot(frag.atoms[h_idx]["x"] - px, frag.atoms[h_idx]["y"] - py)
+        if blen < 2.0:
+            continue
+        angs = sorted(math.atan2(frag.atoms[nb]["y"] - py, frag.atoms[nb]["x"] - px) for nb in heavy_nbs)
+        gaps = []
+        for k in range(len(angs)):
+            a0 = angs[k]
+            a1 = angs[(k + 1) % len(angs)] + (2.0 * math.pi if k + 1 == len(angs) else 0.0)
+            gaps.append((a0, a1 - a0))
+        max_gap = max(g[1] for g in gaps)
+        cand_gaps = [g for g in gaps if g[1] >= max_gap * 0.85]
+        if len(cand_gaps) < 2:
+            continue
+
+        skip_atoms = {p_idx, h_idx} | set(heavy_nbs)
+        best_ang = None
+        best_score = -1e9
+        for g_start, g_span in cand_gaps:
+            ang = g_start + g_span * 0.5
+            hx, hy = px + blen * math.cos(ang), py + blen * math.sin(ang)
+            min_atom_d = 999.0
+            repulsion = 0.0
+            for oi in vis:
+                if oi in skip_atoms:
+                    continue
+                ox, oy = frag.atoms[oi]["x"], frag.atoms[oi]["y"]
+                dl, dr, du, dd = vis_labels.get(oi, (0.0, 0.0, 0.0, 0.0))
+                d_box = _pt_box_dist(hx, hy, (ox - dl, oy - du, ox + dr, oy + dd))
+                if d_box < min_atom_d:
+                    min_atom_d = d_box
+                repulsion += 1.0 / (max(d_box, 2.0) ** 2)
+            min_bond_d = 999.0
+            for u, v in vis_bonds:
+                if u in (p_idx, h_idx) or v in (p_idx, h_idx):
+                    continue
+                d_b = _segment_distance((px, py), (hx, hy),
+                                        (frag.atoms[u]["x"], frag.atoms[u]["y"]),
+                                        (frag.atoms[v]["x"], frag.atoms[v]["y"]))
+                if d_b < min_bond_d:
+                    min_bond_d = d_b
+            outward = math.hypot(hx - mol_cx, hy - mol_cy) * 0.08
+            score = min(min_atom_d, 28.0) + min(min_bond_d, 20.0) * 0.8 - 180.0 * repulsion + outward
+            if score > best_score:
+                best_score = score
+                best_ang = ang
+        if best_ang is not None:
+            frag.atoms[h_idx]["x"] = px + blen * math.cos(best_ang)
+            frag.atoms[h_idx]["y"] = py + blen * math.sin(best_ang)
+
+
 def _init_visible_footprint(
     frag: Any,
     smiles: str | None,
@@ -1388,6 +1473,9 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         if sp_cfg.get("stretch_bonds"):
             _apply_stretch_bonds(frag, sp_cfg["stretch_bonds"])
             _recompute_bbox(frag)
+        if explicit_hs:
+            _reposition_explicit_hs(frag, explicit_hs)
+            _recompute_bbox(frag)
         return frag
 
     def new(species: str) -> _Inst:
@@ -1654,13 +1742,16 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                             score += (1.0 - dot) * 35.0
 
                         # 4. Keep hover reagent within host column (tight on the incoming-arrow side so it never
-                        # crowds the previous step's cross_eq/conditions, slightly open on the outgoing upper side).
-                        eff_col_lo = col_lo - (22.0 if (uy < -0.15 and direction == -1) else 0.0)
-                        eff_col_hi = col_hi + (22.0 if (uy < -0.15 and direction == 1) else 0.0)
+                        # crowds the previous step's cross_eq/conditions, slightly open on the outgoing upper side;
+                        # relax overhang softly when an explicit side hint asks for that upper flank).
+                        hint_right = h_side in ("top-right", "right", "bottom-right")
+                        hint_left = h_side in ("top-left", "left", "bottom-left")
+                        eff_col_lo = col_lo - (52.0 if (uy < -0.15 and hint_left) else (22.0 if (uy < -0.15 and direction == -1) else 0.0))
+                        eff_col_hi = col_hi + (52.0 if (uy < -0.15 and hint_right) else (22.0 if (uy < -0.15 and direction == 1) else 0.0))
                         if c_bbox[0] < eff_col_lo:
-                            score += 220.0 + (eff_col_lo - c_bbox[0]) * 6.0
+                            score += (40.0 if hint_left else 220.0) + (eff_col_lo - c_bbox[0]) * (1.8 if hint_left else 6.0)
                         if c_bbox[2] > eff_col_hi:
-                            score += 220.0 + (c_bbox[2] - eff_col_hi) * 6.0
+                            score += (40.0 if hint_right else 220.0) + (c_bbox[2] - eff_col_hi) * (1.8 if hint_right else 6.0)
 
                         # 5. Prefer close direct attack in the upper hemisphere (away from compound label below host)
                         score += (dist / bond) * 8.0
@@ -2711,7 +2802,7 @@ def _compute_lone_pairs(
         if sk is not None and c.get("pts"):
             tail_by_atom.setdefault(sk, c["pts"][0])
     out: list[tuple[float, float, float, float]] = []
-    half_sep = 1.4  # 2.8 pt center-to-center dot separation
+    half_sep = 1.6  # 3.2 pt center-to-center dot separation for unmistakable ACS lone-pair dots
     for row in rows:
         for item in row:
             if item["t"] != "frag":
@@ -2745,7 +2836,7 @@ def _compute_lone_pairs(
                     ray_y = (dd / uy) if uy > 1e-4 else ((-du / uy) if uy < -1e-4 else 99.0)
                     ray_exit = min(ray_x, ray_y)
                     t_dist = math.dist((ax, ay), tail_pt)
-                    lp_r = max(ray_exit + 1.6, min(t_dist - 1.8, (ray_exit + t_dist) * 0.5))
+                    lp_r = max(ray_exit + 1.8, t_dist - 2.0)
                 else:
                     angs = sorted(nbs.get(a_idx) or [])
                     if not angs:

@@ -248,11 +248,22 @@ def _add_explicit_hydrogens_2d(mol: Any, atom_indices: Tuple[int, ...]) -> Any:
                 gaps.append((a0, a1 - a0))
             max_gap = max(g[1] for g in gaps)
             cand_gaps = [g for g in gaps if g[1] >= max_gap * 0.85]
-        # Among near-widest open gaps, pick the one maximizing clearance from other heavy atoms and prior explicit Hs
-        other_pts = [heavy_xy[i] for i in range(n_heavy) if i != p_idx] + placed_h_xy
+        # Among near-widest open gaps, pick the one minimizing crowding against non-neighbor heavy atoms
+        # and prior explicit Hs, with a gentle tie-breaker favoring outward-facing bisectors.
+        nb_set = set(heavy_nbs) | {p_idx}
+        non_nb_pts = [heavy_xy[i] for i in range(n_heavy) if i not in nb_set] + placed_h_xy
+        all_other_pts = [heavy_xy[i] for i in range(n_heavy) if i != p_idx] + placed_h_xy
         m_h = len(h_nbs)
         best_gap_choice = cand_gaps[0]
-        if len(cand_gaps) > 1 and other_pts:
+        if len(cand_gaps) > 1 and all_other_pts:
+            # Core centroid of immediate neighbors + 2-hop atoms gives a clean local "inward" reference
+            two_hop = set(heavy_nbs)
+            for nb in heavy_nbs:
+                for nb2 in mol_h.GetAtomWithIdx(nb).GetNeighbors():
+                    if nb2.GetIdx() < n_heavy and nb2.GetIdx() != p_idx:
+                        two_hop.add(nb2.GetIdx())
+            core_cx = sum(heavy_xy[i][0] for i in two_hop) / max(len(two_hop), 1)
+            core_cy = sum(heavy_xy[i][1] for i in two_hop) / max(len(two_hop), 1)
             best_score = -1e9
             for g_start, g_span in cand_gaps:
                 pts_here = [
@@ -260,8 +271,17 @@ def _add_explicit_hydrogens_2d(mol: Any, atom_indices: Tuple[int, ...]) -> Any:
                      py + blen * math.sin(g_start + g_span * (k + 1) / (m_h + 1)))
                     for k in range(m_h)
                 ]
-                min_clear = min(math.hypot(hx - ox, hy - oy) for hx, hy in pts_here for ox, oy in other_pts)
-                score = min_clear + 0.15 * g_span
+                min_clear = min(math.hypot(hx - ox, hy - oy) for hx, hy in pts_here for ox, oy in all_other_pts)
+                repulsion = sum(
+                    1.0 / (max(math.hypot(hx - ox, hy - oy), 0.35) ** 2)
+                    for hx, hy in pts_here
+                    for ox, oy in non_nb_pts
+                )
+                outward = sum(
+                    math.hypot(hx - core_cx, hy - core_cy)
+                    for hx, hy in pts_here
+                ) / m_h
+                score = min_clear - 0.55 * repulsion + 0.25 * outward + 0.15 * g_span
                 if score > best_score:
                     best_score = score
                     best_gap_choice = (g_start, g_span)

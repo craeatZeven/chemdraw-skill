@@ -2189,6 +2189,13 @@ def _charge_obstacles(root: ET.Element):
             continue
         if len(nums) >= 4:
             segments.append(((nums[0], nums[1]), (nums[-2], nums[-1])))
+    for g in root.iter("graphic"):
+        if g.get("GraphicType") == "Symbol" and g.get("SymbolType") == "LonePair" and g.get("BoundingBox"):
+            try:
+                gx1, gy1, gx2, gy2 = (float(v) for v in g.get("BoundingBox").split()[:4])
+            except ValueError:
+                continue
+            boxes.append((None, (min(gx1, gx2) - 1.5, min(gy1, gy2) - 1.5, max(gx1, gx2) + 1.5, max(gy1, gy2) + 1.5)))
     symbols = [g for g in root.iter("graphic") if g.get("GraphicType") == "Symbol"
                and g.get("SymbolType") in ("CirclePlus", "CircleMinus")
                and g.find("represent") is not None
