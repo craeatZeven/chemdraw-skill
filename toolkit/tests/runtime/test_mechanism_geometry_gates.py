@@ -416,3 +416,56 @@ def test_mechanism_cross_step_stereo_continuity_warns_on_spectator_inversion(tmp
     rep = draw_figure(brief, output_path=str(tmp_path / "stereo_warn.cdxml"))
     assert rep["ok"] is True, rep.get("errors")
     assert any("stereocenter" in w.lower() or "configuration" in w.lower() for w in rep["warnings"]), rep["warnings"]
+
+
+def test_mechanism_hover_side_hint_and_draw_moves_staged_draft(tmp_path):
+    """Support Stage-4 hover_substrates side hints (e.g. top-right syn attack) and draw_moves=False staged drafts."""
+    brief = {
+        "kind": "mechanism",
+        "charges": "circled",
+        "draw_moves": False,
+        "species": [
+            {
+                "id": "int1",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[CH+]c1ccc(OC)cc1",
+                "label": "(Int1)",
+                "abbreviate": ["PhCO", "PMP", "Ph"],
+                "orientation": ["flip_horizontal", {"bond": [8, 17], "angle": 0}],
+                "explicit_hydrogens": [8, 17],
+                "rotate_bonds": [[8, 9], [8, 17]],
+            },
+            {
+                "id": "ots",
+                "smiles": "[O-]S(=O)(=O)c1ccc(C)cc1",
+                "abbreviate": ["Ts"],
+            },
+            {
+                "id": "int2",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "(Int2)",
+                "abbreviate": ["PhCO", "PMP", "Ph", "OTs"],
+                "align_to": "int1",
+            },
+        ],
+        "steps": [
+            {
+                "substrates": ["int1", "ots"],
+                "hover_substrates": [{"id": "ots", "side": "top-right"}],
+                "products": ["int2"],
+                "moves": [{"from": {"species": "ots", "atom": 0}, "to": {"species": "int1", "atom": 17}}],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "stage4_draft.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    root = ET.fromstring(Path(rep["output_path"]).read_text(encoding="utf-8").split("?>", 1)[-1])
+    page = root.find("page")
+    # Stage-4 draft emits 0 curved arrows while keeping hover reagent positioned above-right of Int1
+    arcs = [a for a in page.findall("arrow") if a.get("AngularSize")]
+    assert len(arcs) == 0, f"Expected 0 curved arrows when draw_moves=False, got {len(arcs)}"
+    frags = page.findall("fragment")
+    int1_ys = [float(n.get("p").split()[1]) for n in frags[0].findall("n") if n.get("p")]
+    ots_ys = [float(n.get("p").split()[1]) for n in frags[1].findall("n") if n.get("p")]
+    assert sum(ots_ys) / len(ots_ys) < sum(int1_ys) / len(int1_ys), (
+        f"Expected hover ots above Int1 with side='top-right', got ots_y={sum(ots_ys)/len(ots_ys):.1f} vs int1_y={sum(int1_ys)/len(int1_ys):.1f}"
+    )

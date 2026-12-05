@@ -208,10 +208,22 @@ def _atom_nodes(frag_el: ET.Element, frag_mol: Any, src_mol: Any) -> list[ET.Ele
         return None
     conf = frag_mol.GetConformer()
     out = []
+    used_plain: set[int] = set()
     for idx in match:
         pos = conf.GetAtomPosition(idx)
         x, y = pos.x / 65536.0, -pos.y / 65536.0
-        out.append(min(targets, key=lambda item: (item[0][0] - x) ** 2 + (item[0][1] - y) ** 2)[1])
+        # Prefer unused plain <n> nodes on coordinate ties (e.g. overlapping phenyl vertices pre-abbreviation)
+        # so two distinct atoms never collapse onto the same <n> and orphan the other.
+        chosen = min(
+            targets,
+            key=lambda item: (
+                round((item[0][0] - x) ** 2 + (item[0][1] - y) ** 2, 3),
+                1 if (item[1].get("NodeType") != "Fragment" and id(item[1]) in used_plain) else 0,
+            ),
+        )[1]
+        if chosen.get("NodeType") != "Fragment":
+            used_plain.add(id(chosen))
+        out.append(chosen)
     return out
 
 
@@ -2165,6 +2177,18 @@ def _charge_obstacles(root: ET.Element):
         pts = [(cx + rad * math.cos(a0 + sweep * k / n_seg), cy - rad * math.sin(a0 + sweep * k / n_seg))
                for k in range(n_seg + 1)]
         segments.extend(zip(pts, pts[1:]))
+    for curve in root.iter("curve"):
+        if curve.get("Closed") == "yes" or curve.get("FillType") == "Solid":
+            continue
+        cp = curve.get("CurvePoints")
+        if not cp:
+            continue
+        try:
+            nums = [float(v) for v in cp.split()]
+        except ValueError:
+            continue
+        if len(nums) >= 4:
+            segments.append(((nums[0], nums[1]), (nums[-2], nums[-1])))
     symbols = [g for g in root.iter("graphic") if g.get("GraphicType") == "Symbol"
                and g.get("SymbolType") in ("CirclePlus", "CircleMinus")
                and g.find("represent") is not None
