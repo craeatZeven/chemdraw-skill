@@ -1155,12 +1155,25 @@ def _snap_serpentine_grid(
             if w > col_w[c]:
                 col_w[c] = w
 
-    gap_len = [4.2 * bond] * (n_cols - 1)
+    spread_row0 = (
+        len(row_slots) >= 2
+        and len(row_slots[0]) >= 2
+        and len(row_slots[0]) < n_cols
+        and row_dirs[0] == 1
+        and (row_slots[0][0][0] - min_c) > 0
+        and (row_slots[0][-1][0] - min_c) == n_cols - 1
+    )
+    row0_arrows = [it for it in rows[0] if it["t"] == "arrow"] if spread_row0 else []
+    row0_arrow_ids = {id(a) for a in row0_arrows}
+
+    gap_len = [2.6 * bond] * (n_cols - 1)
     for c_lo, c_hi, a_it in arrow_spans:
+        if id(a_it) in row0_arrow_ids:
+            continue
         g = c_lo - min_c
         gap_len[g] = max(gap_len[g], abs(a_it["head"] - a_it["tail"]))
 
-    arrow_margin = 0.72 * bond
+    arrow_margin = 0.45 * bond
     col_left = [0.0] * n_cols
     col_cx = [0.0] * n_cols
     arrow_x: list[tuple[float, float]] = []
@@ -1185,16 +1198,6 @@ def _snap_serpentine_grid(
             if it["t"] == "frag" and host is not None:
                 hover_by_host.setdefault(host.uid, []).append(it)
 
-    spread_row0 = (
-        len(row_slots) >= 2
-        and len(row_slots[0]) >= 2
-        and len(row_slots[0]) < n_cols
-        and row_dirs[0] == 1
-        and (row_slots[0][0][0] - min_c) > 0
-        and (row_slots[0][-1][0] - min_c) == n_cols - 1
-    )
-    row0_arrows = [it for it in rows[0] if it["t"] == "arrow"] if spread_row0 else []
-    row0_arrow_ids = {id(a) for a in row0_arrows}
     if spread_row0:
         n_r0 = len(row_slots[0])
         x_start, x_end = col_cx[0], col_cx[n_cols - 1]
@@ -1247,7 +1250,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
     """Place every structure and step arrow in rows; returns (rows, step_insts, notes, v_arrows)."""
     bond_scale = float(brief.get("bond_scale") or 1.0)
     bond = ACS_BOND_LENGTH * bond_scale
-    frag_gap = bond * LAYOUT_FRAG_GAP_BONDS * gap_scale
+    frag_gap = bond * min(LAYOUT_FRAG_GAP_BONDS, 0.75) * gap_scale
     inter_gap = max(bond * LAYOUT_INTER_GAP_BONDS, LAYOUT_PLUS_GAP) * gap_scale
     limit = X0 + width
     wrap_mode = brief.get("wrap", "repeat")
@@ -1482,7 +1485,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
 
             # Search open angular sectors around target_pt (in screen +y-down degrees: -90 is straight up, +90 is down)
             angles_deg = (-90, -60, -120, -45, -135, 90, 60, 120, 45, 135, -30, -150, 30, 150, 0, 180)
-            dists = (2.2 * bond, 2.75 * bond, 3.3 * bond, 3.85 * bond)
+            dists = (2.5 * bond, 3.0 * bond, 3.5 * bond, 4.0 * bond)
             best_score: float | None = None
             best_frag = None
             col_lo = host_frag.bbox[0] - 6.0
@@ -1588,8 +1591,8 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
 
                         # 4. Keep hover reagent within host column (tight on the incoming-arrow side so it never
                         # crowds the previous step's cross_eq/conditions, slightly open on the outgoing upper side).
-                        eff_col_lo = col_lo - (14.0 if (uy < -0.15 and direction == -1) else 0.0)
-                        eff_col_hi = col_hi + (14.0 if (uy < -0.15 and direction == 1) else 0.0)
+                        eff_col_lo = col_lo - (22.0 if (uy < -0.15 and direction == -1) else 0.0)
+                        eff_col_hi = col_hi + (22.0 if (uy < -0.15 and direction == 1) else 0.0)
                         if c_bbox[0] < eff_col_lo:
                             score += 220.0 + (eff_col_lo - c_bbox[0]) * 6.0
                         if c_bbox[2] > eff_col_hi:
@@ -1643,7 +1646,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             to_t = normalize_condition_text(str(cross_eq.get("to") or ""))
             arc_text_w = max(arc_text_w, R._estimate_text_width([from_t]), R._estimate_text_width([to_t]))
         step_dir = step.get("direction")
-        arrow_len = max(max(R._estimate_text_width(above), R._estimate_text_width(below), arc_text_w) + 10.0, 4.2 * bond)
+        arrow_len = max(max(R._estimate_text_width(above), R._estimate_text_width(below), arc_text_w) + 8.0, 2.6 * bond)
         product_widths = []
         for species in products:
             probe = structure(species)
@@ -2439,6 +2442,8 @@ def _row_curves(
     """Curved arrows in row-local coordinates, keyed by row."""
     lp_by_species = lp_map or {}
     head_scale = float(brief.get("arrow_head_scale") or 1.0)
+    bond_scale = float(brief.get("bond_scale") or 1.0)
+    arc_lw = f"{float(ACS_LINE_WIDTH) * max(1.0, min(bond_scale, 1.30)):.2f}"
     atoms_by_row: dict[int, list[dict]] = {}
     for row_index, row in enumerate(rows):
         atoms_by_row[row_index] = [
@@ -2533,6 +2538,7 @@ def _row_curves(
                 "moved_bonds": moved_bonds, "endpoint_atom_keys": endpoint_atom_keys,
                 "endpoint_pts": [(sx, sy), (tx, ty)],
                 "head_scale": head_scale,
+                "line_width": arc_lw,
                 "src_atom_key": (src_inst.uid, int(m_from["atom"])) if (not from_is_bond and m_from.get("atom") is not None) else None,
             })
     return curves
@@ -2589,8 +2595,9 @@ def _arc_xml(curve: dict, ids) -> str:
         tail, tip, ends = pts[0], pts[-1], f'ArrowheadHead="{head}"'
     else:
         tail, tip, ends = pts[-1], pts[0], f'ArrowheadTail="{head}" ArrowheadHead="None"'
+    lw = curve.get("line_width", ACS_LINE_WIDTH)
     return (f'<arrow id="{ids()}" BoundingBox="{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}" '
-            f'Z="{ids()}" FillType="None" LineWidth="{ACS_LINE_WIDTH}" {ends} ArrowheadType="Solid" '
+            f'Z="{ids()}" FillType="None" LineWidth="{lw}" {ends} ArrowheadType="Solid" '
             f'{shape} '
             f'AngularSize="{abs(math.degrees(arc["sweep"])):.2f}" '
             f'Head3D="{tip[0]:.2f} {tip[1]:.2f} 0" Tail3D="{tail[0]:.2f} {tail[1]:.2f} 0" '
