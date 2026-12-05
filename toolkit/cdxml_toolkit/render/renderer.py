@@ -200,18 +200,97 @@ def _cache_put(key: Tuple[Any, ...], atoms: List[Dict], bonds: List[Dict]) -> No
     _depiction_cache[key] = (deepcopy(atoms), deepcopy(bonds))
 
 
+def _add_explicit_hydrogens_2d(mol: Any, atom_indices: Tuple[int, ...]) -> Any:
+    """Append explicit H atoms ONLY on ``atom_indices`` (0-based heavy-atom indices) while keeping
+    all heavy-atom indices and 2D coordinates intact, placing each H symmetrically along the widest
+    open angular bisector of its parent atom."""
+    if not atom_indices or mol is None or mol.GetNumConformers() == 0:
+        return mol
+    from rdkit import Chem
+    from rdkit.Geometry import Point3D
+
+    n_heavy = mol.GetNumAtoms()
+    valid = sorted({
+        int(i) for i in atom_indices
+        if 0 <= int(i) < n_heavy and mol.GetAtomWithIdx(int(i)).GetTotalNumHs() > 0
+    })
+    if not valid:
+        return mol
+
+    src_conf = mol.GetConformer()
+    heavy_xy = [(src_conf.GetAtomPosition(i).x, src_conf.GetAtomPosition(i).y) for i in range(n_heavy)]
+    mol_h = Chem.AddHs(mol, onlyOnAtoms=valid, addCoords=False)
+    conf_h = Chem.Conformer(mol_h.GetNumAtoms())
+    for i, (hx, hy) in enumerate(heavy_xy):
+        conf_h.SetAtomPosition(i, Point3D(hx, hy, 0.0))
+
+    placed_h_xy: list[tuple[float, float]] = []
+    for p_idx in valid:
+        px, py = heavy_xy[p_idx]
+        p_atom = mol_h.GetAtomWithIdx(p_idx)
+        heavy_nbs = [nb.GetIdx() for nb in p_atom.GetNeighbors() if nb.GetIdx() < n_heavy]
+        h_nbs = sorted(nb.GetIdx() for nb in p_atom.GetNeighbors() if nb.GetIdx() >= n_heavy)
+        if not h_nbs:
+            continue
+        lens = [math.hypot(heavy_xy[nb][0] - px, heavy_xy[nb][1] - py) for nb in heavy_nbs]
+        lens = [ln for ln in lens if ln > 0.2]
+        blen = (sorted(lens)[len(lens) // 2] if lens else 1.5) * 0.94
+        angs = sorted(math.atan2(heavy_xy[nb][1] - py, heavy_xy[nb][0] - px) for nb in heavy_nbs)
+        if not angs:
+            cand_gaps = [(math.pi / 2.0, 2.0 * math.pi)]
+        elif len(angs) == 1:
+            cand_gaps = [(angs[0], 2.0 * math.pi)]
+        else:
+            gaps = []
+            for k in range(len(angs)):
+                a0 = angs[k]
+                a1 = angs[(k + 1) % len(angs)] + (2.0 * math.pi if k + 1 == len(angs) else 0.0)
+                gaps.append((a0, a1 - a0))
+            max_gap = max(g[1] for g in gaps)
+            cand_gaps = [g for g in gaps if g[1] >= max_gap * 0.85]
+        # Among near-widest open gaps, pick the one maximizing clearance from other heavy atoms and prior explicit Hs
+        other_pts = [heavy_xy[i] for i in range(n_heavy) if i != p_idx] + placed_h_xy
+        m_h = len(h_nbs)
+        best_gap_choice = cand_gaps[0]
+        if len(cand_gaps) > 1 and other_pts:
+            best_score = -1e9
+            for g_start, g_span in cand_gaps:
+                pts_here = [
+                    (px + blen * math.cos(g_start + g_span * (k + 1) / (m_h + 1)),
+                     py + blen * math.sin(g_start + g_span * (k + 1) / (m_h + 1)))
+                    for k in range(m_h)
+                ]
+                min_clear = min(math.hypot(hx - ox, hy - oy) for hx, hy in pts_here for ox, oy in other_pts)
+                score = min_clear + 0.15 * g_span
+                if score > best_score:
+                    best_score = score
+                    best_gap_choice = (g_start, g_span)
+        gap_start, gap_span = best_gap_choice
+        for k, h_idx in enumerate(h_nbs):
+            ang = gap_start + gap_span * (k + 1) / (m_h + 1)
+            hx, hy = px + blen * math.cos(ang), py + blen * math.sin(ang)
+            conf_h.SetAtomPosition(h_idx, Point3D(hx, hy, 0.0))
+            placed_h_xy.append((hx, hy))
+
+    mol_h.RemoveAllConformers()
+    mol_h.AddConformer(conf_h, assignId=True)
+    return mol_h
+
+
 def _smiles_to_fragment_data(
     smiles: str,
     center_x: float = 200.0,
     center_y: float = 300.0,
     ring_hints: Tuple[Tuple[int, int, int], ...] = (),
+    explicit_hydrogens: Tuple[int, ...] = (),
 ) -> Optional[Tuple[List[Dict], List[Dict]]]:
     """
     Convert SMILES to atom/bond dicts in CDXML point coordinates.
 
     Returns (atoms, bonds) or None on failure.
     """
-    cache_key = ("smiles", smiles, round(center_x, 4), round(center_y, 4), tuple(ring_hints))
+    ex_hs = tuple(sorted({int(i) for i in explicit_hydrogens}))
+    cache_key = ("smiles", smiles, round(center_x, 4), round(center_y, 4), tuple(ring_hints), ex_hs)
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
@@ -230,6 +309,8 @@ def _smiles_to_fragment_data(
         AllChem.Compute2DCoords(mol)
 
     source_mol = Chem.Mol(mol)
+    if ex_hs:
+        mol = _add_explicit_hydrogens_2d(mol, ex_hs)
 
     # Kekulize for explicit single/double bonds.
     # Use a copy because clearAromaticFlags=True corrupts the mol on failure.
@@ -375,6 +456,7 @@ def _align_mol_to_reference(
     ref_mol,
     center_x: float = 200.0,
     center_y: float = 300.0,
+    explicit_hydrogens: Tuple[int, ...] = (),
 ) -> Optional[Tuple[List[Dict], List[Dict]]]:
     """
     Align target_mol's 2D layout to ref_mol using MCS, then extract
@@ -394,6 +476,7 @@ def _align_mol_to_reference(
     if target_mol is None or ref_mol is None:
         return None
 
+    ex_hs = tuple(sorted({int(i) for i in explicit_hydrogens}))
     cache_key: Optional[Tuple[Any, ...]] = None
     try:
         ref_conf_sig: Any = None
@@ -410,6 +493,7 @@ def _align_mol_to_reference(
             ref_conf_sig,
             round(center_x, 4),
             round(center_y, 4),
+            ex_hs,
         )
         cached = _cache_get(cache_key)
         if cached is not None:
@@ -575,6 +659,8 @@ def _align_mol_to_reference(
         pass
 
     source_mol = Chem.Mol(target_mol)
+    if ex_hs:
+        target_mol = _add_explicit_hydrogens_2d(target_mol, ex_hs)
 
     # Kekulize for explicit bonds
     mol_kek = Chem.RWMol(target_mol)
@@ -1521,6 +1607,7 @@ def _resolve_structure_unoriented(
         # A structure with generic rings is depicted with room for them (see _depict_with_rings).
         ring_hints = tuple((o["atoms"][0], o["atoms"][1], int(o.get("members", 6)))
                            for o in getattr(ref, "overlays", ()) or () if o.get("shape") == "ring")
+        explicit_hs = tuple(int(i) for i in (getattr(ref, "explicit_hydrogens", ()) or ()))
         # Try MCS alignment to reference if available
         if reference_mol is not None and not ring_hints:
             try:
@@ -1529,6 +1616,7 @@ def _resolve_structure_unoriented(
                 if target_mol is not None:
                     aligned = _align_mol_to_reference(
                         target_mol, reference_mol, center_x, center_y,
+                        explicit_hydrogens=explicit_hs,
                     )
                     if aligned is not None:
                         atoms, bonds = aligned
@@ -1536,7 +1624,7 @@ def _resolve_structure_unoriented(
                         cx, cy = _bbox_center(bbox)
                         resolved_ref = StructureRef(
                             id=ref.id, smiles=smiles, name=ref.name, file=ref.file,
-                            cdxml_id=ref.cdxml_id, label=label,
+                            cdxml_id=ref.cdxml_id, label=label, explicit_hydrogens=explicit_hs,
                         )
                         return ResolvedFragment(
                             ref=resolved_ref, atoms=atoms, bonds=bonds,
@@ -1545,7 +1633,9 @@ def _resolve_structure_unoriented(
             except Exception:
                 pass  # Fall through to standard coords
 
-        result = _smiles_to_fragment_data(smiles, center_x, center_y, ring_hints)
+        result = _smiles_to_fragment_data(
+            smiles, center_x, center_y, ring_hints, explicit_hydrogens=explicit_hs,
+        )
         if result is None:
             raise ValueError(f"Failed to generate 2D coords for '{ref.id}' (SMILES: {smiles})")
         atoms, bonds = result
@@ -1553,7 +1643,7 @@ def _resolve_structure_unoriented(
         cx, cy = _bbox_center(bbox)
         resolved_ref = StructureRef(
             id=ref.id, smiles=smiles, name=ref.name, file=ref.file,
-            cdxml_id=ref.cdxml_id, label=label,
+            cdxml_id=ref.cdxml_id, label=label, explicit_hydrogens=explicit_hs,
         )
         return ResolvedFragment(
             ref=resolved_ref, atoms=atoms, bonds=bonds, bbox=bbox, cx=cx, cy=cy,

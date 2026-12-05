@@ -25,6 +25,7 @@ class StructureRef:
     # the layout keeps arrows and captions off them.
     overlays: tuple = ()
     conformer: Optional[dict] = None   # deterministic conformer template instead of a SMILES structure
+    explicit_hydrogens: tuple = ()     # 0-based heavy-atom indices whose implicit H should be drawn explicitly
 
 
 @dataclass

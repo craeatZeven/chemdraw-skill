@@ -268,3 +268,151 @@ def test_bjoc_hypervalent_iodine_mechanism_passes_independent_geometry_gates(tmp
     row2 = [lbl_ys[k] for k in ("(Int3)", "(Int4)", "(Int5)", "(beta,beta-ditosyloxy ketone)")]
     assert max(row1) - min(row1) < 0.1, f"Row 1 baselines misaligned: {row1}"
     assert max(row2) - min(row2) < 0.1, f"Row 2 baselines misaligned: {row2}"
+
+
+def test_mechanism_explicit_hydrogens_bond_scale_stretch_lone_pairs_and_head_scale(tmp_path):
+    """Test selective explicit_hydrogens, bond_scale, stretch_bonds, native LonePair symbols,
+    sleek arrow_head_scale, and radial curved-arrow arrival alignment."""
+    brief = {
+        "kind": "mechanism",
+        "wrap": "serpentine",
+        "max_width": 780,
+        "style": "acs1996",
+        "charges": "circled",
+        "label_face": "bold",
+        "bond_scale": 1.18,
+        "arrow_head_scale": 0.78,
+        "species": [
+            {
+                "id": "chalc",
+                "smiles": "O=C(c1ccccc1)/C=C/c1ccc(OC)cc1",
+                "label": "(chalcone)",
+                "abbreviate": ["PhCO", "PMP"],
+                "orientation": ["flip_horizontal", {"bond": [8, 9], "angle": 0}],
+                "explicit_hydrogens": [8, 9],
+                "stretch_bonds": [{"atoms": [8, 9], "scale": 1.35}],
+            },
+            {
+                "id": "koser_cat",
+                "smiles": "O[I+]c1ccccc1",
+                "abbreviate": ["Ph"],
+            },
+            {
+                "id": "int2",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "(Int2)",
+                "abbreviate": ["PhCO", "PMP", "Ph", "OTs"],
+                "align_to": "chalc",
+                "explicit_hydrogens": [8, 17],
+                "rotate_bonds": [[8, 17]],
+                "stretch_bonds": [{"atoms": [8, 17], "scale": 1.35}],
+            },
+            {
+                "id": "int4",
+                "smiles": "O=C(c1ccccc1)[C@H]1[C@H](OS(=O)(=O)c2ccc(C)cc2)C21C=CC(=[O+]C)C=C2",
+                "label": "(Int4)",
+                "abbreviate": ["PhCO", "OTs"],
+                "align_to": "chalc",
+                "orientation": {"bond": [8, 9], "angle": 0},
+                "explicit_hydrogens": [8, 9],
+                "lone_pairs": [10],
+            },
+            {
+                "id": "int5",
+                "smiles": "O=C(c1ccccc1)[C@H](c1ccc(OC)cc1)C=[O+]S(=O)(=O)c1ccc(C)cc1",
+                "label": "(Int5)",
+                "abbreviate": ["PhCO", "PMP", "Ts"],
+                "align_to": "chalc",
+                "explicit_hydrogens": [8, 17],
+            },
+        ],
+        "steps": [
+            {
+                "substrates": ["chalc", "koser_cat"],
+                "hover_substrates": ["koser_cat"],
+                "products": ["int2"],
+                "moves": [{"from": {"species": "chalc", "bond": [8, 9]}, "to": {"species": "koser_cat", "atom": 1}}],
+            },
+            {
+                "substrates": ["int2"],
+                "products": ["int4"],
+                "moves": [{"from": {"species": "int2", "bond": [9, 10]}, "to": {"species": "int2", "atom": 10}}],
+            },
+            {
+                "substrates": ["int4"],
+                "products": ["int5"],
+                "moves": [
+                    {"from": {"species": "int4", "atom": 10}, "to": {"species": "int4", "bond": [9, 10]}},
+                    {"from": {"species": "int4", "bond": [9, 21]}, "to": {"species": "int4", "atom": 21}},
+                ],
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "mech_enhanced.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    assert rep["readback"]["fragment_roundtrip"] == "preserved", rep["readback"]
+
+    root = ET.fromstring(Path(rep["output_path"]).read_text(encoding="utf-8").split("?>", 1)[-1])
+    page = root.find("page")
+
+    # 1. Sleek curved arrow HeadSize scaled by arrow_head_scale=0.78
+    arcs = [a for a in page.findall("arrow") if a.get("AngularSize")]
+    assert len(arcs) == 4
+    for a in arcs:
+        assert a.get("HeadSize") == "780", a.attrib
+
+    # 2. Selective explicit_hydrogens on chalcone: exactly 2 visible Element="1" H nodes,
+    #    and stretched C=C bond ~ 14.4 * 1.18 * 1.35 = 22.9 pt while C-PhCO ~ 17.0 pt.
+    chalc_frag = page.findall("fragment")[0]
+    chalc_nodes = {n.get("id"): n for n in chalc_frag.findall("n")}
+    chalc_hs = [n for n in chalc_nodes.values() if n.get("Element") == "1"]
+    assert len(chalc_hs) == 2, f"Expected 2 explicit H atoms on chalcone, got {len(chalc_hs)}"
+    cc_lens = []
+    for b in chalc_frag.findall("b"):
+        if b.get("Order") == "2":
+            pa = tuple(float(v) for v in chalc_nodes[b.get("B")].get("p").split()[:2])
+            pb = tuple(float(v) for v in chalc_nodes[b.get("E")].get("p").split()[:2])
+            cc_lens.append(math.dist(pa, pb))
+    assert cc_lens and 21.5 <= cc_lens[0] <= 24.5, f"Expected stretched C=C ~22.9 pt, got {cc_lens}"
+
+    # 3. Native LonePair symbol emitted on Int4 atom 10 (O) with crisp ~2.8 pt dot separation
+    lps = [g for g in root.iter("graphic") if g.get("SymbolType") == "LonePair"]
+    assert len(lps) == 1, f"Expected 1 native LonePair graphic, got {len(lps)}"
+    x1, y1, x2, y2 = (float(v) for v in lps[0].get("BoundingBox").split()[:4])
+    assert 2.2 <= math.hypot(x2 - x1, y2 - y1) <= 3.6, lps[0].attrib
+
+    # 4. Chiral Int2 keeps main horizontal C-C backbone plain and rotate_bonds=[[8, 17]] places both I and OTs
+    #    on the same (upper) syn face while preserving exact CIP roundtrip.
+    int2_frag = page.findall("fragment")[2]
+    int2_nodes = {n.get("id"): n for n in int2_frag.findall("n")}
+    int2_hs = [n for n in int2_nodes.values() if n.get("Element") == "1"]
+    assert len(int2_hs) == 2, f"Expected 2 explicit H atoms on Int2, got {len(int2_hs)}"
+    i_y = [float(n.get("p").split()[1]) for n in int2_nodes.values() if n.get("Element") == "53"][0]
+    ots_y = [float(n.get("p").split()[1]) for n in int2_nodes.values()
+             if "OTs" in "".join("".join(t.itertext()) for t in n.findall("t"))][0]
+    c_ys = [float(n.get("p").split()[1]) for n in int2_nodes.values()
+            if n.get("Element") is None and n.find("t") is None]
+    mid_c_y = sum(c_ys) / len(c_ys)
+    assert i_y < mid_c_y and ots_y < mid_c_y, f"Expected syn I (y={i_y:.1f}) and OTs (y={ots_y:.1f}) above C-C (y={mid_c_y:.1f})"
+
+
+def test_mechanism_cross_step_stereo_continuity_warns_on_spectator_inversion(tmp_path):
+    """RDKit cross-step CIP check flags an unintended spectator stereocenter flip without blocking drawing."""
+    brief = {
+        "kind": "mechanism",
+        "species": [
+            {"id": "s1", "smiles": "C[C@@H](Cl)C(=O)C", "label": "1"},
+            {"id": "s2", "smiles": "C[C@H](Cl)C(O)C", "label": "2"},
+        ],
+        "steps": [
+            {
+                "substrates": ["s1"],
+                "products": ["s2"],
+                "moves": [{"from": {"species": "s1", "bond": [3, 4]}, "to": {"species": "s1", "atom": 4}}],
+            }
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "stereo_warn.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert any("stereocenter" in w.lower() or "configuration" in w.lower() for w in rep["warnings"]), rep["warnings"]

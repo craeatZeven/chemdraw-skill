@@ -1653,8 +1653,8 @@ def apply_captions_and_title(cdxml: Any, brief: Mapping, grounded: list[dict]) -
                 continue
             x1, y1, x2, y2 = _frag_box(frag_el)
             below = [t for t in page.findall("t") if x1 - 8 <= _point(t)[0] <= x2 + 8
-                     and y2 < _point(t)[1] < y2 + 40 and t not in frag_el.iter("t")]
-            y = max([_point(t)[1] for t in below], default=y2 + 2.0) + renderer._LINE_ADVANCE
+                     and y2 < _point(t)[1] < y2 + 72 and t not in frag_el.iter("t")]
+            y = max([_point(t)[1] for t in below], default=y2 + 6.0) + renderer._LINE_ADVANCE
             label_t = _label_of(page, frag_el, labels.get(sp_id))
             x = _point(label_t)[0] if label_t is not None else (x1 + x2) / 2.0
             page.append(_text_element(captions[sp_id], x, y, ids, colors))

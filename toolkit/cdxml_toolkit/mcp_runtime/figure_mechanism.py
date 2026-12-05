@@ -40,11 +40,12 @@ from . import artifact_safety, figure_draw, figure_house, figure_lint
 MECH_KEYS = {
     "kind", "species", "steps", "max_width", "title", "panel_label", "style",
     "show_atom_numbers", "charges", "abbreviate", "overlays", "label_face", "wrap",
-    "electrochemical_cell",
+    "electrochemical_cell", "bond_scale", "arrow_head_scale", "lone_pairs",
 }
 SPECIES_KEYS = {
     "id", "smiles", "name", "label", "newman", "conformer", "generic_rings", "clashes",
     "orientation", "align_to", "caption", "box", "ts_bracket", "ring_fills", "atom_halos",
+    "explicit_hydrogens", "stretch_bonds", "rotate_bonds", "lone_pairs",
 } | set(figure_house.SPECIES_STYLE_KEYS)
 CLASH_KEYS = {"between", "color"}
 NEWMAN_KEYS = {"front", "rear", "conformation", "dihedral_offset", "attach", "charges", "bond_length"}
@@ -137,6 +138,16 @@ def _validate(brief: dict) -> list[str]:
         errors.append("label_face must be 'bold' or 'plain'.")
     if brief.get("wrap", "repeat") not in MECH_WRAPS:
         errors.append(f"wrap must be one of {list(MECH_WRAPS)}.")
+    if brief.get("bond_scale") is not None:
+        bs = brief["bond_scale"]
+        if not (isinstance(bs, (int, float)) and not isinstance(bs, bool) and 0.6 <= float(bs) <= 2.0):
+            errors.append("bond_scale must be a number between 0.6 and 2.0.")
+    if brief.get("arrow_head_scale") is not None:
+        ahs = brief["arrow_head_scale"]
+        if not (isinstance(ahs, (int, float)) and not isinstance(ahs, bool) and 0.4 <= float(ahs) <= 1.8):
+            errors.append("arrow_head_scale must be a number between 0.4 and 1.8.")
+    if brief.get("lone_pairs") is not None and not isinstance(brief["lone_pairs"], bool):
+        errors.append("lone_pairs must be true or false.")
     if "abbreviate" in brief and brief.get("abbreviate") is not None:
         if not isinstance(brief["abbreviate"], list):
             errors.append("abbreviate must be a list of group names, or [] for none.")
@@ -214,6 +225,45 @@ def _validate(brief: dict) -> list[str]:
                     errors.append(f"Species {ident}: box.line_width must be a positive number.")
         errors += figure_house.generic_ring_errors(entry)
         errors += _clash_errors(ident, entry)
+        is_proj = "newman" in entry or "conformer" in entry
+        for list_key in ("explicit_hydrogens", "lone_pairs"):
+            val = entry.get(list_key)
+            if val is not None:
+                if is_proj:
+                    errors.append(f"Species {ident}: {list_key} is not available for a projection/conformer.")
+                elif not isinstance(val, list) or not all(_is_int(i) and i >= 0 for i in val):
+                    errors.append(f"Species {ident}: {list_key} must be a list of non-negative atom indices.")
+        sb = entry.get("stretch_bonds")
+        if sb is not None:
+            if is_proj:
+                errors.append(f"Species {ident}: stretch_bonds is not available for a projection/conformer.")
+            elif not isinstance(sb, list):
+                errors.append(f"Species {ident}: stretch_bonds must be a list of {{atoms: [i, j], scale?: 1.35}}.")
+            else:
+                for idx_sb, item_sb in enumerate(sb, 1):
+                    if isinstance(item_sb, (list, tuple)):
+                        pair_sb, sc_sb = item_sb, 1.35
+                    elif isinstance(item_sb, dict) and set(item_sb) <= {"atoms", "scale"} and "atoms" in item_sb:
+                        pair_sb, sc_sb = item_sb["atoms"], item_sb.get("scale", 1.35)
+                    else:
+                        errors.append(f"Species {ident}: stretch_bonds[{idx_sb}] must be {{atoms: [i, j], scale?: 1.35}}.")
+                        continue
+                    if not (isinstance(pair_sb, (list, tuple)) and len(pair_sb) == 2
+                            and all(_is_int(x) and x >= 0 for x in pair_sb) and pair_sb[0] != pair_sb[1]):
+                        errors.append(f"Species {ident}: stretch_bonds[{idx_sb}].atoms must be two distinct atom indices.")
+                    if not (isinstance(sc_sb, (int, float)) and not isinstance(sc_sb, bool) and 0.5 < float(sc_sb) <= 2.5):
+                        errors.append(f"Species {ident}: stretch_bonds[{idx_sb}].scale must be in (0.5, 2.5].")
+        rb = entry.get("rotate_bonds")
+        if rb is not None:
+            if is_proj:
+                errors.append(f"Species {ident}: rotate_bonds is not available for a projection/conformer.")
+            elif not isinstance(rb, list):
+                errors.append(f"Species {ident}: rotate_bonds must be a list of [i, j] bond atom pairs.")
+            else:
+                for idx_rb, pair_rb in enumerate(rb, 1):
+                    if not (isinstance(pair_rb, (list, tuple)) and len(pair_rb) == 2
+                            and all(_is_int(x) and x >= 0 for x in pair_rb) and pair_rb[0] != pair_rb[1]):
+                        errors.append(f"Species {ident}: rotate_bonds[{idx_rb}] must be two distinct atom indices [i, j].")
     errors += figure_house.overlay_errors(brief, ids)
 
     steps = brief.get("steps")
@@ -476,6 +526,23 @@ def _index_errors(brief: dict, mols: dict[str, Any]) -> list[str]:
     """Atom and bond numbers must exist in the grounded structures."""
     errors: list[str] = []
     for entry in brief["species"]:
+        ident = str(entry["id"])
+        if ident in mols:
+            mol_sp = mols[ident]
+            n_atoms = mol_sp.GetNumAtoms()
+            for list_key in ("explicit_hydrogens", "lone_pairs"):
+                for idx_a in entry.get(list_key) or []:
+                    if idx_a >= n_atoms:
+                        errors.append(f"Species {ident}: {list_key} atom {idx_a} does not exist ({n_atoms} atoms, numbered from 0).")
+            for idx_sb, item_sb in enumerate(entry.get("stretch_bonds") or [], 1):
+                pair_sb = item_sb if isinstance(item_sb, (list, tuple)) else item_sb["atoms"]
+                i_sb, j_sb = pair_sb
+                if max(i_sb, j_sb) >= n_atoms or mol_sp.GetBondBetweenAtoms(i_sb, j_sb) is None:
+                    errors.append(f"Species {ident}: stretch_bonds[{idx_sb}] bond {[i_sb, j_sb]} does not exist.")
+            for idx_rb, pair_rb in enumerate(entry.get("rotate_bonds") or [], 1):
+                i_rb, j_rb = pair_rb
+                if max(i_rb, j_rb) >= n_atoms or mol_sp.GetBondBetweenAtoms(i_rb, j_rb) is None:
+                    errors.append(f"Species {ident}: rotate_bonds[{idx_rb}] bond {[i_rb, j_rb]} does not exist.")
         for number, clash in enumerate(entry.get("clashes") or [], 1):
             for ref in clash["between"]:
                 where = f"Species {entry['id']}: clashes[{number}]"
@@ -733,6 +800,110 @@ def _regularize_fused_bicyclo221(frag: Any, mol: Any) -> None:
             _put(c7, 0.500, 1.380)
 
 
+def _apply_rotate_bonds(frag: Any, rotate_specs: list) -> None:
+    """Perform an exact 180-degree 3D dihedral rotation of the j-side half around each acyclic bond [i, j].
+
+    Geometrically reflects the j-side connected component across the 2D axis i -> j and swaps
+    wedge <-> hash stereo display (and Left <-> Right double_pos) on j-side bonds so every
+    stereocenter preserves its exact CIP (R/S) configuration.
+    """
+    if not rotate_specs or not getattr(frag, "atoms", None) or not getattr(frag, "bonds", None):
+        return
+    idx_map = {a["index"]: k for k, a in enumerate(frag.atoms)}
+    swap_cfg = {1: 6, 6: 1}
+    swap_side = {"Left": "Right", "Right": "Left"}
+    for pair in rotate_specs:
+        i, j = int(pair[0]), int(pair[1])
+        if not (0 <= i < len(frag.atoms) and 0 <= j < len(frag.atoms)):
+            continue
+        adj: dict[int, list[int]] = {k: [] for k in range(len(frag.atoms))}
+        for b in frag.bonds:
+            u = idx_map.get(b.get("atom1"))
+            v = idx_map.get(b.get("atom2"))
+            if u is None or v is None or (u == i and v == j) or (u == j and v == i):
+                continue
+            adj[u].append(v)
+            adj[v].append(u)
+        side_j: set[int] = {j}
+        stack = [j]
+        while stack:
+            cur = stack.pop()
+            for nb in adj[cur]:
+                if nb not in side_j:
+                    side_j.add(nb)
+                    stack.append(nb)
+        if i in side_j:
+            # Ring bond: never reflect a ring
+            continue
+        xi, yi = frag.atoms[i]["x"], frag.atoms[i]["y"]
+        xj, yj = frag.atoms[j]["x"], frag.atoms[j]["y"]
+        dx, dy = xj - xi, yj - yi
+        l2 = dx * dx + dy * dy
+        if l2 < 1e-9:
+            continue
+        ux, uy = dx / math.sqrt(l2), dy / math.sqrt(l2)
+        for k in side_j:
+            if k == j:
+                continue
+            rx, ry = frag.atoms[k]["x"] - xi, frag.atoms[k]["y"] - yi
+            proj = rx * ux + ry * uy
+            px, py = xi + proj * ux, yi + proj * uy
+            frag.atoms[k]["x"] = 2.0 * px - frag.atoms[k]["x"]
+            frag.atoms[k]["y"] = 2.0 * py - frag.atoms[k]["y"]
+        for b in frag.bonds:
+            u = idx_map.get(b.get("atom1"))
+            v = idx_map.get(b.get("atom2"))
+            if u in side_j and v in side_j:
+                b["cfg"] = swap_cfg.get(b.get("cfg"), b.get("cfg"))
+                if b.get("double_pos") in swap_side:
+                    b["double_pos"] = swap_side[b["double_pos"]]
+
+
+def _apply_stretch_bonds(frag: Any, stretch_specs: list) -> None:
+    """Elongate acyclic core bond(s) by translating the two disconnected halves along i -> j."""
+    if not stretch_specs or not getattr(frag, "atoms", None) or not getattr(frag, "bonds", None):
+        return
+    idx_map = {a["index"]: k for k, a in enumerate(frag.atoms)}
+    for spec in stretch_specs:
+        pair = spec if isinstance(spec, (list, tuple)) else spec["atoms"]
+        scale = 1.35 if isinstance(spec, (list, tuple)) else float(spec.get("scale", 1.35))
+        i, j = int(pair[0]), int(pair[1])
+        if not (0 <= i < len(frag.atoms) and 0 <= j < len(frag.atoms)) or abs(scale - 1.0) < 1e-6:
+            continue
+        adj: dict[int, list[int]] = {k: [] for k in range(len(frag.atoms))}
+        for b in frag.bonds:
+            u = idx_map.get(b.get("atom1"))
+            v = idx_map.get(b.get("atom2"))
+            if u is None or v is None:
+                continue
+            if (u == i and v == j) or (u == j and v == i):
+                continue
+            adj[u].append(v)
+            adj[v].append(u)
+        side_j: set[int] = {j}
+        stack = [j]
+        while stack:
+            cur = stack.pop()
+            for nb in adj[cur]:
+                if nb not in side_j:
+                    side_j.add(nb)
+                    stack.append(nb)
+        if i in side_j:
+            # Ring bond: never distort ring geometry
+            continue
+        dx = frag.atoms[j]["x"] - frag.atoms[i]["x"]
+        dy = frag.atoms[j]["y"] - frag.atoms[i]["y"]
+        half_shift = (scale - 1.0) * 0.5
+        sx, sy = dx * half_shift, dy * half_shift
+        for k, a in enumerate(frag.atoms):
+            if k in side_j:
+                a["x"] += sx
+                a["y"] += sy
+            else:
+                a["x"] -= sx
+                a["y"] -= sy
+
+
 def _init_visible_footprint(
     frag: Any,
     smiles: str | None,
@@ -746,7 +917,7 @@ def _init_visible_footprint(
     if not smiles or not getattr(frag, "atoms", None):
         return
     mol = Chem.MolFromSmiles(smiles)
-    if mol is None or mol.GetNumAtoms() != len(frag.atoms):
+    if mol is None or len(frag.atoms) < mol.GetNumAtoms():
         return
     prot_a = protected_atoms or set()
     prot_b = protected_bond_atoms or set()
@@ -984,12 +1155,12 @@ def _snap_serpentine_grid(
             if w > col_w[c]:
                 col_w[c] = w
 
-    gap_len = [5.0 * bond] * (n_cols - 1)
+    gap_len = [4.2 * bond] * (n_cols - 1)
     for c_lo, c_hi, a_it in arrow_spans:
         g = c_lo - min_c
         gap_len[g] = max(gap_len[g], abs(a_it["head"] - a_it["tail"]))
 
-    arrow_margin = 0.85 * bond
+    arrow_margin = 0.72 * bond
     col_left = [0.0] * n_cols
     col_cx = [0.0] * n_cols
     arrow_x: list[tuple[float, float]] = []
@@ -1074,7 +1245,8 @@ def _snap_serpentine_grid(
 
 def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
     """Place every structure and step arrow in rows; returns (rows, step_insts, notes, v_arrows)."""
-    bond = ACS_BOND_LENGTH
+    bond_scale = float(brief.get("bond_scale") or 1.0)
+    bond = ACS_BOND_LENGTH * bond_scale
     frag_gap = bond * LAYOUT_FRAG_GAP_BONDS * gap_scale
     inter_gap = max(bond * LAYOUT_INTER_GAP_BONDS, LAYOUT_PLUS_GAP) * gap_scale
     limit = X0 + width
@@ -1093,12 +1265,13 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         try:
             from rdkit.Geometry import Point3D
             m = Chem.MolFromSmiles(smiles)
-            if m is None or m.GetNumAtoms() != len(frag.atoms):
+            if m is None or len(frag.atoms) < m.GetNumAtoms():
                 return None
             conf = Chem.Conformer(m.GetNumAtoms())
-            for idx, a in enumerate(frag.atoms):
-                # Convert CDXML (+y down, 14.4 pt/bond) back to RDKit 2D (+y up, 1.5/bond)
-                conf.SetAtomPosition(idx, Point3D(a["x"] / 9.6, -a["y"] / 9.6, 0.0))
+            inv_scale = 1.0 / (9.6 * bond_scale)
+            for idx, a in enumerate(frag.atoms[:m.GetNumAtoms()]):
+                # Convert CDXML (+y down, 14.4*bond_scale pt/bond) back to RDKit 2D (+y up, 1.5/bond)
+                conf.SetAtomPosition(idx, Point3D(a["x"] * inv_scale, -a["y"] * inv_scale, 0.0))
             m.AddConformer(conf, assignId=True)
             return m
         except Exception:
@@ -1117,13 +1290,17 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         sp_cfg = raw_species.get(species) or {}
         orient = sp_cfg.get("orientation")
         align_target = sp_cfg.get("align_to")
+        explicit_hs = tuple(int(i) for i in (sp_cfg.get("explicit_hydrogens") or ()))
         ref_mol = resolved_refs.get(align_target) if align_target else None
         if align_target and ref_mol is None and align_target in by_id:
             # Lazily resolve the referenced species first so its oriented coordinates anchor this species
             structure(align_target)
             ref_mol = resolved_refs.get(align_target)
         frag = R._resolve_structure(
-            StructureRef(id=species, smiles=item["smiles"], label=label, orientation=orient),
+            StructureRef(
+                id=species, smiles=item["smiles"], label=label, orientation=orient,
+                explicit_hydrogens=explicit_hs,
+            ),
             reference_mol=ref_mol,
         )
         groups = _species_groups(species)
@@ -1134,10 +1311,22 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             protected_bond_atoms=prot_bonds.get(species),
             skip_hex_snap=skip_snap,
         )
+        if abs(bond_scale - 1.0) > 1e-6:
+            cx, cy = frag.cx, frag.cy
+            for a in frag.atoms:
+                a["x"] = cx + (a["x"] - cx) * bond_scale
+                a["y"] = cy + (a["y"] - cy) * bond_scale
+            _recompute_bbox(frag)
         if species not in resolved_refs:
             rm = _ref_mol_from_frag(item.get("smiles"), frag)
             if rm is not None:
                 resolved_refs[species] = rm
+        if sp_cfg.get("rotate_bonds"):
+            _apply_rotate_bonds(frag, sp_cfg["rotate_bonds"])
+            _recompute_bbox(frag)
+        if sp_cfg.get("stretch_bonds"):
+            _apply_stretch_bonds(frag, sp_cfg["stretch_bonds"])
+            _recompute_bbox(frag)
         return frag
 
     def new(species: str) -> _Inst:
@@ -1228,13 +1417,10 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             ax, ay = host_frag.atoms[idx]["x"], host_frag.atoms[idx]["y"]
             dl, dr, du, dd = host_labels.get(idx, (3.0, 3.0, 3.0, 3.0))
             host_boxes.append((idx, (ax - dl, ay - du, ax + dr, ay + dd)))
-        if host_frag.ref.label:
-            lw = R._estimate_text_width([host_frag.ref.label]) / 2.0 + 16.0
-            host_boxes.append((None, (host_frag.cx - lw, host_frag.bbox[3] + 4.0,
-                                      host_frag.cx + lw, host_frag.bbox[3] + 32.0)))
         placed_boxes: list[tuple[float, float, float, float]] = [
             tb["box"] for tb in _row_text_boxes([it for it in row_items if it["t"] == "arrow"], y_offset=0.0)
         ]
+        host_charge_spots = _row_charge_spots([{"t": "frag", "inst": host_inst}]) if brief.get("charges") == "circled" else []
         # Reserve the outgoing horizontal reaction-arrow shaft corridor beside the host so a hover
         # reagent never sits across the upcoming reaction arrow tail.
         if direction == 1:
@@ -1305,6 +1491,10 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             for cand_base in ori_candidates:
                 c_vis = _vis_atom_set(cand_base)
                 c_labels = getattr(cand_base, "_vis_labels", {}) or {}
+                c_charges_base = (
+                    _row_charge_spots([{"t": "frag", "inst": _Inst(-1, h_sp, cand_base)}])
+                    if brief.get("charges") == "circled" else []
+                )
                 if self_atom_idx is not None:
                     rx0, ry0 = cand_base.atoms[self_atom_idx]["x"], cand_base.atoms[self_atom_idx]["y"]
                 else:
@@ -1323,6 +1513,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                         dx, dy = px - rx0, py - ry0
                         c_bbox = (cand_base.bbox[0] + dx, cand_base.bbox[1] + dy,
                                   cand_base.bbox[2] + dx, cand_base.bbox[3] + dy)
+                        all_charge_spots = host_charge_spots + [(cx0 + dx, cy0 + dy) for cx0, cy0 in c_charges_base]
 
                         score = 0.0
                         # 1. Hard collision check against host label boxes, bonds, and arrow/hover boxes
@@ -1332,6 +1523,9 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                         for pbox in placed_boxes:
                             if _boxes_overlap(c_bbox, pbox, pad=14.0):
                                 score += 5000.0
+                        for cx_s, cy_s in host_charge_spots:
+                            if _pt_box_d(cx_s, cy_s, c_bbox) < 8.0:
+                                score += 600.0
                         for idx_c in c_vis:
                             ax_c = cand_base.atoms[idx_c]["x"] + dx
                             ay_c = cand_base.atoms[idx_c]["y"] + dy
@@ -1346,7 +1540,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                                         score += 500.0
                                         break
 
-                        # 2. Line-of-sight AND curved-arc clearance from reactive atom to target_pt
+                        # 2. Soft line-of-sight tie-breaker + hard curved-arc clearance from reactive atom to target_pt
                         for s_i in range(2, 11):
                             u_s = s_i / 12.0
                             lx = px + u_s * (target_pt[0] - px)
@@ -1355,31 +1549,36 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                                 if h_idx_b in target_atoms:
                                     continue
                                 if _pt_box_d(lx, ly, hbox) < 4.5:
-                                    score += 250.0
+                                    score += 20.0
                             for bi, bj, ba, bb in host_bonds:
                                 if bi in target_atoms or bj in target_atoms:
                                     continue
                                 if _segment_distance((lx, ly), (lx, ly), ba, bb) < 4.0:
-                                    score += 180.0
-                        # Ensure at least one curved-arc bulge side clears every host box and non-target bond
+                                    score += 18.0
+                        # Ensure at least one curved-arc bulge side clears every host box, charge spot, and non-target bond
                         arc_penalties = []
                         for a_side in (-1.0, 1.0):
-                            test_arc = _arc((px, py), 5.0, target_pt, 3.0, a_side, 1.0)
-                            ap = 0.0
-                            for ax_p, ay_p in test_arc["pts"][2:-2]:
-                                for h_idx_b, hbox in host_boxes:
-                                    if h_idx_b in target_atoms:
-                                        continue
-                                    if _pt_box_d(ax_p, ay_p, hbox) < 2.2:
-                                        ap += 450.0
-                                        break
-                                for bi, bj, ba, bb in host_bonds:
-                                    if bi in target_atoms or bj in target_atoms:
-                                        continue
-                                    if _segment_distance((ax_p, ay_p), (ax_p, ay_p), ba, bb) < 2.5:
-                                        ap += 350.0
-                                        break
-                            arc_penalties.append(ap)
+                            for a_scale in (1.0, 0.72, 0.55):
+                                test_arc = _arc((px, py), 5.0, target_pt, 3.0, a_side, a_scale)
+                                ap = 0.0
+                                for ax_p, ay_p in test_arc["pts"][2:-2]:
+                                    for h_idx_b, hbox in host_boxes:
+                                        if h_idx_b in target_atoms:
+                                            continue
+                                        if _pt_box_d(ax_p, ay_p, hbox) < 2.5:
+                                            ap += 550.0
+                                            break
+                                    for bi, bj, ba, bb in host_bonds:
+                                        if bi in target_atoms or bj in target_atoms:
+                                            continue
+                                        if _segment_distance((ax_p, ay_p), (ax_p, ay_p), ba, bb) < 2.5:
+                                            ap += 350.0
+                                            break
+                                    for cx_s, cy_s in all_charge_spots:
+                                        if math.hypot(ax_p - cx_s, ay_p - cy_s) < 6.8:
+                                            ap += 280.0
+                                            break
+                                arc_penalties.append(ap)
                         score += min(arc_penalties)
 
                         # 3. Prefer reactive atom facing target_pt (bulky tail pointing outward along (ux, uy))
@@ -1399,7 +1598,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                         # 5. Prefer close direct attack in the upper hemisphere (away from compound label below host)
                         score += (dist / bond) * 8.0
                         if uy > 0.15:
-                            score += 55.0
+                            score += 95.0
 
                         if best_score is None or score < best_score:
                             best_score = score
@@ -1444,7 +1643,7 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             to_t = normalize_condition_text(str(cross_eq.get("to") or ""))
             arc_text_w = max(arc_text_w, R._estimate_text_width([from_t]), R._estimate_text_width([to_t]))
         step_dir = step.get("direction")
-        arrow_len = max(max(R._estimate_text_width(above), R._estimate_text_width(below), arc_text_w) + 10.0, 5.0 * bond)
+        arrow_len = max(max(R._estimate_text_width(above), R._estimate_text_width(below), arc_text_w) + 10.0, 4.2 * bond)
         product_widths = []
         for species in products:
             probe = structure(species)
@@ -1600,6 +1799,15 @@ def _frag_label_drop(frag: Any, circled_charges: bool) -> float:
     return 14.0
 
 
+def _host_bottom_y(row: list[dict], host_inst: _Inst) -> float:
+    """Bottom y of a host fragment including any hover reagent placed beneath it."""
+    bottom = host_inst.frag.bbox[3]
+    for it in row:
+        if it["t"] == "frag" and it.get("hover_host") is host_inst:
+            bottom = max(bottom, it["inst"].frag.bbox[3] + 4.0)
+    return bottom
+
+
 def _row_extent(row: list[dict], circled_charges: bool = False) -> tuple[float, float]:
     top = bottom = 0.0
     for item in row:
@@ -1607,8 +1815,9 @@ def _row_extent(row: list[dict], circled_charges: bool = False) -> tuple[float, 
             frag = item["inst"].frag
             _, _, tpad, bpad = item.get("pads", (0.0, 0.0, 0.0, 0.0))
             top = min(top, frag.bbox[1] - tpad)
+            eff_b = _host_bottom_y(row, item["inst"]) if not item.get("hover_host") else frag.bbox[3]
             lbl_extra = (_frag_label_drop(frag, circled_charges) + 6.0) if frag.ref.label else 0.0
-            bottom = max(bottom, frag.bbox[3] + bpad + lbl_extra)
+            bottom = max(bottom, eff_b + bpad + lbl_extra)
         elif item["t"] == "arrow":
             if item.get("above_arc"):
                 top = min(top, -36.0)
@@ -1669,8 +1878,8 @@ def _arc(
     """
     ux0, uy0 = _unit(dst[0] - src[0], dst[1] - src[1])
     nx, ny = -uy0 * side, ux0 * side
-    eff_src = (src[0] + nx * 2.0, src[1] + ny * 2.0) if from_bond_offset else src
-    eff_dst = (dst[0] + nx * 2.0, dst[1] + ny * 2.0) if to_bond_offset else dst
+    eff_src = (src[0] + nx * 1.55, src[1] + ny * 1.55) if from_bond_offset else src
+    eff_dst = (dst[0] + nx * 1.55, dst[1] + ny * 1.55) if to_bond_offset else dst
     chord = max(math.dist(eff_src, eff_dst), 1.0)
     ux, uy = _unit(eff_dst[0] - eff_src[0], eff_dst[1] - eff_src[1])
     nx, ny = -uy * side, ux * side
@@ -1710,25 +1919,32 @@ def _short_hook_arc(
     scale: float,
     *,
     tucked: bool = False,
+    from_lone_pair: bool = False,
+    end_cap: bool = False,
 ) -> dict:
     """Dedicated ChemDraw-style short-hook arc for bond <-> endpoint-atom moves (heterolysis,
     lone-pair push into adjacent bond, carbonyl pi-cleavage). Guarantees radius >= 5.8 pt
-    (>= 0.40 BL), 95-145 deg sweep, clean 2.3 pt bond standoff, and landing outside the
+    (>= 0.40 BL), 95-145 deg sweep, bond-hugging 1.55 pt standoff, and landing outside the
     target atom's printed label box. When ``tucked`` is True (for spiro/ring-junction carbons),
-    the tip lands beside the atom before the junction rather than overshooting into ring bonds."""
+    the tip lands beside the atom before the junction rather than overshooting into ring bonds.
+    When ``end_cap`` is True (for wide multi-letter labels like OH/OTs), the tip lands cleanly
+    past the outer end of the heteroatom instead of swinging wide past the trailing H/Ts text."""
     blen = max(math.dist(other_pt, atom_pt), 8.0)
     ux, uy = _unit(atom_pt[0] - other_pt[0], atom_pt[1] - other_pt[1])
     nx, ny = -uy * side, ux * side
     dl, dr, du, dd = atom_pad
+    lp_extra = 2.8 if (from_lone_pair and not is_bond_to_atom) else 0.0
     if dl == 0.0 and dr == 0.0 and du == 0.0 and dd == 0.0:
         if tucked:
             ex, ey = _unit(0.95 * nx - 0.18 * ux, 0.95 * ny - 0.18 * uy)
-            edge_r = 4.0 + max(scale - 1.0, 0.0) * 1.0
+            edge_r = 4.0 + lp_extra + max(scale - 1.0, 0.0) * 1.0
         else:
             ex, ey = _unit(0.86 * nx + 0.36 * ux, 0.86 * ny + 0.36 * uy)
-            edge_r = 4.0 + max(scale - 1.0, 0.0) * 1.4
+            edge_r = 4.0 + lp_extra + max(scale - 1.0, 0.0) * 1.4
     else:
-        if tucked:
+        if end_cap:
+            ex, ey = _unit(0.45 * nx + 0.89 * ux, 0.45 * ny + 0.89 * uy)
+        elif tucked:
             ex, ey = _unit(0.95 * nx - 0.28 * ux, 0.95 * ny - 0.28 * uy)
         else:
             ex, ey = _unit(0.88 * nx + 0.32 * ux, 0.88 * ny + 0.32 * uy)
@@ -1736,10 +1952,11 @@ def _short_hook_arc(
         # never clamped below the actual label width (so multi-letter labels like "OH" are never pierced).
         ray_x = (dr / ex) if ex > 1e-4 else ((-dl / ex) if ex < -1e-4 else 99.0)
         ray_y = (dd / ey) if ey > 1e-4 else ((-du / ey) if ey < -1e-4 else 99.0)
-        edge_r = max(min(ray_x, ray_y) + 2.8 + max(scale - 1.0, 0.0) * 1.0, 5.6)
-    bond_off = 2.3 + max(scale - 1.0, 0.0) * 0.8
-    p_bond = (other_pt[0] + (0.24 if tucked else 0.36) * blen * ux + bond_off * nx,
-              other_pt[1] + (0.24 if tucked else 0.36) * blen * uy + bond_off * ny)
+        edge_r = max(min(ray_x, ray_y) + 2.8 + lp_extra + max(scale - 1.0, 0.0) * 1.0, 5.6 + lp_extra)
+    bond_off = 1.55 + max(scale - 1.0, 0.0) * 0.65
+    bond_frac = 0.50 if not is_bond_to_atom else (0.26 if tucked else (0.46 if end_cap else 0.38))
+    p_bond = (other_pt[0] + bond_frac * blen * ux + bond_off * nx,
+              other_pt[1] + bond_frac * blen * uy + bond_off * ny)
     p_atom = (atom_pt[0] + edge_r * ex, atom_pt[1] + edge_r * ey)
     p0, p1 = (p_bond, p_atom) if is_bond_to_atom else (p_atom, p_bond)
     chord = max(math.dist(p0, p1), 8.0)
@@ -1894,8 +2111,9 @@ def _arrows_clash(first, second, *, shared_fishhook_head: bool = False) -> bool:
     if not shared_fishhook_head and math.dist(first[-1], second[-1]) < HEAD_CLEARANCE:
         return True
     s_idx = int(len(first) * TAIL_SHARE)
-    e_a = max(s_idx + 1, len(first) - int(len(first) * TAIL_SHARE)) if shared_fishhook_head else len(first)
-    e_b = max(s_idx + 1, len(second) - int(len(second) * TAIL_SHARE)) if shared_fishhook_head else len(second)
+    head_share = 0.30
+    e_a = max(s_idx + 1, len(first) - int(len(first) * head_share)) if shared_fishhook_head else len(first)
+    e_b = max(s_idx + 1, len(second) - int(len(second) * head_share)) if shared_fishhook_head else len(second)
     a, b = first[s_idx:e_a], second[s_idx:e_b]
     return any(_segment_distance(p, q, r, t) < ARROW_CLEARANCE for p, q in zip(a, a[1:]) for r, t in zip(b, b[1:]))
 
@@ -1942,7 +2160,7 @@ def _row_charge_spots(row: list[dict]) -> list[tuple[float, float]]:
 
 
 def _own_box_hits(points, text_boxes: list[dict], endpoint_atom_keys: set) -> int:
-    """Count if an arrow's tail or arrowhead tip lands inside or within 1.4 pt of its own endpoint's label box."""
+    """Count if an arrow's tail, arrowhead tip, or interior body cuts into its own endpoint's printed label box."""
     if not text_boxes or not endpoint_atom_keys or len(points) < 2:
         return 0
     hits = 0
@@ -1950,7 +2168,11 @@ def _own_box_hits(points, text_boxes: list[dict], endpoint_atom_keys: set) -> in
         if tb["key"] not in endpoint_atom_keys:
             continue
         box = tb["box"]
-        if _pt_box_dist(points[0][0], points[0][1], box) < 1.4 or _pt_box_dist(points[-1][0], points[-1][1], box) < 1.4:
+        if (
+            _pt_box_dist(points[0][0], points[0][1], box) < 1.4
+            or _pt_box_dist(points[-1][0], points[-1][1], box) < 1.4
+            or any(_pt_box_dist(x, y, box) < 0.8 for x, y in points[1:-1])
+        ):
             hits += 1
     return hits
 
@@ -1991,14 +2213,16 @@ def _choose_arc(
     to_is_bond: bool = False,
     short_hook: tuple | None = None,
     charge_spots: list[tuple[float, float]] = (),
+    from_lone_pair: bool = False,
 ) -> dict:
     """Select the cleanest curved arrow using a weighted cost over text boxes, bonds, atoms,
-    other arrows, endpoint tangents, endpoint-bond/own-label clearance, reserved charge bisectors,
-    arc sweep/radius quality, and outside-of-molecule preference."""
+    other arrows, endpoint tangents, radial arrival alignment, endpoint-bond/own-label clearance,
+    reserved charge bisectors, arc sweep/radius quality, and outside-of-molecule preference."""
     best = None
     ep_atoms = endpoint_atom_keys if endpoint_atom_keys is not None else skip
     m_bonds = moved_bonds if moved_bonds is not None else set()
     ep_pts = [src, dst]
+    eff_src_r = src_r + (2.8 if (from_lone_pair and not from_is_bond) else 0.0)
     for height, scale in enumerate(HEIGHT_STEPS):
         for side in (-1.0, 1.0):
             if short_hook is not None:
@@ -2006,17 +2230,22 @@ def _choose_arc(
                     continue
                 other_pt, atom_pt, is_b2a, atom_pad = short_hook
                 cand_arcs = [
-                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=False), 0.0),
-                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=True), 6.0),
+                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=False, from_lone_pair=from_lone_pair), 0.0),
+                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=True, from_lone_pair=from_lone_pair), 6.0),
                 ]
+                if is_b2a and max(atom_pad[0], atom_pad[1]) > 6.5:
+                    cand_arcs.append((
+                        _short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, from_lone_pair=from_lone_pair, end_cap=True),
+                        5.0,
+                    ))
             else:
                 cand_arcs = [(_arc(
-                    src, src_r, dst, dst_r, side, scale * bulge,
+                    src, eff_src_r, dst, dst_r, side, scale * bulge,
                     from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
                 ), 0.0)]
                 if not to_is_bond and dst_r == CARBON_STANDOFF:
                     cand_arcs.append((_arc(
-                        src, src_r, dst, dst_r + 1.8, side, scale * bulge,
+                        src, eff_src_r, dst, dst_r + 1.8, side, scale * bulge,
                         from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
                     ), 4.0))
             for arc, extra_pen in cand_arcs:
@@ -2047,6 +2276,12 @@ def _choose_arc(
                     1 for cx_s, cy_s in charge_spots
                     if any(math.hypot(x - cx_s, y - cy_s) < 6.8 for x, y in points)
                 )
+                arrival_cost = 0.0
+                if short_hook is None and len(points) >= 2 and math.dist(points[-1], dst) >= 1.5:
+                    v_arr = _unit(points[-1][0] - points[-2][0], points[-1][1] - points[-2][1])
+                    v_tgt = _unit(dst[0] - points[-1][0], dst[1] - points[-1][1])
+                    cos_arr = v_arr[0] * v_tgt[0] + v_arr[1] * v_tgt[1]
+                    arrival_cost = (1.0 - max(cos_arr, -1.0)) * 16.0 + (24.0 if cos_arr < 0.25 else 0.0)
                 sweep_deg = abs(math.degrees(arc["sweep"]))
                 arc_len = arc["radius"] * abs(arc["sweep"])
                 mid = points[SAMPLES // 2]
@@ -2064,6 +2299,7 @@ def _choose_arc(
                     + 45.0 * n_bond_graze
                     + 35.0 * n_atom
                     + 20.0 * n_tan
+                    + arrival_cost
                     + extra_pen
                     + (60.0 if sweep_deg > 175.0 else 0.0)
                     + (250.0 if sweep_deg > 195.0 else 0.0)
@@ -2109,8 +2345,9 @@ def _label_obstacles(row: list[dict]) -> list[dict]:
     for item in row:
         if item["t"] == "frag" and item["inst"].frag.ref.label:
             frag = item["inst"].frag
+            eff_b = _host_bottom_y(row, item["inst"]) if not item.get("hover_host") else frag.bbox[3]
             found.append({"key": ("label", item["inst"].uid), "label": f"the label {frag.ref.label}",
-                          "x": (frag.bbox[0] + frag.bbox[2]) / 2.0, "y": frag.bbox[3] + 11.0,
+                          "x": (frag.bbox[0] + frag.bbox[2]) / 2.0, "y": eff_b + 11.0,
                           "reach": LABEL_OBSTACLE})
     return found
 
@@ -2139,7 +2376,8 @@ def _row_text_boxes(row: list[dict], y_offset: float = 0.0, circled_charges: boo
                 })
             if frag.ref.label:
                 drop = _frag_label_drop(frag, circled_charges)
-                bx = _text_box(frag.ref.label, frag.cx, frag.bbox[3] + drop, "Center", 10.0)
+                eff_b = _host_bottom_y(row, inst) if not item.get("hover_host") else frag.bbox[3]
+                bx = _text_box(frag.ref.label, frag.cx, eff_b + drop, "Center", 10.0)
                 found.append({"key": ("label", inst.uid), "label": f"the label {frag.ref.label}", "box": bx})
         elif item["t"] == "arrow":
             mid = (item["tail"] + item["head"]) / 2.0
@@ -2168,8 +2406,39 @@ def _row_text_boxes(row: list[dict], y_offset: float = 0.0, circled_charges: boo
     return found
 
 
-def _row_curves(brief: dict, step_insts: list[dict], rows: list[list[dict]], bulge: float) -> dict[int, list[dict]]:
+def _lone_pair_species_map(brief: dict, grounded: list[dict]) -> dict[str, set[int]]:
+    """Map species_id -> set of heavy-atom indices that should render a native ChemDraw LonePair (..)."""
+    lp_map: dict[str, set[int]] = {}
+    for entry in brief.get("species") or []:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            continue
+        sp_id = str(entry["id"])
+        if entry.get("lone_pairs"):
+            lp_map.setdefault(sp_id, set()).update(int(i) for i in entry["lone_pairs"])
+    if brief.get("lone_pairs") is True:
+        mols_by_id = {g["id"]: Chem.MolFromSmiles(g["smiles"]) for g in grounded if g.get("smiles")}
+        for step in brief.get("steps") or []:
+            for mv in step.get("moves") or []:
+                src = mv.get("from") or {}
+                sp_id = src.get("species")
+                a_idx = src.get("atom")
+                if sp_id in mols_by_id and a_idx is not None and mv.get("electrons", 2) == 2:
+                    atom = mols_by_id[sp_id].GetAtomWithIdx(int(a_idx))
+                    if atom.GetAtomicNum() != 6 and atom.GetFormalCharge() <= 0 and _lone_pairs(atom) > 0:
+                        lp_map.setdefault(sp_id, set()).add(int(a_idx))
+    return lp_map
+
+
+def _row_curves(
+    brief: dict,
+    step_insts: list[dict],
+    rows: list[list[dict]],
+    bulge: float,
+    lp_map: dict[str, set[int]] | None = None,
+) -> dict[int, list[dict]]:
     """Curved arrows in row-local coordinates, keyed by row."""
+    lp_by_species = lp_map or {}
+    head_scale = float(brief.get("arrow_head_scale") or 1.0)
     atoms_by_row: dict[int, list[dict]] = {}
     for row_index, row in enumerate(rows):
         atoms_by_row[row_index] = [
@@ -2195,6 +2464,11 @@ def _row_curves(brief: dict, step_insts: list[dict], rows: list[list[dict]], bul
             skip = src_keys | dst_keys
             from_is_bond = m_from.get("bond") is not None
             to_is_bond = m_to.get("bond") is not None
+            from_lp = (
+                not from_is_bond
+                and m_from.get("atom") is not None
+                and int(m_from["atom"]) in lp_by_species.get(src_inst.species, set())
+            )
             moved_bonds: set = set()
             if from_is_bond:
                 i, j = m_from["bond"]
@@ -2251,12 +2525,15 @@ def _row_curves(brief: dict, step_insts: list[dict], rows: list[list[dict]], bul
                 to_is_bond=to_is_bond,
                 short_hook=short_hook,
                 charge_spots=charges_by_row[row],
+                from_lone_pair=from_lp,
             )
             curves[row].append({
                 "step": number, "move": index, "electrons": elec, "dst_keys": dst_keys,
                 "color": move.get("color"), "arc": arc, "pts": arc["pts"], "skip": skip,
                 "moved_bonds": moved_bonds, "endpoint_atom_keys": endpoint_atom_keys,
                 "endpoint_pts": [(sx, sy), (tx, ty)],
+                "head_scale": head_scale,
+                "src_atom_key": (src_inst.uid, int(m_from["atom"])) if (not from_is_bond and m_from.get("atom") is not None) else None,
             })
     return curves
 
@@ -2304,8 +2581,10 @@ def _arc_xml(curve: dict, ids) -> str:
     head = "HalfLeft" if curve["electrons"] == 1 else "Full"
     # A half head is the full head's 1 : 0.875 : 0.25 shape at 0.6 of its size, as ChemDraw writes
     # its own: the thin barb that reads as one electron.
-    shape = ('HeadSize="600" ArrowheadCenterSize="525" ArrowheadWidth="150"' if curve["electrons"] == 1
-             else 'HeadSize="1000" ArrowheadCenterSize="875" ArrowheadWidth="250"')
+    hs = float(curve.get("head_scale", 1.0))
+    b_size, b_center, b_width = (600, 525, 150) if curve["electrons"] == 1 else (1000, 875, 250)
+    shape = (f'HeadSize="{round(b_size * hs)}" ArrowheadCenterSize="{round(b_center * hs)}" '
+             f'ArrowheadWidth="{round(b_width * hs)}"')
     if arc["sweep"] >= 0:
         tail, tip, ends = pts[0], pts[-1], f'ArrowheadHead="{head}"'
     else:
@@ -2323,10 +2602,89 @@ def _arc_xml(curve: dict, ids) -> str:
 # Drawing
 # ---------------------------------------------------------------------------
 
+def _compute_lone_pairs(
+    rows: list[list[dict]],
+    curves: list[dict],
+    lp_map: dict[str, set[int]],
+) -> list[tuple[float, float, float, float]]:
+    """Compute native ChemDraw LonePair BoundingBox=(d1x, d1y, d2x, d2y) dot pairs in page coords.
+
+    ChemDraw places Dot #1 at (x1, y1) and Dot #2 at (x2, y2), scaling dot diameter with their
+    separation; 2.8 pt separation renders a crisp ACS-proportioned lone-pair dot pair.
+    """
+    if not lp_map:
+        return []
+    tail_by_atom: dict[tuple[int, int], tuple[float, float]] = {}
+    for c in curves:
+        sk = c.get("src_atom_key")
+        if sk is not None and c.get("pts"):
+            tail_by_atom.setdefault(sk, c["pts"][0])
+    out: list[tuple[float, float, float, float]] = []
+    half_sep = 1.4  # 2.8 pt center-to-center dot separation
+    for row in rows:
+        for item in row:
+            if item["t"] != "frag":
+                continue
+            inst = item["inst"]
+            wanted = lp_map.get(inst.species)
+            if not wanted:
+                continue
+            frag = inst.frag
+            vis = _vis_atom_set(frag)
+            vis_labels = getattr(frag, "_vis_labels", None) or {}
+            idx_map = {a["index"]: k for k, a in enumerate(frag.atoms)}
+            nbs: dict[int, list[float]] = {i: [] for i in vis}
+            for b in frag.bonds:
+                i, j = idx_map.get(b.get("atom1")), idx_map.get(b.get("atom2"))
+                if i is None or j is None or i not in vis or j not in vis:
+                    continue
+                ai, aj = frag.atoms[i], frag.atoms[j]
+                nbs[i].append(math.atan2(aj["y"] - ai["y"], aj["x"] - ai["x"]))
+                nbs[j].append(math.atan2(ai["y"] - aj["y"], ai["x"] - aj["x"]))
+            for a_idx in sorted(wanted):
+                if a_idx not in vis or a_idx >= len(frag.atoms):
+                    continue
+                atom = frag.atoms[a_idx]
+                ax, ay = atom["x"], atom["y"]
+                dl, dr, du, dd = vis_labels.get(a_idx, (3.0, 3.0, 3.0, 3.0))
+                tail_pt = tail_by_atom.get((inst.uid, a_idx))
+                if tail_pt is not None and math.dist((ax, ay), tail_pt) > 2.0:
+                    ux, uy = _unit(tail_pt[0] - ax, tail_pt[1] - ay)
+                    ray_x = (dr / ux) if ux > 1e-4 else ((-dl / ux) if ux < -1e-4 else 99.0)
+                    ray_y = (dd / uy) if uy > 1e-4 else ((-du / uy) if uy < -1e-4 else 99.0)
+                    ray_exit = min(ray_x, ray_y)
+                    t_dist = math.dist((ax, ay), tail_pt)
+                    lp_r = max(ray_exit + 1.6, min(t_dist - 1.8, (ray_exit + t_dist) * 0.5))
+                else:
+                    angs = sorted(nbs.get(a_idx) or [])
+                    if not angs:
+                        bis = -math.pi / 2.0
+                    elif len(angs) == 1:
+                        bis = angs[0] + math.pi
+                    else:
+                        best_gap, bis = -1.0, -math.pi / 2.0
+                        for k in range(len(angs)):
+                            a0 = angs[k]
+                            a1 = angs[(k + 1) % len(angs)] + (2.0 * math.pi if k + 1 == len(angs) else 0.0)
+                            gap = a1 - a0
+                            if gap > best_gap:
+                                best_gap = gap
+                                bis = a0 + gap / 2.0
+                    ux, uy = math.cos(bis), math.sin(bis)
+                    ray_x = (dr / ux) if ux > 1e-4 else ((-dl / ux) if ux < -1e-4 else 99.0)
+                    ray_y = (dd / uy) if uy > 1e-4 else ((-du / uy) if uy < -1e-4 else 99.0)
+                    lp_r = min(ray_x, ray_y) + 2.2
+                mx, my = ax + ux * lp_r, ay + uy * lp_r
+                tx, ty = -uy * half_sep, ux * half_sep
+                out.append((mx - tx, my - ty, mx + tx, my + ty))
+    return out
+
+
 def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bulge: float,
           numbers: bool) -> _Drawing:
+    lp_map = _lone_pair_species_map(brief, grounded)
     rows, step_insts, notes, v_arrows = _arrange(brief, grounded, width, gap_scale)
-    local_curves = _row_curves(brief, step_insts, rows, bulge)
+    local_curves = _row_curves(brief, step_insts, rows, bulge, lp_map=lp_map)
 
     raw_species = {str(e["id"]): e for e in brief.get("species") or [] if isinstance(e, dict) and e.get("id")}
     # Row-local layout -> page coordinates: stack the rows, leaving room for loops and vertical arrows.
@@ -2389,6 +2747,7 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
     bonds = [b for row in rows for b in _row_bonds(row)]
     text_boxes = [tb for row_index, row in enumerate(rows) for tb in _row_text_boxes(row, y_offset=offsets[row_index], circled_charges=use_circled)]
     marks = _clash_marks(brief, rows)
+    lone_pairs = _compute_lone_pairs(rows, curves, lp_map)
 
     # Unify compound-label baselines across each serpentine row so sibling labels align on one horizon.
     unify_labels = brief.get("wrap") == "serpentine"
@@ -2396,7 +2755,7 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
     if unify_labels:
         for row_index, row in enumerate(rows):
             ys_lbl = [
-                item["inst"].frag.bbox[3] + _frag_label_drop(item["inst"].frag, use_circled)
+                _host_bottom_y(row, item["inst"]) + _frag_label_drop(item["inst"].frag, use_circled)
                 for item in row
                 if item["t"] == "frag" and not item.get("hover_host") and item["inst"].frag.ref.label
             ]
@@ -2432,7 +2791,8 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
                             if row_index in row_label_y and not item.get("hover_host"):
                                 ly = row_label_y[row_index]
                             else:
-                                ly = frag.bbox[3] + _frag_label_drop(frag, use_circled)
+                                eff_b = _host_bottom_y(row, item["inst"]) if not item.get("hover_host") else frag.bbox[3]
+                                ly = eff_b + _frag_label_drop(frag, use_circled)
                             label, _ = R._build_label_element(frag.ref.label, frag.cx, ly, ids)
                             parts.append(label)
                     elif item["t"] == "plus":
@@ -2452,6 +2812,11 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
                                                                font_size=7)
                                 parts.append(xml)
             parts += [_arc_xml(c, ids.next) for c in curves]
+            for d1x, d1y, d2x, d2y in lone_pairs:
+                parts.append(
+                    f'<graphic id="{ids.next()}" BoundingBox="{d1x:.2f} {d1y:.2f} {d2x:.2f} {d2y:.2f}" '
+                    f'Z="{ids.next()}" GraphicType="Symbol" SymbolType="LonePair"/>'
+                )
             for mark in marks:
                 for points in mark["points"]:
                     parts.append(f'<curve id="{ids.next()}" Z="{ids.next()}" FillType="None" '
@@ -2679,7 +3044,10 @@ def _color_moves(cdxml: Any, curves: list[dict]) -> Any:
     root = ET.fromstring(str(cdxml).split("?>", 1)[-1])
     colors = figure_house._Colors(root)
     arcs = [a for a in root.iter("arrow") if a.get("AngularSize")]
-    for arrow, curve in zip(arcs, curves):  # written in the same order
+    # Move curved arrows are always emitted after any above_arc / side_arc reaction arcs.
+    if len(arcs) > len(curves):
+        arcs = arcs[-len(curves):]
+    for arrow, curve in zip(arcs, curves):
         if curve.get("color"):
             arrow.set("color", colors.index(curve["color"]))
     wrapped = R._ValidatedCDXML('<?xml version="1.0" encoding="UTF-8" ?>\n' + ET.tostring(root, encoding="unicode"))
@@ -2702,6 +3070,70 @@ def _move_report(brief: dict, mols: dict[str, Any]) -> tuple[list[dict], list[st
             })
             warnings += [f"Step {number} move {index}: {text}" for text in checks]
     return report, warnings
+
+
+def _check_stereo_continuity(brief: dict, mols: dict[str, Any]) -> list[str]:
+    """Flag spectator stereocenters whose RDKit CIP (R/S) configuration inverts across a step
+    without being touched by any electron-pushing move."""
+    try:
+        from rdkit.Chem import rdFMCS
+    except ImportError:
+        return []
+    warnings: list[str] = []
+    for number, step in enumerate(brief.get("steps") or [], 1):
+        hover_set = set(_as_ids(step.get("hover_substrates"))) if step.get("hover_substrates") else set()
+        main_subs = [s for s in _as_ids(step.get("substrates")) if s not in hover_set]
+        prods = _as_ids(step.get("products"))
+        if len(main_subs) != 1 or len(prods) != 1:
+            continue
+        sub_id, prod_id = main_subs[0], prods[0]
+        if sub_id not in mols or prod_id not in mols:
+            continue
+        sub_m, prod_m = mols[sub_id], mols[prod_id]
+        sub_cip = dict(Chem.FindMolChiralCenters(sub_m, includeUnassigned=False))
+        prod_cip = dict(Chem.FindMolChiralCenters(prod_m, includeUnassigned=False))
+        if not sub_cip or not prod_cip:
+            continue
+        touched: set[int] = set()
+        for mv in step.get("moves") or []:
+            for side in ("from", "to"):
+                end = mv.get(side) or {}
+                if end.get("species") == sub_id:
+                    if end.get("atom") is not None:
+                        touched.add(int(end["atom"]))
+                    elif end.get("bond") is not None:
+                        touched.update(int(x) for x in end["bond"])
+        try:
+            mcs = rdFMCS.FindMCS(
+                [sub_m, prod_m],
+                timeout=3,
+                ringMatchesRingOnly=False,
+                completeRingsOnly=False,
+                bondCompare=rdFMCS.BondCompare.CompareAny,
+            )
+        except Exception:
+            continue
+        if mcs.numAtoms < 3:
+            continue
+        query = Chem.MolFromSmarts(mcs.smartsString)
+        if query is None:
+            continue
+        sub_match = sub_m.GetSubstructMatch(query)
+        prod_match = prod_m.GetSubstructMatch(query)
+        if not sub_match or not prod_match:
+            continue
+        for si, pi in zip(sub_match, prod_match):
+            if si not in sub_cip or pi not in prod_cip or si in touched:
+                continue
+            sub_nbs = sorted(nb.GetAtomicNum() for nb in sub_m.GetAtomWithIdx(si).GetNeighbors())
+            prod_nbs = sorted(nb.GetAtomicNum() for nb in prod_m.GetAtomWithIdx(pi).GetNeighbors())
+            if sub_nbs == prod_nbs and sub_cip[si] != prod_cip[pi]:
+                warnings.append(
+                    f"Step {number}: spectator stereocenter {sub_id} atom {si} ({sub_cip[si]}) -> "
+                    f"{prod_id} atom {pi} ({prod_cip[pi]}) inverted configuration without being "
+                    "modified by moves; verify stereochemistry."
+                )
+    return warnings
 
 
 def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
@@ -2739,6 +3171,7 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     balance, warnings = figure_draw._check_balance(brief, smiles)
     moves, move_warnings = _move_report(brief, mols)
     warnings += move_warnings
+    warnings += _check_stereo_continuity(brief, mols)
     notes: list[str] = []
     used = {i for step in brief["steps"] for side in ("substrates", "products") for i in _as_ids(step[side])}
     for item in grounded:
