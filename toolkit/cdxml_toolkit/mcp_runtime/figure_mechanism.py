@@ -344,13 +344,24 @@ def _validate(brief: dict) -> list[str]:
                     errors.append(f"Step {number}: hover_substrates item {hs!r} must also appear in substrates.")
             if hsubs and len(hsubs) >= len(members["substrates"]):
                 errors.append(f"Step {number}: hover_substrates must leave at least one main substrate on the row.")
+        ceq_species_ids: list[str] = []
         if step.get("cross_eq") is not None:
             ceq = step["cross_eq"]
-            if not isinstance(ceq, dict) or set(ceq) - {"from", "to"}:
-                errors.append(f"Step {number}: cross_eq must be {{from, to}} with text labels.")
-            elif not (isinstance(ceq.get("from"), str) and ceq["from"].strip()
-                      and isinstance(ceq.get("to"), str) and ceq["to"].strip()):
-                errors.append(f"Step {number}: cross_eq needs non-empty 'from' and 'to' strings.")
+            allowed_ceq = {"from", "to", "from_species", "to_species"}
+            if not isinstance(ceq, dict) or set(ceq) - allowed_ceq:
+                errors.append(f"Step {number}: cross_eq must be {{from/from_species, to/to_species}}.")
+            else:
+                has_from_txt = isinstance(ceq.get("from"), str) and bool(ceq["from"].strip())
+                has_to_txt = isinstance(ceq.get("to"), str) and bool(ceq["to"].strip())
+                from_sp = _as_ids(ceq.get("from_species")) if ceq.get("from_species") is not None else []
+                to_sp = _as_ids(ceq.get("to_species")) if ceq.get("to_species") is not None else []
+                if not (has_from_txt or from_sp) or not (has_to_txt or to_sp):
+                    errors.append(f"Step {number}: cross_eq needs 'from'/'from_species' and 'to'/'to_species'.")
+                for sid in from_sp + to_sp:
+                    if sid not in ids:
+                        errors.append(f"Step {number}: cross_eq species {sid!r} is not listed in species.")
+                    else:
+                        ceq_species_ids.append(sid)
         moves = step.get("moves")
         conformers = bool(projection_ids & set(members["substrates"] + members["products"]))
         has_ts = bool(ts_ids & set(members["substrates"] + members["products"]))
@@ -364,8 +375,9 @@ def _validate(brief: dict) -> list[str]:
             errors.append(f"Step {number} needs moves: list each electron move as from and to "
                           "(an atom number or a bond). A mechanism is never inferred.")
             continue
+        allowed_move_subs = list(members["substrates"]) + ceq_species_ids
         for index, move in enumerate(moves, 1):
-            errors += _move_errors(number, index, move, members["substrates"], ids)
+            errors += _move_errors(number, index, move, allowed_move_subs, ids)
             for side in ("from", "to"):
                 end = move.get(side) if isinstance(move, dict) else None
                 if isinstance(end, dict) and str(end.get("species")) in projection_ids:
@@ -1238,7 +1250,7 @@ def _snap_serpentine_grid(
 
     for r_idx, row in enumerate(rows):
         cur_dir = row_dirs[r_idx]
-        frags_in_row = [it for it in row if it["t"] == "frag" and not it.get("hover_host")]
+        frags_in_row = [it for it in row if it["t"] == "frag" and not it.get("hover_host") and not it.get("cross_eq_item")]
         arrows_in_row = [it for it in row if it["t"] == "arrow"]
         if not frags_in_row:
             row_slots.append([])
@@ -1532,6 +1544,8 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
                 row_items.append({"t": "plus", "x": cursor + inter_gap / 2.0})
             extra, _ = place_group(row_items, products[1:], cursor, row_idx, direction=new_dir)
             placed.extend(extra)
+        v_from_insts = [new(sid) for sid in _as_ids(cross_eq.get("from_species"))] if isinstance(cross_eq, dict) and cross_eq.get("from_species") else []
+        v_to_insts = [new(sid) for sid in _as_ids(cross_eq.get("to_species"))] if isinstance(cross_eq, dict) and cross_eq.get("to_species") else []
         v_arrows.append({
             "from_inst": parent,
             "from_pads": _species_pads(parent.species, raw_species, ts_ids),
@@ -1543,6 +1557,8 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             "style": style,
             "side_arc": side_arc,
             "cross_eq": cross_eq,
+            "cross_eq_from_insts": v_from_insts,
+            "cross_eq_to_insts": v_to_insts,
         })
         return placed
 
@@ -1801,6 +1817,11 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             from_t = normalize_condition_text(str(cross_eq.get("from") or ""))
             to_t = normalize_condition_text(str(cross_eq.get("to") or ""))
             arc_text_w = max(arc_text_w, R._estimate_text_width([from_t]), R._estimate_text_width([to_t]))
+            for sp_key in ("from_species", "to_species"):
+                sids = _as_ids(cross_eq.get(sp_key)) if cross_eq.get(sp_key) else []
+                if sids:
+                    grp_w = sum(R._bbox_width(structure(s).bbox) for s in sids) + 12.0 * (len(sids) - 1)
+                    arc_text_w = max(arc_text_w, grp_w + 16.0)
         step_dir = step.get("direction")
         arrow_len = max(max(R._estimate_text_width(above), R._estimate_text_width(below), arc_text_w) + 8.0, 2.6 * bond)
         product_widths = []
@@ -1903,20 +1924,69 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
             tail = cursor - 0.3 * frag_gap
             head = tail - arrow_len
             prod_start = head - frag_gap
-        row_items.append({"t": "arrow", "tail": tail, "head": head, "above": above, "below": below,
-                          "style": step.get("arrow", "solid"), "above_arc": above_arc, "cross_eq": cross_eq})
+        arrow_item = {"t": "arrow", "tail": tail, "head": head, "above": above, "below": below,
+                      "style": step.get("arrow", "solid"), "above_arc": above_arc, "cross_eq": cross_eq}
+        row_items.append(arrow_item)
+        ceq_inst_map: dict[str, _Inst] = {}
+        if isinstance(cross_eq, dict) and (cross_eq.get("from_species") or cross_eq.get("to_species")):
+            mid_x = (tail + head) / 2.0
+            row_idx_here = len(rows) - 1
+            ceq_groups: dict[str, list[_Inst]] = {}
+            for side_k, sp_key in (("to", "to_species"), ("from", "from_species")):
+                sids = _as_ids(cross_eq.get(sp_key)) if cross_eq.get(sp_key) else []
+                if not sids:
+                    continue
+                grp = [new(s) for s in sids]
+                ion_gap = 12.0
+                total_w = sum(R._bbox_width(g.frag.bbox) for g in grp) + ion_gap * (len(grp) - 1)
+                cur_x = mid_x - total_w / 2.0
+                for g in grp:
+                    frag = g.frag
+                    gw = R._bbox_width(frag.bbox)
+                    dx = cur_x - frag.bbox[0]
+                    if side_k == "to":
+                        dy = -24.0 - frag.bbox[3]
+                    else:
+                        dy = 24.0 - frag.bbox[1]
+                    R._shift_atoms(frag.atoms, dx, dy)
+                    _recompute_bbox(frag)
+                    g.row = row_idx_here
+                    cur_x += gw + ion_gap
+                    row_items.append({
+                        "t": "frag", "inst": g, "pads": (0.0, 0.0, 0.0, 0.0),
+                        "cross_eq_item": True, "cross_eq_arrow": arrow_item, "cross_eq_side": side_k,
+                    })
+                    ceq_inst_map.setdefault(g.species, g)
+                ceq_groups[side_k] = grp
+            arrow_item["cross_eq_groups"] = ceq_groups
         prod_insts, cursor = place_group(row_items, products, prod_start, len(rows) - 1, direction=cur_dir)
         for sp, inst in zip(products, prod_insts):
             drawn_inst.setdefault(sp, inst)
         drawn.update(products)
         subs_dict = dict(zip(main_subs, sub_insts))
         subs_dict.update(hover_map)
+        subs_dict.update(ceq_inst_map)
         step_insts.append({"subs": subs_dict, "prods": dict(zip(products, prod_insts))})
         previous_products = products
         last_product = prod_insts[0] if len(prod_insts) == 1 else None
 
     if wrap_mode == "serpentine":
         _snap_serpentine_grid(rows, row_dirs, v_arrows, bond)
+        # Re-center horizontal-arrow structural cross_eq groups onto their snapped arrow midpoints.
+        for row in rows:
+            for item in row:
+                if item["t"] == "arrow" and item.get("cross_eq_groups"):
+                    mid_x = (item["tail"] + item["head"]) / 2.0
+                    for grp in item["cross_eq_groups"].values():
+                        if not grp:
+                            continue
+                        gx0 = min(g.frag.bbox[0] for g in grp)
+                        gx1 = max(g.frag.bbox[2] for g in grp)
+                        dx = mid_x - (gx0 + gx1) / 2.0
+                        if abs(dx) > 1e-4:
+                            for g in grp:
+                                R._shift_atoms(g.frag.atoms, dx, 0.0)
+                                _recompute_bbox(g.frag)
 
     # Normalize left margin if any right-to-left serpentine row extended left of X0.
     min_x = X0
@@ -2027,18 +2097,21 @@ def _arc(
     *,
     from_bond_offset: bool = False,
     to_bond_offset: bool = False,
+    from_bond_off: float = 1.55,
+    to_bond_off: float = 1.55,
 ) -> dict:
     """A circular arc from ``src`` to ``dst`` that bulges to ``side`` of the chord.
 
     The bulge (the sagitta) is 0.45 of the chord, kept between BULGE_MIN and BULGE_MAX and
     multiplied by ``scale``, capped so the subtended sweep never exceeds 188 deg; ``side`` +1
-    or -1 picks the normal (-uy, ux) or its opposite. Bond-midpoint endpoints are offset 2.0 pt
-    toward the bulge normal so tails/heads sit cleanly beside the bond stroke.
+    or -1 picks the normal (-uy, ux) or its opposite. Bond-midpoint endpoints are offset toward
+    the bulge normal (1.55 pt for single bonds, ~3.8 pt for double/triple bonds) so tails/heads
+    sit cleanly outside parallel pi-bond strokes without crossing them.
     """
     ux0, uy0 = _unit(dst[0] - src[0], dst[1] - src[1])
     nx, ny = -uy0 * side, ux0 * side
-    eff_src = (src[0] + nx * 1.55, src[1] + ny * 1.55) if from_bond_offset else src
-    eff_dst = (dst[0] + nx * 1.55, dst[1] + ny * 1.55) if to_bond_offset else dst
+    eff_src = (src[0] + nx * from_bond_off, src[1] + ny * from_bond_off) if from_bond_offset else src
+    eff_dst = (dst[0] + nx * to_bond_off, dst[1] + ny * to_bond_off) if to_bond_offset else dst
     chord = max(math.dist(eff_src, eff_dst), 1.0)
     ux, uy = _unit(eff_dst[0] - eff_src[0], eff_dst[1] - eff_src[1])
     nx, ny = -uy * side, ux * side
@@ -2092,7 +2165,7 @@ def _short_hook_arc(
     ux, uy = _unit(atom_pt[0] - other_pt[0], atom_pt[1] - other_pt[1])
     nx, ny = -uy * side, ux * side
     dl, dr, du, dd = atom_pad
-    lp_extra = 2.8 if (from_lone_pair and not is_bond_to_atom) else 0.0
+    lp_extra = 3.2 if (from_lone_pair and not is_bond_to_atom) else 0.0
     if dl == 0.0 and dr == 0.0 and du == 0.0 and dd == 0.0:
         if tucked:
             ex, ey = _unit(0.95 * nx - 0.18 * ux, 0.95 * ny - 0.18 * uy)
@@ -2105,15 +2178,19 @@ def _short_hook_arc(
             ex, ey = _unit(0.45 * nx + 0.89 * ux, 0.45 * ny + 0.89 * uy)
         elif tucked:
             ex, ey = _unit(0.95 * nx - 0.28 * ux, 0.95 * ny - 0.28 * uy)
+        elif is_bond_to_atom:
+            # Aim beside the heteroatom's flank so the curved tip visibly hooks inward into the atom label
+            ex, ey = _unit(0.96 * nx - 0.12 * ux, 0.96 * ny - 0.12 * uy)
         else:
             ex, ey = _unit(0.88 * nx + 0.32 * ux, 0.88 * ny + 0.32 * uy)
         # Exact ray-exit distance from atom center to its printed label rectangle [-dl, dr] x [-du, dd],
         # never clamped below the actual label width (so multi-letter labels like "OH" are never pierced).
         ray_x = (dr / ex) if ex > 1e-4 else ((-dl / ex) if ex < -1e-4 else 99.0)
         ray_y = (dd / ey) if ey > 1e-4 else ((-du / ey) if ey < -1e-4 else 99.0)
-        edge_r = max(min(ray_x, ray_y) + 2.8 + lp_extra + max(scale - 1.0, 0.0) * 1.0, 5.6 + lp_extra)
+        pad_r = 2.4 if (is_bond_to_atom and not end_cap) else 2.8
+        edge_r = max(min(ray_x, ray_y) + pad_r + lp_extra + max(scale - 1.0, 0.0) * 0.9, 5.2 + lp_extra)
     bond_off = 1.55 + max(scale - 1.0, 0.0) * 0.65
-    bond_frac = 0.50 if not is_bond_to_atom else (0.26 if tucked else (0.46 if end_cap else 0.38))
+    bond_frac = 0.50 if not is_bond_to_atom else (0.26 if tucked else (0.46 if end_cap else 0.44))
     p_bond = (other_pt[0] + bond_frac * blen * ux + bond_off * nx,
               other_pt[1] + bond_frac * blen * uy + bond_off * ny)
     p_atom = (atom_pt[0] + edge_r * ex, atom_pt[1] + edge_r * ey)
@@ -2123,7 +2200,13 @@ def _short_hook_arc(
     cnx, cny = -cuy, cux
     hook_side = 1.0 if (cnx * nx + cny * ny) >= 0.0 else -1.0
     hnx, hny = cnx * hook_side, cny * hook_side
-    height = min(0.24 * chord + 0.6 * max(scale - 1.0, 0.0), 0.32 * chord) if tucked else min(0.28 * chord + 0.75 * max(scale - 1.0, 0.0), 0.36 * chord)
+    if tucked:
+        height = min(0.24 * chord + 0.6 * max(scale - 1.0, 0.0), 0.32 * chord)
+    elif is_bond_to_atom and not end_cap and (dl > 0 or dr > 0 or du > 0 or dd > 0):
+        # Fuller textbook ChemDraw hook (~135-145 deg) so the tip turns visibly inward into the heteroatom
+        height = min(0.38 * chord + 0.75 * max(scale - 1.0, 0.0), 0.46 * chord)
+    else:
+        height = min(0.28 * chord + 0.75 * max(scale - 1.0, 0.0), 0.36 * chord)
     radius = chord * chord / (8.0 * height) + height / 2.0
     mx, my = (p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0
     centre = (mx - hnx * (radius - height), my - hny * (radius - height))
@@ -2370,6 +2453,8 @@ def _choose_arc(
     endpoint_atom_keys: set | None = None,
     from_is_bond: bool = False,
     to_is_bond: bool = False,
+    from_bond_off: float = 1.55,
+    to_bond_off: float = 1.55,
     short_hook: tuple | None = None,
     charge_spots: list[tuple[float, float]] = (),
     from_lone_pair: bool = False,
@@ -2401,11 +2486,13 @@ def _choose_arc(
                 cand_arcs = [(_arc(
                     src, eff_src_r, dst, dst_r, side, scale * bulge,
                     from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
+                    from_bond_off=from_bond_off, to_bond_off=to_bond_off,
                 ), 0.0)]
                 if not to_is_bond and dst_r == CARBON_STANDOFF:
                     cand_arcs.append((_arc(
                         src, eff_src_r, dst, dst_r + 1.8, side, scale * bulge,
                         from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
+                        from_bond_off=from_bond_off, to_bond_off=to_bond_off,
                     ), 4.0))
             for arc, extra_pen in cand_arcs:
                 points = arc["pts"]
@@ -2508,10 +2595,30 @@ def _row_bonds(row: list[dict], y_arrow: float = 0.0) -> list[dict]:
             i, j = number.get(bond.get("atom1")), number.get(bond.get("atom2"))
             if i is None or j is None or i not in vis or j not in vis:
                 continue
-            found.append({"key": ("bond", item["inst"].uid, min(i, j), max(i, j)),
-                          "label": f"the {item['inst'].species} bond {min(i, j)}-{max(i, j)}",
-                          "a": (atoms[i]["x"], atoms[i]["y"]), "b": (atoms[j]["x"], atoms[j]["y"]),
-                          "atoms": {(item["inst"].uid, i), (item["inst"].uid, j)}})
+            pa = (atoms[i]["x"], atoms[i]["y"])
+            pb = (atoms[j]["x"], atoms[j]["y"])
+            bkey = ("bond", item["inst"].uid, min(i, j), max(i, j))
+            blbl = f"the {item['inst'].species} bond {min(i, j)}-{max(i, j)}"
+            batoms = {(item["inst"].uid, i), (item["inst"].uid, j)}
+            found.append({"key": bkey, "label": blbl, "a": pa, "b": pb, "atoms": batoms})
+            # Double/triple bonds render a parallel pi-bond stroke ~2.6-3.2 pt off centerline;
+            # add shortened parallel rails so incoming arrowheads never slice across C=O or C=C pi lines.
+            if int(bond.get("order", 1)) >= 2:
+                bux, buy = _unit(pb[0] - pa[0], pb[1] - pa[1])
+                bnx, bny = -buy, bux
+                trim = 2.5
+                qa = (pa[0] + bux * trim, pa[1] + buy * trim)
+                qb = (pb[0] - bux * trim, pb[1] - buy * trim)
+                for sgn in (-1.0, 1.0):
+                    off = 2.6 * sgn
+                    found.append({
+                        "key": bkey,
+                        "label": blbl,
+                        "a": (qa[0] + bnx * off, qa[1] + bny * off),
+                        "b": (qb[0] + bnx * off, qb[1] + bny * off),
+                        "atoms": batoms,
+                        "pi_rail": True,
+                    })
     return found
 
 
@@ -2649,6 +2756,17 @@ def _row_curves(
                 and m_from.get("atom") is not None
                 and int(m_from["atom"]) in lp_by_species.get(src_inst.species, set())
             )
+            def _bond_order_of(inst_b: _Inst, pair_b: list[int]) -> int:
+                idx_m = {a["index"]: k for k, a in enumerate(inst_b.frag.atoms)}
+                u0, v0 = min(pair_b[0], pair_b[1]), max(pair_b[0], pair_b[1])
+                for bd in inst_b.frag.bonds:
+                    bu, bv = idx_m.get(bd.get("atom1")), idx_m.get(bd.get("atom2"))
+                    if bu is not None and bv is not None and (min(bu, bv), max(bu, bv)) == (u0, v0):
+                        return int(bd.get("order", 1))
+                return 1
+
+            from_bond_off = 3.8 if (from_is_bond and _bond_order_of(src_inst, m_from["bond"]) >= 2) else 1.55
+            to_bond_off = 3.8 if (to_is_bond and _bond_order_of(dst_inst, m_to["bond"]) >= 2) else 1.55
             moved_bonds: set = set()
             if from_is_bond:
                 i, j = m_from["bond"]
@@ -2703,6 +2821,8 @@ def _row_curves(
                 endpoint_atom_keys=endpoint_atom_keys,
                 from_is_bond=from_is_bond,
                 to_is_bond=to_is_bond,
+                from_bond_off=from_bond_off,
+                to_bond_off=to_bond_off,
                 short_hook=short_hook,
                 charge_spots=charges_by_row[row],
                 from_lone_pair=from_lp,
@@ -2730,8 +2850,9 @@ def _crossings(
     for number, curve in enumerate(curves):
         for atom in _hits(curve["pts"], atoms, curve["skip"]):
             found.append({"step": curve["step"], "move": curve["move"], "with": atom["label"]})
+        real_bonds = [b for b in bonds if not b.get("pi_rail")]
         for bond in _bond_hits(
-            curve["pts"], list(bonds), curve["skip"],
+            curve["pts"], real_bonds, curve["skip"],
             moved_bonds=curve.get("moved_bonds"),
             endpoint_pts=curve.get("endpoint_pts"),
             incident_crossing_only=True,
@@ -2796,13 +2917,13 @@ def _compute_lone_pairs(
     """
     if not lp_map:
         return []
-    tail_by_atom: dict[tuple[int, int], tuple[float, float]] = {}
+    curve_by_atom: dict[tuple[int, int], list[tuple[float, float]]] = {}
     for c in curves:
         sk = c.get("src_atom_key")
         if sk is not None and c.get("pts"):
-            tail_by_atom.setdefault(sk, c["pts"][0])
+            curve_by_atom.setdefault(sk, c["pts"])
     out: list[tuple[float, float, float, float]] = []
-    half_sep = 1.6  # 3.2 pt center-to-center dot separation for unmistakable ACS lone-pair dots
+    half_sep = 1.5  # 3.0 pt center-to-center dot separation for crisp ACS lone-pair dots
     for row in rows:
         for item in row:
             if item["t"] != "frag":
@@ -2829,14 +2950,33 @@ def _compute_lone_pairs(
                 atom = frag.atoms[a_idx]
                 ax, ay = atom["x"], atom["y"]
                 dl, dr, du, dd = vis_labels.get(a_idx, (3.0, 3.0, 3.0, 3.0))
-                tail_pt = tail_by_atom.get((inst.uid, a_idx))
+                c_pts = curve_by_atom.get((inst.uid, a_idx))
+                tail_pt = c_pts[0] if c_pts else None
                 if tail_pt is not None and math.dist((ax, ay), tail_pt) > 2.0:
-                    ux, uy = _unit(tail_pt[0] - ax, tail_pt[1] - ay)
-                    ray_x = (dr / ux) if ux > 1e-4 else ((-dl / ux) if ux < -1e-4 else 99.0)
-                    ray_y = (dd / uy) if uy > 1e-4 else ((-du / uy) if uy < -1e-4 else 99.0)
-                    ray_exit = min(ray_x, ray_y)
-                    t_dist = math.dist((ax, ay), tail_pt)
-                    lp_r = max(ray_exit + 1.8, t_dist - 2.0)
+                    base_ang = math.atan2(tail_pt[1] - ay, tail_pt[0] - ax)
+                    best_pair = None
+                    best_score = -1e9
+                    for deg_off in (0.0, -10.0, 10.0, -18.0, 18.0, -26.0, 26.0, -34.0, 34.0):
+                        ang = base_ang + math.radians(deg_off)
+                        ux, uy = math.cos(ang), math.sin(ang)
+                        ray_x = (dr / ux) if ux > 1e-4 else ((-dl / ux) if ux < -1e-4 else 99.0)
+                        ray_y = (dd / uy) if uy > 1e-4 else ((-du / uy) if uy < -1e-4 else 99.0)
+                        ray_exit = min(ray_x, ray_y)
+                        t_dist = math.dist((ax, ay), tail_pt)
+                        lp_r = max(ray_exit + 1.9, t_dist - 2.4)
+                        mx, my = ax + ux * lp_r, ay + uy * lp_r
+                        tx, ty = -uy * half_sep, ux * half_sep
+                        d1, d2 = (mx - tx, my - ty), (mx + tx, my + ty)
+                        body_pts = c_pts[2:] if len(c_pts) > 3 else c_pts[1:]
+                        min_body = min(min(math.dist(d1, p), math.dist(d2, p)) for p in body_pts) if body_pts else 9.0
+                        tail_d = math.dist((mx, my), tail_pt)
+                        # Strongly require >= 2.0 pt clearance from the curved arrow body while staying near tail_pt
+                        score = min(min_body, 3.2) * 12.0 - (40.0 if min_body < 1.9 else 0.0) - tail_d * 1.5 - abs(deg_off) * 0.08
+                        if score > best_score:
+                            best_score = score
+                            best_pair = (d1[0], d1[1], d2[0], d2[1])
+                    out.append(best_pair)
+                    continue
                 else:
                     angs = sorted(nbs.get(a_idx) or [])
                     if not angs:
@@ -2897,7 +3037,15 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
             to_top_local = va["to_inst"].frag.bbox[1] - to_tpad
             for curve in local_curves[row_index]:
                 to_top_local = min(to_top_local, min(y for _, y in curve["pts"]) - 4.0)
-            extra_v = (22.0 if va.get("from_has_caption") else 0.0) + (20.0 if va.get("cross_eq") else 0.0)
+            ceq_extra = 0.0
+            if va.get("cross_eq"):
+                ceq_insts = list(va.get("cross_eq_from_insts") or []) + list(va.get("cross_eq_to_insts") or [])
+                if ceq_insts:
+                    max_h = max(R._bbox_height(g.frag.bbox) for g in ceq_insts)
+                    ceq_extra = max(24.0, max_h + 18.0)
+                else:
+                    ceq_extra = 20.0
+            extra_v = (22.0 if va.get("from_has_caption") else 0.0) + ceq_extra
             needed_offset = from_bottom + V_ARROW_MIN_LEN + extra_v + 7.0 - to_top_local
             if needed_offset > offset:
                 offset = needed_offset
@@ -2939,7 +3087,7 @@ def _draw(brief: dict, grounded: list[dict], width: float, gap_scale: float, bul
             ys_lbl = [
                 _host_bottom_y(row, item["inst"]) + _frag_label_drop(item["inst"].frag, use_circled)
                 for item in row
-                if item["t"] == "frag" and not item.get("hover_host") and item["inst"].frag.ref.label
+                if item["t"] == "frag" and not item.get("hover_host") and not item.get("cross_eq_item") and item["inst"].frag.ref.label
             ]
             if ys_lbl:
                 row_label_y[row_index] = max(ys_lbl)
@@ -3198,10 +3346,31 @@ def _v_arrow_xml(va: dict, ids) -> list[str]:
         to_txt = normalize_condition_text(str(ceq.get("to") or "")).strip()
         eq_xml, _ = R._build_arrow(x - 18.0, ymid, x + 18.0, ymid, ids, kind="reversible")
         parts.append(eq_xml)
-        if from_txt:
+        from_insts = va.get("cross_eq_from_insts") or []
+        to_insts = va.get("cross_eq_to_insts") or []
+        ion_gap = 12.0
+        if from_insts:
+            cur_r = x - 24.0
+            for g in reversed(from_insts):
+                frag = copy.deepcopy(g.frag)
+                R._shift_atoms(frag.atoms, cur_r - frag.bbox[2], ymid - frag.cy)
+                _recompute_bbox(frag)
+                f_xml, _, _ = R._build_fragment(frag.atoms, frag.bonds, ids)
+                parts.append(f_xml)
+                cur_r = frag.bbox[0] - ion_gap
+        elif from_txt:
             f_xml, _ = R._build_text_element([from_txt], x - 23.0, ymid + R._CAP_HEIGHT / 2.0, ids, justification="Right")
             parts.append(f_xml)
-        if to_txt:
+        if to_insts:
+            cur_l = x + 24.0
+            for g in to_insts:
+                frag = copy.deepcopy(g.frag)
+                R._shift_atoms(frag.atoms, cur_l - frag.bbox[0], ymid - frag.cy)
+                _recompute_bbox(frag)
+                t_xml, _, _ = R._build_fragment(frag.atoms, frag.bonds, ids)
+                parts.append(t_xml)
+                cur_l = frag.bbox[2] + ion_gap
+        elif to_txt:
             t_xml, _ = R._build_text_element([to_txt], x + 23.0, ymid + R._CAP_HEIGHT / 2.0, ids, justification="Left")
             parts.append(t_xml)
     if va["above"]:
@@ -3357,6 +3526,12 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     warnings += _check_stereo_continuity(brief, mols)
     notes: list[str] = []
     used = {i for step in brief["steps"] for side in ("substrates", "products") for i in _as_ids(step[side])}
+    for step in brief["steps"]:
+        ceq = step.get("cross_eq")
+        if isinstance(ceq, dict):
+            for sp_key in ("from_species", "to_species"):
+                if ceq.get(sp_key):
+                    used.update(_as_ids(ceq[sp_key]))
     for item in grounded:
         if item["id"] not in used:
             notes.append(f"species {item['id']} is not used in any step, so it is not drawn.")

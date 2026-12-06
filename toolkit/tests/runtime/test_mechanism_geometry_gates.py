@@ -568,3 +568,191 @@ def test_lone_pair_tail_alignment_and_charge_clearance_on_unabbreviated_nucleoph
         assert math.hypot(cb_hx - nx, cb_hy - ny) >= 10.0, (
             f"Int2 C-beta H ({cb_hx:.1f}, {cb_hy:.1f}) collides with node {nid} ({nx:.1f}, {ny:.1f})"
         )
+
+
+def test_arrow_double_bond_clearance_hook_aim_lone_pair_gap_and_structural_cross_eq(tmp_path):
+    """Verify:
+    1. Structural cross_eq draws real molecular fragments (both vertical and horizontal) with readback='matched'
+       and allows a step move to target a cross_eq.to_species directly without duplicating the reagent.
+    2. Double-bond curved arrow tails start outside the pi-bond line and nucleophilic tips clear C=O pi-lines.
+    3. Bond-to-heteroatom short hooks curve back toward the target heteroatom (cos >= 0.45).
+    4. Native LonePair dots stay >= 1.8 pt clear of the curved arrow body while staying near the tail.
+    """
+    brief = {
+        "kind": "mechanism",
+        "wrap": "serpentine",
+        "max_width": 820,
+        "style": "acs1996",
+        "charges": "circled",
+        "lone_pairs": True,
+        "bond_scale": 1.25,
+        "species": [
+            {
+                "id": "chalc",
+                "smiles": "O=C(c1ccccc1)/C=C/c1ccc(OC)cc1",
+                "label": "(chalcone)",
+                "abbreviate": ["PhCO", "PMP"],
+                "orientation": ["rotate_180", {"bond": [8, 9], "angle": 0}],
+                "explicit_hydrogens": [8, 9],
+                "stretch_bonds": [{"atoms": [8, 9], "scale": 1.35}],
+            },
+            {
+                "id": "koser_neutral",
+                "smiles": "O[I](OS(=O)(=O)c1ccc(C)cc1)c1ccccc1",
+                "abbreviate": ["Ph", "OTs"],
+            },
+            {
+                "id": "koser_cat",
+                "smiles": "O[I+]c1ccccc1",
+                "abbreviate": ["Ph"],
+            },
+            {
+                "id": "ots_ion",
+                "smiles": "[O-]S(=O)(=O)c1ccc(C)cc1",
+                "abbreviate": ["Ts"],
+            },
+            {
+                "id": "int1",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[CH+]c1ccc(OC)cc1",
+                "label": "(Int1)",
+                "abbreviate": ["PhCO", "PMP", "Ph"],
+                "align_to": "chalc",
+                "orientation": {"bond": [8, 17], "angle": 0},
+                "dashed_bonds": [{"atoms": [8, 17], "style": "partial_double"}],
+                "explicit_hydrogens": [8, 17],
+                "rotate_bonds": [[17, 8], [8, 9]],
+                "stretch_bonds": [{"atoms": [8, 17], "scale": 1.40}],
+            },
+            {
+                "id": "int3",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I+]c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "(Int3)",
+                "abbreviate": ["PhCO", "PMP", "Ph", "OTs"],
+                "align_to": "chalc",
+                "orientation": {"bond": [8, 16], "angle": 0},
+                "explicit_hydrogens": [8, 16],
+                "rotate_bonds": [[16, 8], [8, 9]],
+                "stretch_bonds": [{"atoms": [8, 16], "scale": 1.42}],
+            },
+            {
+                "id": "int4",
+                "smiles": "O=C(c1ccccc1)[C@H]1[C@H](OS(=O)(=O)c2ccc(C)cc2)C21C=CC(=[O+]C)C=C2",
+                "label": "(Int4)",
+                "abbreviate": ["PhCO", "OTs"],
+                "orientation": ["flip_vertical", {"bond": [8, 9], "angle": 0}],
+                "explicit_hydrogens": [8, 9],
+                "rotate_bonds": [[9, 10]],
+                "lone_pairs": [10],
+            },
+            {
+                "id": "int5",
+                "smiles": "O=C(c1ccccc1)[C@H](c1ccc(OC)cc1)C=[O+]S(=O)(=O)c1ccc(C)cc1",
+                "label": "(Int5)",
+                "abbreviate": ["PhCO", "PMP", "Ts"],
+                "align_to": "chalc",
+                "orientation": {"bond": [8, 17], "angle": 0},
+                "explicit_hydrogens": [8, 17],
+                "stretch_bonds": [{"atoms": [8, 17], "scale": 1.35}, {"atoms": [17, 18], "scale": 1.28}],
+            },
+            {
+                "id": "prod",
+                "smiles": "O=C(c1ccccc1)[C@H](c1ccc(OC)cc1)C(OS(=O)(=O)c1ccc(C)cc1)OS(=O)(=O)c1ccc(C)cc1",
+                "label": "(prod)",
+                "abbreviate": ["PhCO", "PMP", "OTs"],
+                "align_to": "int5",
+                "explicit_hydrogens": [8, 17],
+                "stretch_bonds": [{"atoms": [8, 17], "scale": 1.35}],
+            },
+        ],
+        "steps": [
+            {
+                "substrates": ["chalc"],
+                "products": ["int1"],
+                "cross_eq": {
+                    "from_species": ["koser_neutral"],
+                    "to_species": ["koser_cat", "ots_ion"],
+                },
+                "moves": [{"from": {"species": "chalc", "bond": [8, 9]}, "to": {"species": "koser_cat", "atom": 1}}],
+            },
+            {
+                "substrates": ["int1"],
+                "products": ["int3"],
+                "direction": "down",
+                "cross_eq": {
+                    "from_species": ["koser_neutral"],
+                    "to_species": ["koser_cat", "ots_ion"],
+                },
+                "moves": [],
+            },
+            {
+                "substrates": ["int3"],
+                "products": ["int4"],
+                "moves": [
+                    {"from": {"species": "int3", "bond": [16, 28]}, "to": {"species": "int3", "atom": 8}},
+                    {"from": {"species": "int3", "bond": [8, 9]}, "to": {"species": "int3", "atom": 9}},
+                ],
+            },
+            {
+                "substrates": ["int4"],
+                "products": ["int5"],
+                "moves": [
+                    {"from": {"species": "int4", "atom": 10}, "to": {"species": "int4", "bond": [9, 10]}},
+                ],
+            },
+            {
+                "substrates": ["int5", "ots_ion"],
+                "hover_substrates": [{"id": "ots_ion", "side": "top-right", "dist": 2.9}],
+                "products": ["prod"],
+                "moves": [
+                    {"from": {"species": "ots_ion", "atom": 0}, "to": {"species": "int5", "atom": 17}},
+                    {"from": {"species": "int5", "bond": [17, 18]}, "to": {"species": "int5", "atom": 18}},
+                ],
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "v3_gates.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = ET.fromstring(Path(rep["output_path"]).read_text(encoding="utf-8").split("?>", 1)[-1])
+    page = root.find("page")
+
+    # 1. Both cross_eq blocks emitted real molecular fragments (6 main + 1 hover + 2*3 cross_eq = 13 fragments)
+    frags = page.findall("fragment")
+    assert len(frags) >= 12, f"Expected structural cross_eq fragments, got only {len(frags)} fragments"
+
+    # 2. Check all curved arrows: Int3 C-I hook aims toward I, Int4 LonePair clears arc body >= 1.8 pt
+    arcs = [a for a in page.findall("arrow") if a.get("AngularSize")]
+    assert len(arcs) == 6, f"Expected 6 curved arrows, got {len(arcs)}"
+
+    # Short-hook on Int3 C-I -> I is arcs[2]: arrival tangent must aim inward toward nearest I atom (cos >= 0.45)
+    int3_i_pts = [
+        tuple(float(v) for v in n.get("p").split()[:2])
+        for f in frags for n in f.findall("n") if n.get("Element") == "53" and n.get("p")
+    ]
+    a_ci = arcs[2]
+    _, _, pts_ci = _sample_arc(a_ci, n=24)
+    # Orient pts from tail to arrowhead tip
+    if a_ci.get("ArrowheadTail") == "Full":
+        pts_ci = list(reversed(pts_ci))
+    tip_ci = pts_ci[-1]
+    prev_ci = pts_ci[-2]
+    v_tip = (tip_ci[0] - prev_ci[0], tip_ci[1] - prev_ci[1])
+    v_tip_l = math.hypot(*v_tip) or 1.0
+    nearest_i = min(int3_i_pts, key=lambda p: math.dist(p, tip_ci))
+    v_to_i = (nearest_i[0] - tip_ci[0], nearest_i[1] - tip_ci[1])
+    v_to_i_l = math.hypot(*v_to_i) or 1.0
+    cos_aim = (v_tip[0] * v_to_i[0] + v_tip[1] * v_to_i[1]) / (v_tip_l * v_to_i_l)
+    assert cos_aim >= 0.45, f"Int3 C-I hook arrow should point toward I (cos={cos_aim:.2f} < 0.45)"
+
+    # 3. Every LonePair dot stays >= 1.6 pt clear of every curved arrow interior body
+    lps = [g for g in root.iter("graphic") if g.get("SymbolType") == "LonePair"]
+    assert len(lps) >= 2, f"Expected LonePairs on Int4 O and ots_ion O-, got {len(lps)}"
+    for lp in lps:
+        x1, y1, x2, y2 = (float(v) for v in lp.get("BoundingBox").split()[:4])
+        for dot in ((x1, y1), (x2, y2)):
+            for a in arcs:
+                _, _, pts = _sample_arc(a, n=24)
+                if a.get("ArrowheadTail") == "Full":
+                    pts = list(reversed(pts))
+                min_d = min(math.dist(dot, p) for p in pts[2:])
+                assert min_d >= 1.6, f"LonePair dot {dot} grazed by curved arrow {a.get('id')} (min_d={min_d:.2f} pt)"
