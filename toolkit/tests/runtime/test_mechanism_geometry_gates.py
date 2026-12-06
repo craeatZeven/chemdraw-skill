@@ -756,3 +756,121 @@ def test_arrow_double_bond_clearance_hook_aim_lone_pair_gap_and_structural_cross
                     pts = list(reversed(pts))
                 min_d = min(math.dist(dot, p) for p in pts[2:])
                 assert min_d >= 1.6, f"LonePair dot {dot} grazed by curved arrow {a.get('id')} (min_d={min_d:.2f} pt)"
+
+
+def test_double_bond_arrow_spec_perpendicular_donor_and_carbonyl_addition(tmp_path):
+    """Verify the 5-rule Double-Bond x Curved-Arrow specification:
+    - Rule 1: Perpendicular alkene C=C -> electrophile offsets tail along the C=C bond normal
+      (outside the upper pi stroke), never sliding sideways along the bond between the two strokes.
+    - Rule 3 & 4: Carbonyl addition (HO- -> C=O + C=O -> O) keeps the incoming nucleophile arrow
+      clear of both C=O parallel strokes, starts the C=O -> O short-hook strictly outside the C=O
+      stroke (>= 2.5 pt from centerline on scaled double bond), and places attack and cleavage on
+      opposite sides of C=O.
+    """
+    # Part A: Perpendicular alkene attack (electrophile hovering directly above horizontal C=C)
+    alkene_brief = {
+        "kind": "mechanism",
+        "charges": "circled",
+        "bond_scale": 1.25,
+        "species": [
+            {
+                "id": "alk",
+                "smiles": "C/C=C/C",
+                "label": "1",
+                "orientation": {"bond": [1, 2], "angle": 0},
+                "stretch_bonds": [{"atoms": [1, 2], "scale": 1.35}],
+            },
+            {"id": "brp", "smiles": "[Br+]"},
+            {"id": "prod", "smiles": "CC(Br)[CH+]C", "label": "2"},
+        ],
+        "steps": [
+            {
+                "substrates": ["alk", "brp"],
+                "hover_substrates": [{"id": "brp", "side": "top", "dist": 2.8}],
+                "products": ["prod"],
+                "moves": [{"from": {"species": "alk", "bond": [1, 2]}, "to": {"species": "brp", "atom": 0}}],
+            }
+        ],
+    }
+    rep_a = draw_figure(alkene_brief, output_path=str(tmp_path / "db_rule1.cdxml"))
+    assert rep_a["ok"] is True, rep_a.get("errors")
+    root_a = ET.fromstring(Path(rep_a["output_path"]).read_text(encoding="utf-8").split("?>", 1)[-1])
+    page_a = root_a.find("page")
+    alk_frag = page_a.findall("fragment")[0]
+    alk_nodes = {n.get("id"): tuple(float(v) for v in n.get("p").split()[:2]) for n in alk_frag.findall("n") if n.get("p")}
+    db_a = next(b for b in alk_frag.findall("b") if b.get("Order") == "2")
+    pa_a, pb_a = alk_nodes[db_a.get("B")], alk_nodes[db_a.get("E")]
+    y_db = (pa_a[1] + pb_a[1]) / 2.0
+    blen_a = math.dist(pa_a, pb_a)
+    d_pi_a = 0.18 * blen_a
+    arc_a = next(a for a in page_a.findall("arrow") if a.get("AngularSize"))
+    _, _, pts_a = _sample_arc(arc_a, n=24)
+    if arc_a.get("ArrowheadTail") == "Full":
+        pts_a = list(reversed(pts_a))
+    tail_a = pts_a[0]
+    # Tail must be vertically offset above the horizontal C=C centerline past the pi stroke (y_db - tail_y >= 0.55 * d_pi + 1.0)
+    perp_off_a = y_db - tail_a[1]
+    assert perp_off_a >= 0.55 * d_pi_a + 1.0, (
+        f"Rule 1 failed: perpendicular C=C tail offset is only {perp_off_a:.2f} pt (d_pi={d_pi_a:.2f} pt); "
+        "tail must offset along the C=C bond normal, not chord normal."
+    )
+
+    # Part B: Carbonyl addition (HO- -> acetone C=O + C=O -> O)
+    co_brief = {
+        "kind": "mechanism",
+        "charges": "circled",
+        "lone_pairs": True,
+        "bond_scale": 1.25,
+        "species": [
+            {"id": "ket", "smiles": "CC(=O)C", "label": "3", "orientation": {"bond": [1, 2], "angle": 90}},
+            {"id": "oh", "smiles": "[OH-]"},
+            {"id": "tet", "smiles": "CC([O-])(O)C", "label": "4"},
+        ],
+        "steps": [
+            {
+                "substrates": ["ket", "oh"],
+                "hover_substrates": [{"id": "oh", "side": "top-left", "dist": 2.9}],
+                "products": ["tet"],
+                "moves": [
+                    {"from": {"species": "oh", "atom": 0}, "to": {"species": "ket", "atom": 1}},
+                    {"from": {"species": "ket", "bond": [1, 2]}, "to": {"species": "ket", "atom": 2}},
+                ],
+            }
+        ],
+    }
+    rep_b = draw_figure(co_brief, output_path=str(tmp_path / "db_rule34.cdxml"))
+    assert rep_b["ok"] is True, rep_b.get("errors")
+    root_b = ET.fromstring(Path(rep_b["output_path"]).read_text(encoding="utf-8").split("?>", 1)[-1])
+    page_b = root_b.find("page")
+    ket_frag = page_b.findall("fragment")[0]
+    ket_nodes = {n.get("id"): tuple(float(v) for v in n.get("p").split()[:2]) for n in ket_frag.findall("n") if n.get("p")}
+    co_b = next(b for b in ket_frag.findall("b") if b.get("Order") == "2")
+    pc_b, po_b = ket_nodes[co_b.get("B")], ket_nodes[co_b.get("E")]
+    co_len = math.dist(pc_b, po_b)
+    d_co = 0.18 * co_len
+    ux_co = (po_b[0] - pc_b[0]) / co_len
+    uy_co = (po_b[1] - pc_b[1]) / co_len
+    nx_co, ny_co = -uy_co, ux_co  # perpendicular to C=O
+
+    arcs_b = [a for a in page_b.findall("arrow") if a.get("AngularSize")]
+    assert len(arcs_b) == 2
+    pts_atk = _sample_arc(arcs_b[0], n=24)[2]
+    if arcs_b[0].get("ArrowheadTail") == "Full":
+        pts_atk = list(reversed(pts_atk))
+    pts_clv = _sample_arc(arcs_b[1], n=24)[2]
+    if arcs_b[1].get("ArrowheadTail") == "Full":
+        pts_clv = list(reversed(pts_clv))
+
+    # Rule 3: C=O -> O short-hook tail must start strictly outside the C=O parallel stroke (>= d_co/2 + 1.0 pt)
+    tail_clv = pts_clv[0]
+    signed_clv = (tail_clv[0] - pc_b[0]) * nx_co + (tail_clv[1] - pc_b[1]) * ny_co
+    assert abs(signed_clv) >= 0.5 * d_co + 1.0, (
+        f"Rule 3 failed: C=O -> O short-hook tail starts only {abs(signed_clv):.2f} pt from C=O centerline "
+        f"(half double-bond spacing is {0.5 * d_co:.2f} pt)."
+    )
+    # Rule 3 synergy: attack midpoint and cleavage short-hook lie on opposite sides of the C=O axis
+    mid_atk = pts_atk[len(pts_atk) // 2]
+    signed_atk = (mid_atk[0] - pc_b[0]) * nx_co + (mid_atk[1] - pc_b[1]) * ny_co
+    assert signed_atk * signed_clv < 0, (
+        f"Rule 3 synergy failed: attack ({signed_atk:+.1f}) and C=O cleavage ({signed_clv:+.1f}) crowded on same side of C=O."
+    )

@@ -2087,6 +2087,156 @@ def _up_angle(point, centre) -> float:
     return math.atan2(-(point[1] - centre[1]), point[0] - centre[0])
 
 
+def _frag_ring_sides(frag: Any) -> dict[tuple[int, int], float]:
+    """For each ring bond ``(u, v)`` (0-based atom indices, ``u < v``) in a 3..8-membered ring,
+    return ``+1.0`` if the ring interior lies on the Left normal ``(uy, -ux)`` of ``u -> v``
+    (screen +y down), or ``-1.0`` if on the Right normal."""
+    atoms = getattr(frag, "atoms", None) or []
+    bonds = getattr(frag, "bonds", None) or []
+    if len(atoms) < 3 or len(bonds) < 3:
+        return {}
+    idx_map = {a["index"]: k for k, a in enumerate(atoms)}
+    adj: dict[int, list[int]] = {k: [] for k in range(len(atoms))}
+    edges: list[tuple[int, int]] = []
+    for b in bonds:
+        u, v = idx_map.get(b.get("atom1")), idx_map.get(b.get("atom2"))
+        if u is None or v is None or u == v:
+            continue
+        adj[u].append(v)
+        adj[v].append(u)
+        edges.append((min(u, v), max(u, v)))
+    sides: dict[tuple[int, int], float] = {}
+    for u, v in edges:
+        # Shortest path from u to v avoiding edge (u, v) gives the smallest ring containing (u, v)
+        q: list[tuple[int, list[int]]] = [(u, [u])]
+        seen = {u}
+        ring: list[int] | None = None
+        while q:
+            cur, path = q.pop(0)
+            if len(path) >= 8:
+                continue
+            for nb in adj[cur]:
+                if cur == u and nb == v:
+                    continue
+                if nb == v:
+                    ring = path + [v]
+                    break
+                if nb not in seen:
+                    seen.add(nb)
+                    q.append((nb, path + [nb]))
+            if ring is not None:
+                break
+        if ring is None or len(ring) < 3:
+            continue
+        rcx = sum(atoms[k]["x"] for k in ring) / len(ring)
+        rcy = sum(atoms[k]["y"] for k in ring) / len(ring)
+        ax, ay = atoms[u]["x"], atoms[u]["y"]
+        bx, by = atoms[v]["x"], atoms[v]["y"]
+        ux, uy = _unit(bx - ax, by - ay)
+        nlx, nly = uy, -ux
+        mx, my = (ax + bx) / 2.0, (ay + by) / 2.0
+        dot = (rcx - mx) * nlx + (rcy - my) * nly
+        if abs(dot) > 1e-4:
+            sides[(u, v)] = 1.0 if dot > 0.0 else -1.0
+    return sides
+
+
+def _bond_stroke_profile(
+    pa: tuple[float, float],
+    pb: tuple[float, float],
+    order: int,
+    double_pos: str | None = None,
+    in_ring_side: float | None = None,
+) -> dict:
+    """Exact ChemDraw ACS 1996 multi-stroke geometry for bond ``pa -> pb`` (screen +y down).
+
+    Defines ``u = unit(pb - pa)`` and ``n_left = (uy, -ux)`` (left of ``pa -> pb`` on screen).
+    ``d = max(0.18 * blen, 2.4)`` matches ChemDraw's 18% BondSpacing.
+    Returns ``n_left``, ``left_ext``, ``right_ext``, ``d``, and ``rails`` (offset pi-stroke segments).
+    """
+    blen = max(math.dist(pa, pb), 4.0)
+    ux, uy = _unit(pb[0] - pa[0], pb[1] - pa[1])
+    nlx, nly = uy, -ux
+    d = max(0.18 * blen, 2.4)
+    trim = min(0.15 * blen, 2.6)
+    qa = (pa[0] + ux * trim, pa[1] + uy * trim)
+    qb = (pb[0] - ux * trim, pb[1] - uy * trim)
+
+    def _rail(off: float) -> tuple[tuple[float, float], tuple[float, float]]:
+        return (
+            (qa[0] + nlx * off, qa[1] + nly * off),
+            (qb[0] + nlx * off, qb[1] + nly * off),
+        )
+
+    if order <= 1:
+        return {"n_left": (nlx, nly), "left_ext": 0.0, "right_ext": 0.0, "d": d, "order": order, "rails": []}
+    if order >= 3:
+        return {
+            "n_left": (nlx, nly), "left_ext": d, "right_ext": d, "d": d, "order": order,
+            "rails": [_rail(-d), _rail(d)],
+        }
+    # order == 2
+    if double_pos == "Center":
+        return {
+            "n_left": (nlx, nly), "left_ext": 0.5 * d, "right_ext": 0.5 * d, "d": d, "order": 2,
+            "rails": [_rail(-0.5 * d), _rail(0.5 * d)],
+        }
+    if double_pos == "Left":
+        return {
+            "n_left": (nlx, nly), "left_ext": d, "right_ext": 0.0, "d": d, "order": 2,
+            "rails": [_rail(d)],
+        }
+    if double_pos == "Right":
+        return {
+            "n_left": (nlx, nly), "left_ext": 0.0, "right_ext": d, "d": d, "order": 2,
+            "rails": [_rail(-d)],
+        }
+    if in_ring_side in (-1.0, 1.0):
+        return {
+            "n_left": (nlx, nly),
+            "left_ext": d if in_ring_side > 0 else 0.0,
+            "right_ext": d if in_ring_side < 0 else 0.0,
+            "d": d,
+            "order": 2,
+            "rails": [_rail(in_ring_side * d)],
+        }
+    # Acyclic double bond with ChemDraw automatic DoublePosition (Center +/-0.5d or single-side +/-d):
+    # conservative 0.72*d outer endpoint envelope clears both Center and side-offset pi strokes cleanly.
+    return {
+        "n_left": (nlx, nly),
+        "left_ext": 0.72 * d,
+        "right_ext": 0.72 * d,
+        "d": d,
+        "order": 2,
+        "rails": [_rail(-0.55 * d), _rail(0.55 * d)],
+    }
+
+
+def _offset_point_from_bond(
+    pt: tuple[float, float],
+    other_pt: tuple[float, float],
+    chord_normal: tuple[float, float],
+    profile: dict | None,
+    clearance: float,
+) -> tuple[float, float]:
+    """Offset a bond-midpoint endpoint along the bond's OWN normal outside its outermost rendered
+    stroke on the side facing ``other_pt`` (falling back to ``chord_normal`` when parallel)."""
+    if profile is None:
+        return (pt[0] + chord_normal[0] * clearance, pt[1] + chord_normal[1] * clearance)
+    nlx, nly = profile["n_left"]
+    vx, vy = other_pt[0] - pt[0], other_pt[1] - pt[1]
+    vlen = math.hypot(vx, vy) or 1.0
+    dot_other = (vx * nlx + vy * nly) / vlen
+    if abs(dot_other) > 0.22:
+        s_dir = 1.0 if dot_other > 0.0 else -1.0
+    else:
+        dot_cn = chord_normal[0] * nlx + chord_normal[1] * nly
+        s_dir = 1.0 if dot_cn >= 0.0 else -1.0
+    ext = profile["left_ext"] if s_dir > 0.0 else profile["right_ext"]
+    off = ext + clearance
+    return (pt[0] + s_dir * nlx * off, pt[1] + s_dir * nly * off)
+
+
 def _arc(
     src,
     src_r: float,
@@ -2097,21 +2247,26 @@ def _arc(
     *,
     from_bond_offset: bool = False,
     to_bond_offset: bool = False,
-    from_bond_off: float = 1.55,
-    to_bond_off: float = 1.55,
+    from_bond_profile: dict | None = None,
+    to_bond_profile: dict | None = None,
 ) -> dict:
     """A circular arc from ``src`` to ``dst`` that bulges to ``side`` of the chord.
 
     The bulge (the sagitta) is 0.45 of the chord, kept between BULGE_MIN and BULGE_MAX and
     multiplied by ``scale``, capped so the subtended sweep never exceeds 188 deg; ``side`` +1
-    or -1 picks the normal (-uy, ux) or its opposite. Bond-midpoint endpoints are offset toward
-    the bulge normal (1.55 pt for single bonds, ~3.8 pt for double/triple bonds) so tails/heads
-    sit cleanly outside parallel pi-bond strokes without crossing them.
+    or -1 picks the normal (-uy, ux) or its opposite. Bond-midpoint endpoints are offset along
+    the bond's own normal outside its outermost parallel stroke (Rule 1 & Rule 2).
     """
     ux0, uy0 = _unit(dst[0] - src[0], dst[1] - src[1])
     nx, ny = -uy0 * side, ux0 * side
-    eff_src = (src[0] + nx * from_bond_off, src[1] + ny * from_bond_off) if from_bond_offset else src
-    eff_dst = (dst[0] + nx * to_bond_off, dst[1] + ny * to_bond_off) if to_bond_offset else dst
+    eff_src = (
+        _offset_point_from_bond(src, dst, (nx, ny), from_bond_profile, 1.45)
+        if from_bond_offset else src
+    )
+    eff_dst = (
+        _offset_point_from_bond(dst, src, (nx, ny), to_bond_profile, 1.60)
+        if to_bond_offset else dst
+    )
     chord = max(math.dist(eff_src, eff_dst), 1.0)
     ux, uy = _unit(eff_dst[0] - eff_src[0], eff_dst[1] - eff_src[1])
     nx, ny = -uy * side, ux * side
@@ -2153,14 +2308,15 @@ def _short_hook_arc(
     tucked: bool = False,
     from_lone_pair: bool = False,
     end_cap: bool = False,
+    bond_profile: dict | None = None,
 ) -> dict:
     """Dedicated ChemDraw-style short-hook arc for bond <-> endpoint-atom moves (heterolysis,
     lone-pair push into adjacent bond, carbonyl pi-cleavage). Guarantees radius >= 5.8 pt
-    (>= 0.40 BL), 95-145 deg sweep, bond-hugging 1.55 pt standoff, and landing outside the
-    target atom's printed label box. When ``tucked`` is True (for spiro/ring-junction carbons),
-    the tip lands beside the atom before the junction rather than overshooting into ring bonds.
-    When ``end_cap`` is True (for wide multi-letter labels like OH/OTs), the tip lands cleanly
-    past the outer end of the heteroatom instead of swinging wide past the trailing H/Ts text."""
+    (>= 0.40 BL), 95-145 deg sweep, multi-stroke-aware bond standoff (Rule 3), and landing
+    outside the target atom's printed label box. When ``tucked`` is True (for spiro/ring-junction
+    carbons), the tip lands beside the atom before the junction rather than overshooting into
+    ring bonds. When ``end_cap`` is True (for wide multi-letter labels like OH/OTs), the tip
+    lands cleanly past the outer end of the heteroatom instead of swinging wide past trailing text."""
     blen = max(math.dist(other_pt, atom_pt), 8.0)
     ux, uy = _unit(atom_pt[0] - other_pt[0], atom_pt[1] - other_pt[1])
     nx, ny = -uy * side, ux * side
@@ -2189,7 +2345,11 @@ def _short_hook_arc(
         ray_y = (dd / ey) if ey > 1e-4 else ((-du / ey) if ey < -1e-4 else 99.0)
         pad_r = 2.4 if (is_bond_to_atom and not end_cap) else 2.8
         edge_r = max(min(ray_x, ray_y) + pad_r + lp_extra + max(scale - 1.0, 0.0) * 0.9, 5.2 + lp_extra)
-    bond_off = 1.55 + max(scale - 1.0, 0.0) * 0.65
+    stroke_ext = 0.0
+    if bond_profile is not None:
+        nlx, nly = bond_profile["n_left"]
+        stroke_ext = bond_profile["left_ext"] if (nx * nlx + ny * nly) >= 0.0 else bond_profile["right_ext"]
+    bond_off = stroke_ext + 1.45 + max(scale - 1.0, 0.0) * 0.55
     bond_frac = 0.50 if not is_bond_to_atom else (0.26 if tucked else (0.46 if end_cap else 0.44))
     p_bond = (other_pt[0] + bond_frac * blen * ux + bond_off * nx,
               other_pt[1] + bond_frac * blen * uy + bond_off * ny)
@@ -2453,46 +2613,63 @@ def _choose_arc(
     endpoint_atom_keys: set | None = None,
     from_is_bond: bool = False,
     to_is_bond: bool = False,
-    from_bond_off: float = 1.55,
-    to_bond_off: float = 1.55,
+    from_bond_profile: dict | None = None,
+    to_bond_profile: dict | None = None,
     short_hook: tuple | None = None,
+    short_hook_other_key: tuple[int, int] | None = None,
     charge_spots: list[tuple[float, float]] = (),
     from_lone_pair: bool = False,
 ) -> dict:
     """Select the cleanest curved arrow using a weighted cost over text boxes, bonds, atoms,
     other arrows, endpoint tangents, radial arrival alignment, endpoint-bond/own-label clearance,
-    reserved charge bisectors, arc sweep/radius quality, and outside-of-molecule preference."""
+    reserved charge bisectors, arc sweep/radius quality, opposite-side carbonyl synergy, and
+    outside-of-molecule preference."""
     best = None
     ep_atoms = endpoint_atom_keys if endpoint_atom_keys is not None else skip
     m_bonds = moved_bonds if moved_bonds is not None else set()
     ep_pts = [src, dst]
     eff_src_r = src_r + (2.8 if (from_lone_pair and not from_is_bond) else 0.0)
+    hook_profile = from_bond_profile if (short_hook is not None and short_hook[2]) else to_bond_profile
     for height, scale in enumerate(HEIGHT_STEPS):
         for side in (-1.0, 1.0):
+            synergy_pen = 0.0
             if short_hook is not None:
                 if scale < 1.0:
                     continue
                 other_pt, atom_pt, is_b2a, atom_pad = short_hook
+                # Rule 3 synergy: if an earlier nucleophile arrow attacked the other end of this
+                # double bond (e.g. Nu- -> C=O) from side S, prefer putting C=O -> O on the opposite side.
+                if is_b2a and short_hook_other_key is not None:
+                    hux, huy = _unit(atom_pt[0] - other_pt[0], atom_pt[1] - other_pt[1])
+                    hnx, hny = -huy * side, hux * side
+                    for prev_c in placed:
+                        if isinstance(prev_c, dict) and short_hook_other_key in (prev_c.get("dst_keys") or set()):
+                            p_pts = prev_c.get("pts") or []
+                            if p_pts:
+                                p_mid = p_pts[len(p_pts) // 2]
+                                signed = (p_mid[0] - other_pt[0]) * hnx + (p_mid[1] - other_pt[1]) * hny
+                                if signed > 1.5:
+                                    synergy_pen += 55.0
                 cand_arcs = [
-                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=False, from_lone_pair=from_lone_pair), 0.0),
-                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=True, from_lone_pair=from_lone_pair), 6.0),
+                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=False, from_lone_pair=from_lone_pair, bond_profile=hook_profile), synergy_pen),
+                    (_short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, tucked=True, from_lone_pair=from_lone_pair, bond_profile=hook_profile), 6.0 + synergy_pen),
                 ]
                 if is_b2a and max(atom_pad[0], atom_pad[1]) > 6.5:
                     cand_arcs.append((
-                        _short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, from_lone_pair=from_lone_pair, end_cap=True),
-                        5.0,
+                        _short_hook_arc(other_pt, atom_pt, is_b2a, atom_pad, side, scale * bulge, from_lone_pair=from_lone_pair, end_cap=True, bond_profile=hook_profile),
+                        5.0 + synergy_pen,
                     ))
             else:
                 cand_arcs = [(_arc(
                     src, eff_src_r, dst, dst_r, side, scale * bulge,
                     from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
-                    from_bond_off=from_bond_off, to_bond_off=to_bond_off,
+                    from_bond_profile=from_bond_profile, to_bond_profile=to_bond_profile,
                 ), 0.0)]
                 if not to_is_bond and dst_r == CARBON_STANDOFF:
                     cand_arcs.append((_arc(
                         src, eff_src_r, dst, dst_r + 1.8, side, scale * bulge,
                         from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
-                        from_bond_off=from_bond_off, to_bond_off=to_bond_off,
+                        from_bond_profile=from_bond_profile, to_bond_profile=to_bond_profile,
                     ), 4.0))
             for arc, extra_pen in cand_arcs:
                 points = arc["pts"]
@@ -2591,31 +2768,30 @@ def _row_bonds(row: list[dict], y_arrow: float = 0.0) -> list[dict]:
         atoms = frag.atoms
         vis = _vis_atom_set(frag)
         number = {a["index"]: k for k, a in enumerate(atoms)}
+        ring_sides = _frag_ring_sides(frag)
         for bond in frag.bonds:
             i, j = number.get(bond.get("atom1")), number.get(bond.get("atom2"))
             if i is None or j is None or i not in vis or j not in vis:
                 continue
             pa = (atoms[i]["x"], atoms[i]["y"])
             pb = (atoms[j]["x"], atoms[j]["y"])
-            bkey = ("bond", item["inst"].uid, min(i, j), max(i, j))
-            blbl = f"the {item['inst'].species} bond {min(i, j)}-{max(i, j)}"
+            u_b, v_b = min(i, j), max(i, j)
+            bkey = ("bond", item["inst"].uid, u_b, v_b)
+            blbl = f"the {item['inst'].species} bond {u_b}-{v_b}"
             batoms = {(item["inst"].uid, i), (item["inst"].uid, j)}
             found.append({"key": bkey, "label": blbl, "a": pa, "b": pb, "atoms": batoms})
-            # Double/triple bonds render a parallel pi-bond stroke ~2.6-3.2 pt off centerline;
-            # add shortened parallel rails so incoming arrowheads never slice across C=O or C=C pi lines.
-            if int(bond.get("order", 1)) >= 2:
-                bux, buy = _unit(pb[0] - pa[0], pb[1] - pa[1])
-                bnx, bny = -buy, bux
-                trim = 2.5
-                qa = (pa[0] + bux * trim, pa[1] + buy * trim)
-                qb = (pb[0] - bux * trim, pb[1] - buy * trim)
-                for sgn in (-1.0, 1.0):
-                    off = 2.6 * sgn
+            order = int(bond.get("order", 1))
+            if order >= 2:
+                rs = ring_sides.get((u_b, v_b))
+                if rs is not None and i > j:
+                    rs = -rs
+                prof = _bond_stroke_profile(pa, pb, order, bond.get("double_pos"), in_ring_side=rs)
+                for ra, rb in prof["rails"]:
                     found.append({
                         "key": bkey,
                         "label": blbl,
-                        "a": (qa[0] + bnx * off, qa[1] + bny * off),
-                        "b": (qb[0] + bnx * off, qb[1] + bny * off),
+                        "a": ra,
+                        "b": rb,
                         "atoms": batoms,
                         "pi_rail": True,
                     })
@@ -2756,17 +2932,28 @@ def _row_curves(
                 and m_from.get("atom") is not None
                 and int(m_from["atom"]) in lp_by_species.get(src_inst.species, set())
             )
-            def _bond_order_of(inst_b: _Inst, pair_b: list[int]) -> int:
-                idx_m = {a["index"]: k for k, a in enumerate(inst_b.frag.atoms)}
+            def _bond_profile_of(inst_b: _Inst, pair_b: list[int]) -> dict | None:
+                atoms_b = inst_b.frag.atoms
+                idx_m = {a["index"]: k for k, a in enumerate(atoms_b)}
                 u0, v0 = min(pair_b[0], pair_b[1]), max(pair_b[0], pair_b[1])
+                rs_map = _frag_ring_sides(inst_b.frag)
                 for bd in inst_b.frag.bonds:
                     bu, bv = idx_m.get(bd.get("atom1")), idx_m.get(bd.get("atom2"))
                     if bu is not None and bv is not None and (min(bu, bv), max(bu, bv)) == (u0, v0):
-                        return int(bd.get("order", 1))
-                return 1
+                        rs = rs_map.get((u0, v0))
+                        if rs is not None and bu > bv:
+                            rs = -rs
+                        return _bond_stroke_profile(
+                            (atoms_b[bu]["x"], atoms_b[bu]["y"]),
+                            (atoms_b[bv]["x"], atoms_b[bv]["y"]),
+                            int(bd.get("order", 1)),
+                            bd.get("double_pos"),
+                            in_ring_side=rs,
+                        )
+                return None
 
-            from_bond_off = 3.8 if (from_is_bond and _bond_order_of(src_inst, m_from["bond"]) >= 2) else 1.55
-            to_bond_off = 3.8 if (to_is_bond and _bond_order_of(dst_inst, m_to["bond"]) >= 2) else 1.55
+            from_bond_profile = _bond_profile_of(src_inst, m_from["bond"]) if from_is_bond else None
+            to_bond_profile = _bond_profile_of(dst_inst, m_to["bond"]) if to_is_bond else None
             moved_bonds: set = set()
             if from_is_bond:
                 i, j = m_from["bond"]
@@ -2782,6 +2969,7 @@ def _row_curves(
 
             # Detect bond <-> own-endpoint-atom heterolytic / lone-pair push moves for dedicated short-hook geometry
             short_hook = None
+            short_hook_other_key = None
             if src_inst is dst_inst:
                 atoms_list = src_inst.frag.atoms
                 vis_labels = getattr(src_inst.frag, "_vis_labels", None) or {}
@@ -2794,6 +2982,7 @@ def _row_curves(
                         True,
                         vis_labels.get(a_idx, (0.0, 0.0, 0.0, 0.0)),
                     )
+                    short_hook_other_key = (src_inst.uid, o_idx)
                 elif to_is_bond and m_from.get("atom") is not None and m_from["atom"] in m_to["bond"]:
                     a_idx = m_from["atom"]
                     o_idx = m_to["bond"][1] if m_to["bond"][0] == a_idx else m_to["bond"][0]
@@ -2803,6 +2992,7 @@ def _row_curves(
                         False,
                         vis_labels.get(a_idx, (0.0, 0.0, 0.0, 0.0)),
                     )
+                    short_hook_other_key = (src_inst.uid, o_idx)
 
             centre = None
             if src_inst is dst_inst:
@@ -2821,9 +3011,10 @@ def _row_curves(
                 endpoint_atom_keys=endpoint_atom_keys,
                 from_is_bond=from_is_bond,
                 to_is_bond=to_is_bond,
-                from_bond_off=from_bond_off,
-                to_bond_off=to_bond_off,
+                from_bond_profile=from_bond_profile,
+                to_bond_profile=to_bond_profile,
                 short_hook=short_hook,
+                short_hook_other_key=short_hook_other_key,
                 charge_spots=charges_by_row[row],
                 from_lone_pair=from_lp,
             )
