@@ -29,6 +29,16 @@ Never use a curved electron-pushing arrow as a reaction step arrow, and never dr
   - Tail to donor atom/bond midpoint and head to acceptor atom/bond midpoint: **<= 6 pt** (no dangling arrows), with the arrowhead tip resting **1.5–4 pt** outside the target atom symbol (never inside text).
   - Curved arrows must not cross each other or span unrelated structures.
 
+### Multiple-bond (double/triple) × curved-arrow interaction specification
+
+ChemDraw draws every multiple bond as two (or three) parallel strokes spaced by `d = 0.18 × bond_len` (ACS 1996 `BondSpacing`), positioned by `DoublePosition` (`Center`: `±d/2`; `Left`/`Right` or ring interior: `0` and `±d`; triple bond: `-d, 0, +d`). Route and check every curved arrow against the **rendered outer strokes**, never just the mathematical centerline:
+
+1. **Multiple bond as electron donor (`C=C → E⁺`, conjugated shift)**: offset the arrow tail along the **bond's own normal** (never the chord normal) to **outer stroke + 1.4 pt** on the side facing the acceptor. Never start inside the gap between two parallel strokes or cross the second pi stroke.
+2. **Bond as electron acceptor (new pi bond formation, `O: → C–O`, `C=C → C–C`)**: land the arrowhead along the target bond's own normal at **outer stroke + 1.6 pt**, arriving approximately perpendicular to the bond midpoint (`cos >= 0.65`) rather than sliding parallel along it.
+3. **Multiple-bond cleavage to a heteroatom (`C=O → O`, `C=N → N`)**: start the short-hook arc strictly outside the outer parallel stroke on the hook side (**outer stroke + 1.4 pt**), with a full hook sweep (`120°–145°`) whose tip curves visibly inward toward the heteroatom label (`cos >= 0.55`). When the same `C=X` bond simultaneously undergoes nucleophilic attack (`Nu⁻ → C=O`), place the attack arrow and the `C=X → X` cleavage hook on **opposite sides** of the `C=X` axis.
+4. **Nucleophilic attack on an `sp²` carbon (`Nu⁻ → C=O`, `Nu⁻ → C=C`, Bürgi–Dunitz angle)**: treat **all parallel strokes** of the double/triple bond as hard obstacles (`>= 2.2 pt` clearance from both arrowhead and body); approach the `sp²` carbon vertex (`3.0–4.5 pt` standoff) through the open single-bond sector away from the double bond.
+5. **Conjugated ring relays (e.g., phenonium / aromatic resonance cascades)**: recognize ring-interior double-bond strokes and keep sequential ring arrows cleanly aligned on one consistent side (exterior by default when unobstructed, `>= 3.0 pt` clearance between consecutive arrows), never crisscrossing in and out of the ring. For partial double bonds (`Order="2" Display2="Dash"` or dashed curves), keep circled formal charges clear of the dashed stroke as well.
+
 ## 4. Native marks, brackets and spin arrows
 
 - **Radicals**: pair `<n Radical="Doublet">` (`Singlet`/`Triplet`) with native `<graphic GraphicType="Symbol" SymbolType="Electron">` — `<n Radical="Doublet">` alone sets chemistry semantics without drawing a visible dot in native ChemDraw. Prefer placement directly above the atom when unobstructed (avoiding C-H bonds); never use Unicode text bullets or tiny `<graphic GraphicType="Oval">`.
