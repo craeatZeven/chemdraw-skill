@@ -808,11 +808,19 @@ def test_double_bond_arrow_spec_perpendicular_donor_and_carbonyl_addition(tmp_pa
     if arc_a.get("ArrowheadTail") == "Full":
         pts_a = list(reversed(pts_a))
     tail_a = pts_a[0]
-    # Tail must be vertically offset above the horizontal C=C centerline past the pi stroke (y_db - tail_y >= 0.55 * d_pi + 1.0)
+    # Rule 1: tail must sit cleanly in open air above the upper pi stroke (>= d_pi + 1.6 pt from centerline)
+    # AND depart at >= 35 deg off the horizontal C=C bond (never skimming flat along the double bond).
     perp_off_a = y_db - tail_a[1]
-    assert perp_off_a >= 0.55 * d_pi_a + 1.0, (
+    assert perp_off_a >= d_pi_a + 1.6, (
         f"Rule 1 failed: perpendicular C=C tail offset is only {perp_off_a:.2f} pt (d_pi={d_pi_a:.2f} pt); "
-        "tail must offset along the C=C bond normal, not chord normal."
+        "need a visible air gap (>= d_pi + 1.6 pt) above the upper pi stroke."
+    )
+    v_dep_x = pts_a[1][0] - pts_a[0][0]
+    v_dep_y = pts_a[1][1] - pts_a[0][1]
+    v_dep_l = math.hypot(v_dep_x, v_dep_y) or 1.0
+    sin_dep = abs(v_dep_y) / v_dep_l  # horizontal C=C: sin(angle from bond) = |dy|/len
+    assert sin_dep >= math.sin(math.radians(33.0)), (
+        f"Rule 1 failed: arrow leaves C=C too flat ({math.degrees(math.asin(min(sin_dep, 1.0))):.1f} deg < 33 deg)."
     )
 
     # Part B: Carbonyl addition (HO- -> acetone C=O + C=O -> O)

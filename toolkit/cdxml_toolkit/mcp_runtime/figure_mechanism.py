@@ -2201,11 +2201,11 @@ def _bond_stroke_profile(
             "rails": [_rail(in_ring_side * d)],
         }
     # Acyclic double bond with ChemDraw automatic DoublePosition (Center +/-0.5d or single-side +/-d):
-    # conservative 0.72*d outer endpoint envelope clears both Center and side-offset pi strokes cleanly.
+    # use full 1.0*d outer stroke extent so curved arrows never touch or skim a side-offset pi stroke.
     return {
         "n_left": (nlx, nly),
-        "left_ext": 0.72 * d,
-        "right_ext": 0.72 * d,
+        "left_ext": d,
+        "right_ext": d,
         "d": d,
         "order": 2,
         "rails": [_rail(-0.55 * d), _rail(0.55 * d)],
@@ -2259,12 +2259,14 @@ def _arc(
     """
     ux0, uy0 = _unit(dst[0] - src[0], dst[1] - src[1])
     nx, ny = -uy0 * side, ux0 * side
+    src_clear = 2.20 if (from_bond_profile and from_bond_profile.get("order", 1) >= 2) else 1.55
+    dst_clear = 2.20 if (to_bond_profile and to_bond_profile.get("order", 1) >= 2) else 1.60
     eff_src = (
-        _offset_point_from_bond(src, dst, (nx, ny), from_bond_profile, 1.45)
+        _offset_point_from_bond(src, dst, (nx, ny), from_bond_profile, src_clear)
         if from_bond_offset else src
     )
     eff_dst = (
-        _offset_point_from_bond(dst, src, (nx, ny), to_bond_profile, 1.60)
+        _offset_point_from_bond(dst, src, (nx, ny), to_bond_profile, dst_clear)
         if to_bond_offset else dst
     )
     chord = max(math.dist(eff_src, eff_dst), 1.0)
@@ -2346,10 +2348,15 @@ def _short_hook_arc(
         pad_r = 2.4 if (is_bond_to_atom and not end_cap) else 2.8
         edge_r = max(min(ray_x, ray_y) + pad_r + lp_extra + max(scale - 1.0, 0.0) * 0.9, 5.2 + lp_extra)
     stroke_ext = 0.0
+    hook_clear = 1.55
     if bond_profile is not None:
         nlx, nly = bond_profile["n_left"]
         stroke_ext = bond_profile["left_ext"] if (nx * nlx + ny * nly) >= 0.0 else bond_profile["right_ext"]
-    bond_off = stroke_ext + 1.45 + max(scale - 1.0, 0.0) * 0.55
+        if bond_profile.get("order", 1) >= 2:
+            # Terminal C=O / C=N double bonds render Center (+/-0.5d); keep a crisp 2.0 pt air gap outside the stroke
+            stroke_ext = min(stroke_ext, 0.65 * bond_profile["d"])
+            hook_clear = 2.00
+    bond_off = stroke_ext + hook_clear + max(scale - 1.0, 0.0) * 0.55
     bond_frac = 0.50 if not is_bond_to_atom else (0.26 if tucked else (0.46 if end_cap else 0.44))
     p_bond = (other_pt[0] + bond_frac * blen * ux + bond_off * nx,
               other_pt[1] + bond_frac * blen * uy + bond_off * ny)
@@ -2711,6 +2718,19 @@ def _choose_arc(
                     v_tgt = _unit(dst[0] - points[-1][0], dst[1] - points[-1][1])
                     cos_arr = v_arr[0] * v_tgt[0] + v_arr[1] * v_tgt[1]
                     arrival_cost = (1.0 - max(cos_arr, -1.0)) * 16.0 + (24.0 if cos_arr < 0.25 else 0.0)
+                # Rule 1 & 2: discourage shallow (< 35 deg) skimming departure/arrival along a double/triple bond
+                db_angle_pen = 0.0
+                if short_hook is None and len(points) >= 2:
+                    if from_is_bond and from_bond_profile and from_bond_profile.get("order", 1) >= 2:
+                        nlx_b, nly_b = from_bond_profile["n_left"]
+                        v_dep = _unit(points[1][0] - points[0][0], points[1][1] - points[0][1])
+                        if abs(v_dep[0] * (-nly_b) + v_dep[1] * nlx_b) > 0.819:  # cos(35 deg)
+                            db_angle_pen += 95.0
+                    if to_is_bond and to_bond_profile and to_bond_profile.get("order", 1) >= 2:
+                        nlx_b, nly_b = to_bond_profile["n_left"]
+                        v_in = _unit(points[-1][0] - points[-2][0], points[-1][1] - points[-2][1])
+                        if abs(v_in[0] * (-nly_b) + v_in[1] * nlx_b) > 0.819:
+                            db_angle_pen += 65.0
                 sweep_deg = abs(math.degrees(arc["sweep"]))
                 arc_len = arc["radius"] * abs(arc["sweep"])
                 mid = points[SAMPLES // 2]
@@ -2730,6 +2750,7 @@ def _choose_arc(
                     + 35.0 * n_atom
                     + 20.0 * n_tan
                     + arrival_cost
+                    + db_angle_pen
                     + extra_pen
                     + (60.0 if sweep_deg > 175.0 else 0.0)
                     + (250.0 if sweep_deg > 195.0 else 0.0)
