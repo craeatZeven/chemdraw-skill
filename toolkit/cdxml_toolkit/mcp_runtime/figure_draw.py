@@ -54,7 +54,8 @@ SPECIES_KEYS = {
 } | set(figure_house.SPECIES_STYLE_KEYS) | set(figure_house.RECORD_KEYS)
 
 BRIEF_KEYS = {"kind", "species", "steps", "max_width", "title", "panel_label", "style", "layout", "overlays",
-              "wrap", "charges", "label_face", "connector_style", "cycle_center_text", "condition_pill"}
+              "wrap", "charges", "label_face", "connector_style", "cycle_center_text", "condition_pill",
+              "abbreviate", "condition_key"}
 WRAPS = ("continue", "repeat", "serpentine")
 CONNECTOR_STYLES = ("straight", "curved")
 
@@ -119,6 +120,20 @@ def _validate(brief: dict) -> list[str]:
         errors.append("max_width must be a positive number of points.")
     if brief.get("wrap", "continue") not in WRAPS:
         errors.append(f"wrap must be one of {list(WRAPS)}: how a long route goes on to its next row.")
+    if "abbreviate" in brief and brief.get("abbreviate") is not None:
+        if not isinstance(brief["abbreviate"], list):
+            errors.append("abbreviate must be a list of group names, or [] for none.")
+        else:
+            from ..publication.house_styles import ABBREVIATIONS, resolve_abbreviation
+            bad_ab = [g for g in brief["abbreviate"] if resolve_abbreviation(str(g)) is None]
+            if bad_ab:
+                errors.append(f"abbreviate names unknown groups {bad_ab}; known: {', '.join(ABBREVIATIONS)}")
+    if brief.get("condition_key") is not None:
+        ck = brief["condition_key"]
+        if not isinstance(ck, Mapping) or not ck or not all(
+            isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in ck.items()
+        ):
+            errors.append("condition_key must map short step letters (e.g. 'a', 'b') to condition strings.")
     if brief.get("label_face") not in (None, "bold", "plain"):
         errors.append("label_face must be 'bold' or 'plain'.")
     if brief.get("connector_style", "straight") not in CONNECTOR_STYLES:
@@ -190,6 +205,12 @@ def _validate(brief: dict) -> list[str]:
             errors.append(f"Step {number}: arrow must be one of {list(ARROWS)}.")
         if step.get("entry") is not None and not isinstance(step["entry"], bool):
             errors.append(f"Step {number}: entry must be true or false.")
+        if step.get("off_cycle") is not None and not isinstance(step["off_cycle"], bool):
+            errors.append(f"Step {number}: off_cycle must be true or false.")
+        for tkey in ("enter_text", "leave_text"):
+            tval = step.get(tkey)
+            if tval is not None and not (isinstance(tval, list) and all(isinstance(x, str) and x.strip() for x in tval)):
+                errors.append(f"Step {number}: {tkey} must be a list of non-empty strings.")
         if step.get("moves") is not None:
             from . import figure_mechanism
             moves = step["moves"]
@@ -327,6 +348,10 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
     has_pill = bool(brief.get("condition_pill")) or any(
         isinstance(s, dict) and isinstance(s.get("pill"), dict) for s in brief.get("steps") or []
     )
+    cond_key = (
+        {str(k): str(v) for k, v in brief["condition_key"].items()}
+        if isinstance(brief.get("condition_key"), Mapping) else None
+    )
     return SchemeDescriptor(
         structures=structures, steps=[steps[i] for i in order], layout=layout,
         max_row_width=max_width, gap_scale=gap_scale, title=brief.get("title"),
@@ -339,6 +364,7 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
         abbreviate_map=abbrev_map,
         hub_box_shape=hub_box_shape,
         has_condition_pill=has_pill,
+        condition_key=cond_key,
     )
 
 
@@ -384,6 +410,9 @@ def _step_descriptors(brief: dict, line_chars: int | None = None,
             arrow_style=step.get("arrow", "solid"),
             id=str(number),
             entry=bool(step.get("entry", False)),
+            off_cycle=bool(step.get("off_cycle", False)),
+            enter_text=[str(t) for t in _as_list(step.get("enter_text")) if str(t).strip()],
+            leave_text=[str(t) for t in _as_list(step.get("leave_text")) if str(t).strip()],
         ))
     return steps
 
@@ -499,7 +528,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                 step_ts_ids.add(str(sid))
 
     has_any = bool(step_ts_ids) or any(
-        sp.get("ring_fills") or sp.get("atom_halos") or sp.get("ts_bracket")
+        sp.get("ring_fills") or sp.get("atom_halos") or sp.get("ts_bracket") or sp.get("multi_attachments")
         for sp in raw_species.values()
     )
     if not has_any:
@@ -562,6 +591,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
     key_seen: dict[str, int] = {}
     bg_xml: list[str] = []
     fg_xml: list[str] = []
+    frag_inject: dict[str, list[str]] = {}
 
     for frag_id_str, frag_mol in parsed_frags:
         frag_el = frag_elem_by_id.get(str(frag_id_str))
@@ -726,10 +756,52 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                 f'<s font="3" size="10" color="0" face="0">{superscript}</s></t>'
             )
 
-    if not bg_xml and not fg_xml:
+        # 4. Organometallic multi-attachments (eta-2 / eta-5 Cp hapticity centroids)
+        multi_atts = sp_cfg.get("multi_attachments") or []
+        if multi_atts and src_mol is not None:
+            mapped_nodes = figure_house._atom_nodes(frag_el, frag_mol, src_mol)
+            if mapped_nodes:
+                for ma in multi_atts:
+                    if not isinstance(ma, Mapping):
+                        continue
+                    att_indices = [int(i) for i in (ma.get("atoms") or []) if 0 <= int(i) < len(mapped_nodes)]
+                    if len(att_indices) < 2:
+                        continue
+                    att_nodes = [mapped_nodes[i] for i in att_indices]
+                    att_pts = [figure_house._point(n) for n in att_nodes]
+                    cx_ma = sum(p[0] for p in att_pts) / len(att_pts)
+                    cy_ma = sum(p[1] for p in att_pts) / len(att_pts)
+                    att_ids_str = " ".join(n.get("id", "") for n in att_nodes if n.get("id"))
+                    if not att_ids_str:
+                        continue
+                    next_id += 1
+                    ma_node_id = next_id
+                    frag_inject.setdefault(str(frag_id_str), []).append(
+                        f'<n id="{ma_node_id}" p="{cx_ma:.2f} {cy_ma:.2f}" '
+                        f'NodeType="MultiAttachment" Attachments="{att_ids_str}"/>'
+                    )
+                    to_idx = ma.get("to")
+                    if to_idx is not None and 0 <= int(to_idx) < len(mapped_nodes):
+                        target_id_str = mapped_nodes[int(to_idx)].get("id")
+                        if target_id_str:
+                            next_id += 1
+                            order_attr = ' Order="dative"' if ma.get("dative") else ""
+                            frag_inject[str(frag_id_str)].append(
+                                f'<b id="{next_id}" B="{ma_node_id}" E="{target_id_str}"{order_attr}/>'
+                            )
+
+    if not bg_xml and not fg_xml and not frag_inject:
         return cdxml
 
     text_out = str(cdxml)
+    if frag_inject:
+        for fid_str, extra_lines in frag_inject.items():
+            marker = f'<fragment id="{fid_str}"'
+            pos_f = text_out.find(marker)
+            if pos_f >= 0:
+                close_f = text_out.find("</fragment>", pos_f)
+                if close_f >= 0:
+                    text_out = text_out[:close_f] + "\n" + "\n".join(extra_lines) + "\n" + text_out[close_f:]
     if added_colors and "</colortable>" in text_out:
         text_out = text_out.replace("</colortable>", "\n".join(added_colors) + "\n</colortable>", 1)
     if bg_xml:

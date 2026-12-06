@@ -202,7 +202,8 @@ def _segment_distance(p, a, b):
 
 def _clearance(fragment, symbol):
     x1, y1, x2, y2 = map(float, symbol.get("BoundingBox").split())
-    centre = ((x1 + x2) / 2, (y1 + y2) / 2)
+    # ChemDraw draws Symbol graphics centered at (x1, y1) with (+8, +8) extent
+    centre = (x1, y1)
     at = {n.get("id"): tuple(map(float, n.get("p").split())) for n in fragment.iter("n")}
     return min(_segment_distance(centre, at[b.get("B")], at[b.get("E")]) for b in fragment.iter("b")) - (x2 - x1) / 2
 
@@ -220,7 +221,7 @@ def test_a_charge_in_the_attached_group_is_a_circled_symbol_on_its_atom():
     assert symbol.find("represent").attrib == {"attribute": "Charge", "object": charged.get("id")}
     x1, y1, x2, y2 = map(float, symbol.get("BoundingBox").split())
     assert x2 - x1 == pytest.approx(8.0) and y2 - y1 == pytest.approx(8.0)
-    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    cx, cy = x1, y1
     ox, oy = map(float, charged.get("p").split())
     assert 8.0 <= math.hypot(cx - ox, cy - oy) <= 16.0   # beside its atom and label, 3 pt clear of its bonds
     assert _clearance(fragment, symbol) >= 3.0           # the P1 spacing from every bond
@@ -324,7 +325,7 @@ def test_a_charge_keeps_the_p1_gap_from_every_label():
             if not atom.get("charge_box"):
                 continue
             x1, y1, x2, y2 = atom["charge_box"]
-            centre, half = ((x1 + x2) / 2, (y1 + y2) / 2), (x2 - x1) / 2
+            centre, half = (x1, y1), (x2 - x1) / 2
             for other in drawn["atoms"]:
                 box = _label_box(other)
                 if box is None:

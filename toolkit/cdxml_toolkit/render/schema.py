@@ -47,6 +47,9 @@ class StepDescriptor:
     id: Optional[str] = None
     arrow_style: str = "solid"       # "solid", "dashed", "failed" (X on arrow)
     entry: bool = False              # True for a pre-catalyst activation step entering a catalytic cycle
+    off_cycle: bool = False          # True for an off-cycle resting-state / deactivation branch on a cycle
+    enter_text: list[str] = field(default_factory=list)  # text-only species peeling into a catalytic cycle arc
+    leave_text: list[str] = field(default_factory=list)  # text-only species peeling off a catalytic cycle arc
 
 
 @dataclass

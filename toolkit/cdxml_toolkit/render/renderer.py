@@ -1877,7 +1877,7 @@ def _layout_sequential(
 
     if wrap == "serpentine":
         return _layout_serpentine(scheme, ids, source_data=source_data,
-                                  reference_mol=reference_mol)
+                                  reference_mol=reference_mol, steps_per_row=steps_per_row)
 
     # --- Multi-row wrap:repeat ---
     rows = _split_into_rows(scheme.steps, steps_per_row)
@@ -1960,11 +1960,31 @@ def _drawn_extent(row_xml: str) -> Tuple[float, float]:
     return (min(tops), max(bottoms)) if tops else (0.0, 0.0)
 
 
+def _apply_abbrev_footprint(frag: ResolvedFragment, scheme: SchemeDescriptor) -> ResolvedFragment:
+    """Shrink *frag.bbox* to its post-abbreviation visible footprint when *scheme.abbreviate_map* contracts groups."""
+    groups = (getattr(scheme, "abbreviate_map", None) or {}).get(frag.ref.id)
+    if groups and frag.ref.smiles:
+        from ..mcp_runtime import figure_mechanism as FM
+        FM._init_visible_footprint(frag, frag.ref.smiles, groups)
+    return frag
+
+
+def _refresh_bbox(frag: ResolvedFragment) -> None:
+    """Recompute *frag.bbox*, *frag.cx*, *frag.cy* preserving post-abbreviation visible footprint when set."""
+    if getattr(frag, "_vis_atoms", None):
+        from ..mcp_runtime import figure_mechanism as FM
+        FM._recompute_bbox(frag)
+    else:
+        frag.bbox = _fragment_bbox(frag.atoms)
+        frag.cx, frag.cy = _bbox_center(frag.bbox)
+
+
 def _layout_serpentine(
     scheme: SchemeDescriptor,
     ids: _IDGen,
     source_data: Optional[Dict[str, Dict]] = None,
     reference_mol: Optional[Any] = None,
+    steps_per_row: Optional[int] = None,
 ) -> Tuple[str, float]:
     """
     Layout a serpentine (zigzag) multi-row scheme.
@@ -1977,7 +1997,7 @@ def _layout_serpentine(
 
     Returns (inner_xml, lowest_y).
     """
-    steps_per_row = scheme.steps_per_row
+    steps_per_row = steps_per_row or scheme.steps_per_row or 3
     left_margin = 80.0
 
     rows, transitions = _split_serpentine_rows(scheme.steps, steps_per_row)
@@ -1989,6 +2009,7 @@ def _layout_serpentine(
     xml_parts: List[str] = []
     arrow_y = 300.0
     right_edge = 0.0  # will be set from first row's width
+    lowest_y = arrow_y
     last_product_frag_id: Optional[int] = None
     last_product_cursor_x: Optional[float] = None  # cursor pos after pre-placed substrate
 
@@ -2011,7 +2032,7 @@ def _layout_serpentine(
         skip_id = last_product_frag_id if row_idx > 0 else None
         skip_cursor = last_product_cursor_x if row_idx > 0 else None
 
-        row_xml, lowest_y, row_edge, row_info = _layout_steps_row(
+        row_xml, row_lowest_y, row_edge, row_info = _layout_steps_row(
             scheme, row_steps, ids,
             start_x=start_x, arrow_y=arrow_y,
             source_data=source_data,
@@ -2021,6 +2042,7 @@ def _layout_serpentine(
             reference_mol=reference_mol,
         )
         xml_parts.append(row_xml)
+        lowest_y = max(lowest_y, row_lowest_y)
 
         # After row 1, record the right edge for RTL alignment
         if row_idx == 0:
@@ -2029,19 +2051,7 @@ def _layout_serpentine(
         # --- Transition: vertical arrow + product of transition step ---
         transition = transitions[row_idx]
         if transition is not None:
-            # Vertical arrow position: below the CENTER of the last product
-            # in the current row (not at the row edge).
-            if direction == "ltr":
-                vert_x = row_info["last_product_cx"]
-            else:
-                vert_x = row_info["last_product_cx"]
-
-            # Vertical arrow geometry:
-            # - tail starts BELOW the last product (below its compound label)
-            # - head ends with enough room for the next row's product
-            last_prod_bottom = row_info["last_product_bottom"]
-            vert_top_y = last_prod_bottom + 8.0  # below the last product + label
-            vert_bottom_y = vert_top_y + ROW_GAP  # adequate vertical span
+            vert_x = row_info["last_product_cx"]
 
             # Condition text from the transition step
             cond_lines: List[str] = []
@@ -2053,64 +2063,104 @@ def _layout_serpentine(
             if transition.yield_:
                 cond_lines.append(transition.yield_)
 
+            # Reserve enough vertical clearance below the whole row and for multi-line transition
+            # conditions plus the next row's above-arrow conditions so rows never collide.
+            last_prod_bottom = row_info["last_product_bottom"]
+            vert_top_y = last_prod_bottom + 8.0
+            cond_span = (len(cond_lines) * _LINE_ADVANCE + 22.0) if cond_lines else 0.0
+            next_row_above = 0.0
+            if row_idx + 1 < len(rows):
+                next_above_lines = max(
+                    (len(s.above_arrow.text) if (s.above_arrow and s.above_arrow.text) else 0)
+                    for s in rows[row_idx + 1]
+                )
+                if next_above_lines:
+                    next_row_above = next_above_lines * _LINE_ADVANCE + 18.0
+            vert_len = max(ROW_GAP, cond_span, (row_lowest_y - vert_top_y) + next_row_above)
+            vert_bottom_y = vert_top_y + vert_len
+
             # Condition text placement: right side for right-edge arrows,
             # left side for left-edge arrows
-            if direction == "ltr":
-                cond_side = "right"
-            else:
-                cond_side = "left"
+            cond_side = "right" if direction == "ltr" else "left"
 
             vert_xml, _ = _build_vertical_arrow(
                 vert_x, vert_top_y, vert_bottom_y, ids,
                 condition_lines=cond_lines if cond_lines else None,
                 condition_side=cond_side,
+                dashed=(transition.arrow_style == "dashed"),
+                nogo=(transition.arrow_style == "failed"),
+                kind=_arrow_kind(transition.arrow_style),
             )
             xml_parts.append(vert_xml)
 
-            # Place the transition step's product below the vertical
-            # arrow. This becomes the first substrate of the next row.
+            # Place any co-substrates of the vertical transition step (transition.substrates[1:])
+            # neatly on the opposite side of the vertical arrow from cond_side.
+            if len(transition.substrates) > 1:
+                co_side = -1.0 if cond_side == "right" else 1.0
+                co_ymid = (vert_top_y + vert_bottom_y) / 2.0
+                co_cursor_x = vert_x + co_side * 16.0
+                for co_sid in transition.substrates[1:]:
+                    co_frag = _apply_abbrev_footprint(
+                        _resolve_structure(
+                            _get_ref(co_sid),
+                            center_x=co_cursor_x,
+                            center_y=co_ymid,
+                            source_data=source_data,
+                            reference_mol=reference_mol,
+                        ),
+                        scheme,
+                    )
+                    co_w = _bbox_width(co_frag.bbox)
+                    co_cx = co_cursor_x + co_side * (co_w / 2.0 + 4.0)
+                    _shift_atoms(co_frag.atoms, co_cx - co_frag.cx, co_ymid - co_frag.cy)
+                    _refresh_bbox(co_frag)
+                    co_xml, _, _ = _build_resolved_fragment(co_frag, ids)
+                    xml_parts.append(co_xml)
+                    if co_frag.ref.label:
+                        cl_xml, _ = _build_label_element(co_frag.ref.label, co_frag.cx, co_frag.bbox[3] + 14.0, ids)
+                        xml_parts.append(cl_xml)
+                    co_cursor_x = (co_frag.bbox[0] - inter_gap) if co_side < 0 else (co_frag.bbox[2] + inter_gap)
+
+            # Place the transition step's product below the vertical arrow.
             prod_ref = _get_ref(transition.products[0])
-            prod_frag = _resolve_structure(
-                prod_ref,
-                center_x=vert_x,
-                center_y=vert_bottom_y + 25.0,
-                source_data=source_data,
-                reference_mol=reference_mol,
+            prod_frag = _apply_abbrev_footprint(
+                _resolve_structure(
+                    prod_ref,
+                    center_x=vert_x,
+                    center_y=vert_bottom_y + 25.0,
+                    source_data=source_data,
+                    reference_mol=reference_mol,
+                ),
+                scheme,
             )
-            # Shift so product top is below arrowhead with clearance
             prod_h = _bbox_height(prod_frag.bbox)
             target_cy = vert_bottom_y + frag_gap * 1.0 + prod_h / 2.0
             dx = vert_x - prod_frag.cx
             dy = target_cy - prod_frag.cy
             _shift_atoms(prod_frag.atoms, dx, dy)
-            prod_frag.bbox = _fragment_bbox(prod_frag.atoms)
-            prod_frag.cx, prod_frag.cy = _bbox_center(prod_frag.bbox)
+            _refresh_bbox(prod_frag)
 
             frag_xml, _, frag_id = _build_resolved_fragment(prod_frag, ids)
             xml_parts.append(frag_xml)
 
-            # Compound label
+            prod_bottom = prod_frag.bbox[3]
             if prod_frag.ref.label:
+                lbl_y = prod_frag.bbox[3] + 14.0
                 lbl_xml, _ = _build_label_element(
-                    prod_frag.ref.label, prod_frag.cx,
-                    prod_frag.bbox[3] + 14.0, ids,
+                    prod_frag.ref.label, prod_frag.cx, lbl_y, ids,
                 )
                 xml_parts.append(lbl_xml)
+                prod_bottom = lbl_y + _DESCENT
+            lowest_y = max(lowest_y, prod_bottom)
 
             last_product_frag_id = frag_id
 
-            # Compute cursor position for the next row's first step
-            # (after the pre-placed substrate).
-            # Next row direction is opposite of current.
             next_direction = "rtl" if direction == "ltr" else "ltr"
             if next_direction == "rtl":
-                # RTL: cursor is at the LEFT edge of the substrate
                 last_product_cursor_x = prod_frag.bbox[0] - inter_gap
             else:
-                # LTR: cursor is at the RIGHT edge of the substrate
                 last_product_cursor_x = prod_frag.bbox[2] + inter_gap
 
-            # Next row's arrow_y = below the transition product
             arrow_y = prod_frag.cy
         else:
             last_product_frag_id = None
@@ -2990,7 +3040,11 @@ def _layout_stacked_rows(
             structures=scheme.structures,
             steps=sec.steps,
             layout=sec.layout or "linear",
+            wrap=scheme.wrap,
             gap_scale=scheme.gap_scale,
+            substrate_layout=scheme.substrate_layout,
+            abbreviate_map=scheme.abbreviate_map,
+            has_condition_pill=scheme.has_condition_pill,
         )
         sec_ref_mol = _product_mol_for_steps(
             sec.steps, scheme.structures, source_data,
@@ -3148,11 +3202,11 @@ def _layout_steps_row(
 
     resolved_steps: List[ResolvedStep] = []
     for step in steps:
-        subs = [_resolve_structure(_get_ref(sid), source_data=source_data,
-                                   reference_mol=reference_mol)
+        subs = [_apply_abbrev_footprint(_resolve_structure(_get_ref(sid), source_data=source_data,
+                                                           reference_mol=reference_mol), scheme)
                 for sid in step.substrates]
-        prods = [_resolve_structure(_get_ref(pid), source_data=source_data,
-                                    reference_mol=reference_mol)
+        prods = [_apply_abbrev_footprint(_resolve_structure(_get_ref(pid), source_data=source_data,
+                                                            reference_mol=reference_mol), scheme)
                  for pid in step.products]
 
         above_structs = []
@@ -3245,10 +3299,17 @@ def _layout_steps_row(
         # (b) shared intermediate from the previous step's product.
         start_sub_idx = 0
         if step_idx == 0 and skip_first_substrate_id is not None:
-            start_sub_idx = len(rs.substrates)
+            # Skip only the pre-placed leading intermediate (index 0); still draw co-substrates (index 1+)!
+            start_sub_idx = 1 if rs.substrates else 0
             step_meta["reactant_ids"].append(skip_first_substrate_id)
             if skip_first_substrate_cursor_x is not None:
                 cursor_x = skip_first_substrate_cursor_x
+            # When co-substrates follow a pre-placed serpentine intermediate, add "+" before them
+            if start_sub_idx < len(rs.substrates) and skip_first_substrate_cursor_x is not None:
+                plus_x = cursor_x + inter_gap / 2.0 if not is_rtl else cursor_x - inter_gap / 2.0
+                plus_xml, _ = _build_plus_element(plus_x, arrow_y, ids)
+                xml_parts.append(plus_xml)
+                cursor_x = cursor_x + inter_gap if not is_rtl else cursor_x - inter_gap
         elif step_idx > 0:
             prev_products = resolved_steps[step_idx - 1].descriptor.products
             curr_substrates = rs.descriptor.substrates
@@ -3286,8 +3347,7 @@ def _layout_steps_row(
             dx = cx_target - sub.cx
             dy = cy_target - sub.cy
             _shift_atoms(sub.atoms, dx, dy)
-            sub.bbox = _fragment_bbox(sub.atoms)
-            sub.cx, sub.cy = _bbox_center(sub.bbox)
+            _refresh_bbox(sub)
 
             frag_xml, _, frag_id = _build_resolved_fragment(sub, ids)
             sub.xml = frag_xml
@@ -3493,8 +3553,7 @@ def _layout_steps_row(
             dx = cx_target - prod.cx
             dy = cy_target - prod.cy
             _shift_atoms(prod.atoms, dx, dy)
-            prod.bbox = _fragment_bbox(prod.atoms)
-            prod.cx, prod.cy = _bbox_center(prod.bbox)
+            _refresh_bbox(prod)
 
             frag_xml, _, frag_id = _build_resolved_fragment(prod, ids)
             prod.xml = frag_xml
@@ -3764,6 +3823,10 @@ def _layout_convergent(
         wrap=scheme.wrap,
         max_row_width=scheme.max_row_width,
         gap_scale=scheme.gap_scale,
+        substrate_layout=scheme.substrate_layout,
+        abbreviate_map=scheme.abbreviate_map,
+        has_condition_pill=scheme.has_condition_pill,
+        condition_key=scheme.condition_key,
         run_arrows=scheme.run_arrows,
         sections=[SectionDescriptor(steps=steps) for steps in convergent_sections(scheme.steps)],
     )
@@ -4118,6 +4181,38 @@ def _build_cycle_connector_arc(
     return xml, aid
 
 
+def _sample_connector_arc(
+    start_pt: Tuple[float, float],
+    end_pt: Tuple[float, float],
+    arc_tangent: Tuple[float, float],
+    is_entering: bool,
+    steps: int = 8,
+) -> List[Tuple[float, float]]:
+    """Sample points along the exact ChemDraw curved connector arc for bulge collision checks."""
+    sx, sy = start_pt
+    ex, ey = end_pt
+    chord = max(math.hypot(ex - sx, ey - sy), 1.0)
+    ux, uy = (ex - sx) / chord, (ey - sy) / chord
+    nx, ny = -uy, ux
+    tx, ty = arc_tangent
+    dot_nt = nx * tx + ny * ty
+    side = (-1.0 if dot_nt >= 0.0 else 1.0) if is_entering else (1.0 if dot_nt >= 0.0 else -1.0)
+    height = min(max(0.28 * chord, 4.5), 16.0)
+    radius = chord * chord / (8.0 * height) + height / 2.0
+    mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
+    cx = mx - nx * side * (radius - height)
+    cy = my - ny * side * (radius - height)
+    total = 4.0 * math.atan(2.0 * height / chord)
+    begin = math.atan2(-(sy - cy), sx - cx)
+    apex = (mx + nx * side * height, my + ny * side * height)
+
+    def _at(angle: float) -> Tuple[float, float]:
+        return cx + radius * math.cos(angle), cy - radius * math.sin(angle)
+
+    turn = 1.0 if math.dist(_at(begin + total / 2.0), apex) <= math.dist(_at(begin - total / 2.0), apex) else -1.0
+    return [_at(begin + turn * total * k / steps) for k in range(steps + 1)]
+
+
 def _layout_catalytic_cycle(
     scheme: SchemeDescriptor,
     ids: _IDGen,
@@ -4141,10 +4236,12 @@ def _layout_catalytic_cycle(
         ordered = list(scheme.steps)
 
     entry_steps = [s for s in ordered if getattr(s, "entry", False)]
-    steps = [s for s in ordered if not getattr(s, "entry", False)]
+    off_cycle_steps = [s for s in ordered if getattr(s, "off_cycle", False) and not getattr(s, "entry", False)]
+    steps = [s for s in ordered if not getattr(s, "entry", False) and not getattr(s, "off_cycle", False)]
     if not steps:
         steps = ordered
         entry_steps = []
+        off_cycle_steps = []
 
     n_steps = len(steps)
     cx, cy = 280.0, 240.0
@@ -4154,12 +4251,20 @@ def _layout_catalytic_cycle(
     radius = max(90.0, n_steps * 32.0) * gap_scale
     connector_style = getattr(scheme, "connector_style", "straight") or "straight"
 
-    # Prepare one intermediate fragment per step around the ring
-    inter_frags: List[_ResolvedFragment] = []
+    # Identify each step's true ring intermediate regardless of substrate list order:
+    # the ring species of step k is the substrate produced by step (k-1) % n_steps.
+    ring_ids: List[str] = []
     for k, step in enumerate(steps):
-        sub_id = step.substrates[0] if step.substrates else None
+        prev_prods = set(steps[(k - 1) % n_steps].products) if n_steps >= 2 else set()
+        shared = [s for s in step.substrates if s in prev_prods and s in scheme.structures]
+        sub_id = shared[0] if shared else (step.substrates[0] if step.substrates else None)
         if not sub_id or sub_id not in scheme.structures:
             raise ValueError(f"Catalytic cycle step {k + 1} has no valid substrate structure.")
+        ring_ids.append(sub_id)
+
+    # Prepare one intermediate fragment per step around the ring
+    inter_frags: List[_ResolvedFragment] = []
+    for k, sub_id in enumerate(ring_ids):
         frag = _resolve_structure(
             scheme.structures[sub_id],
             center_x=cx,
@@ -4172,15 +4277,14 @@ def _layout_catalytic_cycle(
         inter_frags.append(frag)
     # A dashed overlay drawn over an intermediate later (its fragment marked in every one) is
     # part of what the arrows and captions must clear.
-    inter_overlays = [scheme.structures[s.substrates[0]].overlays if getattr(scheme.structures[s.substrates[0]],
-                      "overlays", ()) else () for s in steps]
+    inter_overlays = [scheme.structures[sid].overlays if getattr(scheme.structures[sid], "overlays", ()) else () for sid in ring_ids]
     inter_rel = [_overlay_box(frag.atoms, ov, frag.bonds) for frag, ov in zip(inter_frags, inter_overlays)]
 
     pad = 8.0 * gap_scale
     min_arrow_len = 28.0
 
     # Ensure radius is large enough that structures do not overlap and chord arrows fit cleanly
-    for _ in range(12):
+    for _ in range(24):
         angles = [-math.pi / 2.0 + 2.0 * math.pi * k / n_steps for k in range(n_steps)]
         centers = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
         boxes: List[Tuple[float, float, float, float]] = []
@@ -4219,6 +4323,14 @@ def _layout_catalytic_cycle(
         if not any_struct_overlap and arrows_ok:
             break
         radius += 8.0
+
+    # Ensure comfortable top/left canvas margins even after radius growth
+    min_cy_needed = radius + (115.0 if entry_steps else 70.0)
+    if cy < min_cy_needed:
+        cy = min_cy_needed
+    min_cx_needed = radius + 90.0
+    if cx < min_cx_needed:
+        cx = min_cx_needed
 
     xml_parts: List[str] = []
     placed_boxes: List[Tuple[float, float, float, float]] = []
@@ -4322,6 +4434,23 @@ def _layout_catalytic_cycle(
         placed_boxes.append(abox)
         lowest_y = max(lowest_y, abox[3])
 
+    # 2a-pre. Reserve and emit optional centered annotation inside the catalytic cycle ring BEFORE
+    # placing interior below_lines so step captions never collide with cycle_center_text.
+    center_lines = [normalize_condition_text(str(t)) for t in (getattr(scheme, "cycle_center_text", None) or []) if str(t).strip()]
+    if center_lines:
+        block_h = (len(center_lines) - 1) * _LINE_ADVANCE
+        c_y0 = cy - block_h / 2.0 + _CAP_HEIGHT / 2.0
+        c_w = _estimate_text_width(center_lines)
+        c_box = (
+            cx - c_w / 2.0 - 4.0,
+            c_y0 - _CAP_HEIGHT - 4.0,
+            cx + c_w / 2.0 + 4.0,
+            c_y0 + block_h + _DESCENT + 4.0,
+        )
+        placed_boxes.append(c_box)
+        c_xml, _ = _build_text_element(center_lines, cx, c_y0, ids, use_formatting=True)
+        xml_parts.append(c_xml)
+
     # 2a. Each step's name and conditions go against the middle of its own arc, outside the
     # circle, before anything entering or leaving is placed (P23): placed after those species,
     # a name was pushed out past them.
@@ -4392,6 +4521,185 @@ def _layout_catalytic_cycle(
                 lowest_y = max(lowest_y, tbox[3])
         above_of[k], below_of[k] = above_ids, below_ids
 
+    # 2a-post. Place pre-catalyst entry steps and off-cycle branches BEFORE side connectors (2b)
+    # so entering/leaving species and curved arcs automatically steer clear of entry arrows & labels.
+    ring_id_to_index = {ring_ids[k]: k for k in range(n_steps)}
+    entry_metadata: List[Dict[str, Any]] = []
+    for estep in entry_steps + off_cycle_steps:
+        is_off = getattr(estep, "off_cycle", False) and not getattr(estep, "entry", False)
+        if is_off:
+            target_id = next((s for s in estep.substrates if s in ring_id_to_index), None)
+            branch_id = next((p for p in estep.products if p in scheme.structures and p != target_id), None)
+            co_ids = [s for s in estep.substrates if s != target_id]
+        else:
+            branch_id = estep.substrates[0] if estep.substrates else None
+            target_id = next((p for p in estep.products if p in ring_id_to_index), None)
+            co_ids = list(estep.substrates[1:])
+        if not branch_id or branch_id not in scheme.structures or target_id not in ring_id_to_index:
+            continue
+        tk = ring_id_to_index[target_id]
+        tbox = final_boxes[tk]
+        tx_center, ty_center = centers[tk]
+        ang_b = angles[tk]
+        rx_b, ry_b = math.cos(ang_b), math.sin(ang_b)
+        branch_arrow_len = 42.0
+        b_frag = _resolve_structure(
+            scheme.structures[branch_id],
+            center_x=tx_center + rx_b * 80.0,
+            center_y=ty_center + ry_b * 80.0,
+            source_data=source_data,
+            reference_mol=reference_mol,
+        )
+        if b_frag is None:
+            continue
+        bw, bh_f = _bbox_width(b_frag.bbox), _bbox_height(b_frag.bbox)
+        lbl_h = 16.0 if b_frag.ref.label else 0.0
+        t_exit_t = _ray_box_exit_t(tx_center, ty_center, rx_b * 100.0, ry_b * 100.0, tbox, 6.0) * 100.0
+        b_half_proj = abs(rx_b) * (bw / 2.0 + 6.0) + abs(ry_b) * (bh_f / 2.0 + (lbl_h if ry_b < -0.5 else 0.0) + 6.0)
+        b_dist = t_exit_t + branch_arrow_len + b_half_proj
+        bx_c, by_c = tx_center + rx_b * b_dist, ty_center + ry_b * b_dist
+        for extra_d in range(0, 140, 8):
+            cand_x, cand_y = tx_center + rx_b * (b_dist + extra_d), ty_center + ry_b * (b_dist + extra_d)
+            cand_box = (cand_x - bw / 2.0 - 4.0, cand_y - bh_f / 2.0 - 4.0, cand_x + bw / 2.0 + 4.0, cand_y + bh_f / 2.0 + lbl_h + 4.0)
+            if not any(_boxes_overlap(cand_box, ob) for ob in placed_boxes):
+                bx_c, by_c = cand_x, cand_y
+                break
+        _shift_atoms(b_frag.atoms, bx_c - b_frag.cx, by_c - b_frag.cy)
+        b_frag.bbox = _fragment_bbox(b_frag.atoms)
+        b_frag.cx, b_frag.cy = _bbox_center(b_frag.bbox)
+        b_xml, _, b_fid = _build_resolved_fragment(b_frag, ids)
+        xml_parts.append(b_xml)
+        b_y2 = b_frag.bbox[3]
+        if b_frag.ref.label:
+            lbl_y = b_frag.bbox[3] + 14.0
+            lbl_xml, _ = _build_label_element(b_frag.ref.label, b_frag.cx, lbl_y, ids)
+            xml_parts.append(lbl_xml)
+            b_y2 = lbl_y + _DESCENT
+        bbox_placed = (b_frag.bbox[0] - 2.0, b_frag.bbox[1] - 2.0, b_frag.bbox[2] + 2.0, b_y2 + 2.0)
+        placed_boxes.append(bbox_placed)
+        name_boxes.append(bbox_placed)
+        lowest_y = max(lowest_y, b_y2)
+
+        if abs(rx_b) < 0.15 and ry_b < -0.5:
+            ax_ring, ay_ring = tx_center, tbox[1] - 6.0
+            ax_br, ay_br = tx_center, b_y2 + 6.0
+            if ay_ring - ay_br < 20.0:
+                ay_br = ay_ring - 20.0
+        else:
+            ax_ring = tx_center + rx_b * t_exit_t
+            ay_ring = ty_center + ry_b * t_exit_t
+            b_in_t = _ray_box_exit_t(b_frag.cx, b_frag.cy, -rx_b * 100.0, -ry_b * 100.0, bbox_placed, 4.0) * 100.0
+            ax_br = b_frag.cx - rx_b * b_in_t
+            ay_br = b_frag.cy - ry_b * b_in_t
+
+        if is_off:
+            a_tail_x, a_tail_y, a_head_x, a_head_y = ax_ring, ay_ring, ax_br, ay_br
+        else:
+            a_tail_x, a_tail_y, a_head_x, a_head_y = ax_br, ay_br, ax_ring, ay_ring
+        earrow_xml, earrow_id = _build_arrow(
+            a_tail_x, a_tail_y, a_head_x, a_head_y, ids,
+            dashed=(estep.arrow_style == "dashed"),
+            kind=_arrow_kind(estep.arrow_style),
+        )
+        xml_parts.append(earrow_xml)
+        arr_box = (min(a_tail_x, a_head_x) - 3.0, min(a_tail_y, a_head_y) - 3.0,
+                   max(a_tail_x, a_head_x) + 3.0, max(a_tail_y, a_head_y) + 3.0)
+        placed_boxes.append(arr_box)
+        name_boxes.append(arr_box)
+        xmid, ymid = (a_tail_x + a_head_x) / 2.0, (a_tail_y + a_head_y) / 2.0
+        adx, ady = a_head_x - a_tail_x, a_head_y - a_tail_y
+        alen = math.hypot(adx, ady) or 1.0
+        nx_b, ny_b = -ady / alen, adx / alen
+        e_above_ids: List[int] = []
+        e_below_ids: List[int] = []
+        e_above_w = 0.0
+        if estep.above_arrow and estep.above_arrow.text:
+            e_lines = [normalize_condition_text(r) for r in estep.above_arrow.text]
+            bh = (len(e_lines) - 1) * _LINE_ADVANCE
+            e_above_w = _estimate_text_width(e_lines)
+            if abs(rx_b) < 0.15 and ry_b < -0.5:
+                tx_a, ty_a = xmid + 8.0, ymid - bh / 2.0 + _CAP_HEIGHT / 2.0
+                t_xml, t_id = _build_text_element(e_lines, tx_a, ty_a, ids, justification="Left", use_formatting=True)
+                tb_a = (tx_a - 2.0, ty_a - _CAP_HEIGHT - 2.0, tx_a + e_above_w + 4.0, ty_a + bh + _DESCENT + 2.0)
+            else:
+                just_a = "Left" if nx_b > 0.25 else ("Right" if nx_b < -0.25 else "Center")
+                tx_a, ty_a = xmid + nx_b * 10.0, ymid + ny_b * 10.0 - bh / 2.0 + _CAP_HEIGHT / 2.0
+                t_xml, t_id = _build_text_element(e_lines, tx_a, ty_a, ids, justification=just_a, use_formatting=True)
+                if just_a == "Left":
+                    tb_a = (tx_a - 2.0, ty_a - _CAP_HEIGHT - 2.0, tx_a + e_above_w + 4.0, ty_a + bh + _DESCENT + 2.0)
+                elif just_a == "Right":
+                    tb_a = (tx_a - e_above_w - 4.0, ty_a - _CAP_HEIGHT - 2.0, tx_a + 2.0, ty_a + bh + _DESCENT + 2.0)
+                else:
+                    tb_a = (tx_a - e_above_w / 2.0 - 2.0, ty_a - _CAP_HEIGHT - 2.0, tx_a + e_above_w / 2.0 + 2.0, ty_a + bh + _DESCENT + 2.0)
+            xml_parts.append(t_xml)
+            placed_boxes.append(tb_a)
+            name_boxes.append(tb_a)
+            e_above_ids.append(t_id)
+        if estep.below_arrow and estep.below_arrow.text:
+            e_lines = [normalize_condition_text(r) for r in estep.below_arrow.text]
+            bh = (len(e_lines) - 1) * _LINE_ADVANCE
+            e_below_w = _estimate_text_width(e_lines)
+            if abs(rx_b) < 0.15 and ry_b < -0.5:
+                tx_b, ty_b = xmid - 8.0, ymid - bh / 2.0 + _CAP_HEIGHT / 2.0
+                t_xml, t_id = _build_text_element(e_lines, tx_b, ty_b, ids, justification="Right", use_formatting=True)
+                tb_b = (tx_b - e_below_w - 4.0, ty_b - _CAP_HEIGHT - 2.0, tx_b + 2.0, ty_b + bh + _DESCENT + 2.0)
+            else:
+                just_b = "Left" if -nx_b > 0.25 else ("Right" if -nx_b < -0.25 else "Center")
+                tx_b, ty_b = xmid - nx_b * 10.0, ymid - ny_b * 10.0 - bh / 2.0 + _CAP_HEIGHT / 2.0
+                t_xml, t_id = _build_text_element(e_lines, tx_b, ty_b, ids, justification=just_b, use_formatting=True)
+                if just_b == "Left":
+                    tb_b = (tx_b - 2.0, ty_b - _CAP_HEIGHT - 2.0, tx_b + e_below_w + 4.0, ty_b + bh + _DESCENT + 2.0)
+                elif just_b == "Right":
+                    tb_b = (tx_b - e_below_w - 4.0, ty_b - _CAP_HEIGHT - 2.0, tx_b + 2.0, ty_b + bh + _DESCENT + 2.0)
+                else:
+                    tb_b = (tx_b - e_below_w / 2.0 - 2.0, ty_b - _CAP_HEIGHT - 2.0, tx_b + e_below_w / 2.0 + 2.0, ty_b + bh + _DESCENT + 2.0)
+            xml_parts.append(t_xml)
+            placed_boxes.append(tb_b)
+            name_boxes.append(tb_b)
+            e_below_ids.append(t_id)
+        co_fids: List[int] = []
+        for idx_co, co_id in enumerate(co_ids):
+            co_struct = scheme.structures.get(co_id)
+            if co_struct is None:
+                continue
+            co_frag = _resolve_structure(
+                co_struct,
+                center_x=xmid + max(54.0, e_above_w + 26.0) + 48.0 * idx_co,
+                center_y=ymid - 6.0,
+                source_data=source_data,
+                reference_mol=reference_mol,
+            )
+            if co_frag is None:
+                continue
+            co_cx = xmid + max(38.0, e_above_w + 18.0) + _bbox_width(co_frag.bbox) / 2.0 + 48.0 * idx_co
+            _shift_atoms(co_frag.atoms, co_cx - co_frag.cx, (ymid - 6.0) - co_frag.cy)
+            co_frag.bbox = _fragment_bbox(co_frag.atoms)
+            co_frag.cx, co_frag.cy = _bbox_center(co_frag.bbox)
+            co_xml, _, co_fid = _build_resolved_fragment(co_frag, ids)
+            xml_parts.append(co_xml)
+            co_y2 = co_frag.bbox[3]
+            if co_frag.ref.label:
+                cl_xml, _ = _build_label_element(co_frag.ref.label, co_frag.cx, co_frag.bbox[3] + 14.0, ids)
+                xml_parts.append(cl_xml)
+                co_y2 = co_frag.bbox[3] + 14.0 + _DESCENT
+            cbox = (co_frag.bbox[0] - 2.0, co_frag.bbox[1] - 2.0, co_frag.bbox[2] + 2.0, co_y2 + 2.0)
+            placed_boxes.append(cbox)
+            name_boxes.append(cbox)
+            co_end = _connector_near_end(co_frag.atoms, (xmid, ymid))
+            if connector_style == "curved":
+                c_xml, _ = _build_cycle_connector_arc(co_end, (xmid, ymid), (adx / alen, ady / alen), True, ids)
+            else:
+                c_xml, _ = _build_arrow(co_end[0], co_end[1], xmid, ymid, ids)
+            xml_parts.append(c_xml)
+            co_fids.append(co_fid)
+        entry_metadata.append({
+            "reactant_ids": ([frag_ids[tk]] + co_fids) if is_off else ([b_fid] + co_fids),
+            "product_ids": [b_fid] if is_off else [frag_ids[tk]],
+            "arrow_id": earrow_id,
+            "above_ids": e_above_ids,
+            "below_ids": e_below_ids,
+        })
+
     # 2b. Place entering reactants and departing products on radial connectors.
     # The ring intermediate drawn after step k is steps[k+1].substrates[0]; any other
     # species listed for the step enters or leaves the cycle there. Without this the
@@ -4402,90 +4710,122 @@ def _layout_catalytic_cycle(
     cycle_warnings: List[str] = []
     for k, step in enumerate(steps):
         nk = (k + 1) % n_steps
-        ring_here = step.substrates[0] if step.substrates else None
-        ring_next = steps[nk].substrates[0] if steps[nk].substrates else None
-        entering = [s for s in step.substrates[1:] if s != ring_here]
+        ring_here = ring_ids[k]
+        ring_next = ring_ids[nk]
+        entering = [s for s in step.substrates if s != ring_here]
         leaving = [p for p in step.products if p != ring_next]
-        if not entering and not leaving:
+        enter_texts = [normalize_condition_text(str(t)) for t in (getattr(step, "enter_text", None) or []) if str(t).strip()]
+        leave_texts = [normalize_condition_text(str(t)) for t in (getattr(step, "leave_text", None) or []) if str(t).strip()]
+        if not entering and not leaving and not enter_texts and not leave_texts:
             continue
 
         tx, ty, hx, hy, _aid = arrow_records[k]
-        mx_, my_ = _along(arrow_paths[k], 0.5)
-        rx_, ry_ = mx_ - cx, my_ - cy
-        r_norm = math.hypot(rx_, ry_) or 1.0
-        rx_, ry_ = rx_ / r_norm, ry_ / r_norm
 
         for kind, sids in (("in", entering), ("out", leaving)):
+            n_kind = len(sids)
             for j, sid in enumerate(sids):
                 struct = scheme.structures.get(sid)
                 if struct is None:
                     continue
-                # stagger along the chord so an entering and a leaving species
-                # belonging to the same step do not land on top of each other
-                frac = 0.16 if kind == "in" else 0.84
-                ax, ay = _along(arrow_paths[k], frac)
-                # Out along the radius through the arrow's own end on the arc, so the arrow
-                # runs straight in and leaves the step's name, by the arc's middle, alone.
-                sx, sy = ax - cx, ay - cy
-                s_norm = math.hypot(sx, sy) or 1.0
-                sx, sy = sx / s_norm, sy / s_norm
-                dist = radius * 0.48 + 34.0 + 30.0 * j
-                px_ = ax + sx * dist
-                py_ = ay + sy * dist
+                # Stagger along the arc AND fan the outward ray when multiple species share one
+                # step so species 2's connector never cuts through species 1 or a wide step name.
+                if n_kind == 1:
+                    frac_list = [0.16, 0.26, 0.34] if kind == "in" else [0.84, 0.74, 0.66]
+                    fan_rad = 0.0
+                else:
+                    if kind == "in":
+                        base_f = 0.14 + 0.20 * (j / (n_kind - 1))
+                        # If no leaving species occupy the far end of the arc, allow flanking the step name
+                        frac_list = [base_f, 0.84, 0.10, 0.72] if not leaving else [base_f, 0.10, 0.28]
+                    else:
+                        base_f = 0.66 + 0.20 * (j / (n_kind - 1))
+                        frac_list = [base_f, 0.16, 0.90, 0.28] if not entering else [base_f, 0.90, 0.72]
+                    fan_rad = math.radians((j - (n_kind - 1) / 2.0) * 24.0)
 
                 frag = _resolve_structure(
                     struct,
-                    center_x=px_,
-                    center_y=py_,
+                    center_x=cx,
+                    center_y=cy,
                     source_data=source_data,
                     reference_mol=reference_mol,
                 )
                 if frag is None:
                     continue
-                _shift_atoms(frag.atoms, px_ - frag.cx, py_ - frag.cy)
-                frag.bbox = _fragment_bbox(frag.atoms)
-                frag.cx, frag.cy = _bbox_center(frag.bbox)
                 ring = _overlay_box(frag.atoms, getattr(struct, "overlays", ()), frag.bonds)
-                # The number goes on the side away from the arc, so the connector (which leaves
-                # the atom nearest the arc) never runs through it.
-                label_above = ay > frag.cy
-                if not frag.ref.label:
-                    label_dy = None
-                elif label_above:
-                    label_dy = min(frag.bbox[1], ring[1] if ring else frag.bbox[1]) - 6.0 - frag.cy
-                else:
-                    label_dy = max(frag.bbox[3], ring[3] if ring else frag.bbox[3]) + 14.0 - frag.cy
-                top = (frag.cy + label_dy - _CAP_HEIGHT) if label_above and label_dy is not None else frag.bbox[1]
-                bottom = (frag.cy + label_dy + _DESCENT) if label_dy is not None and not label_above else frag.bbox[3]
-                base_box = _union_box((frag.bbox[0] - 2.0, top - 2.0, frag.bbox[2] + 2.0, bottom + 2.0), ring)
-
-                # Out along the radius until the species clears everything already placed by
-                # the P1 gap, its arrow is long enough to read, and that arrow crosses no name
-                # or structure (P23: the leaving biaryl's arrow had shrunk to a stub).
                 blockers = name_boxes + side_boxes + [tuple(b) for b in final_boxes]
-                shift, fallback = None, None
-                for trial in [float(e) for e in range(0, 241, 3)]:
-                    ox, oy = sx * trial, sy * trial
-                    fbox = (base_box[0] + ox, base_box[1] + oy, base_box[2] + ox, base_box[3] + oy)
-                    grown = (fbox[0] - _SIDE_GAP, fbox[1] - _SIDE_GAP, fbox[2] + _SIDE_GAP, fbox[3] + _SIDE_GAP)
-                    if any(_boxes_overlap(grown, ob) for ob in placed_boxes):
-                        continue
-                    if fallback is None:
-                        fallback = trial   # clear of everything, its arrow not yet checked
-                    ex, ey = _connector_near_end(frag.atoms, (ax, ay), ox, oy)
-                    if math.dist((ex, ey), (ax, ay)) < CYCLE_CONNECTOR_MIN:
-                        continue
-                    if any(_segment_hits_box((ex, ey), (ax, ay), ob) for ob in blockers):
-                        continue
-                    shift = trial
-                    break
-                if shift is None:
-                    # Nothing within reach keeps the arrow clear too: take the nearest spot that
-                    # keeps the species itself clear, and say so.
-                    shift = fallback if fallback is not None else 0.0
+                chosen: Optional[Tuple[float, float, float, float, float, float, float, bool, Optional[float]]] = None
+                fallback_choice = None
+                angle_trials = (0.0, 0.25, -0.25, 0.45, -0.45) if n_kind > 1 else (0.0, 0.22, -0.22)
+                for frac in frac_list:
+                    ax, ay = _along(arrow_paths[k], frac)
+                    sx0, sy0 = ax - cx, ay - cy
+                    s_norm = math.hypot(sx0, sy0) or 1.0
+                    sx0, sy0 = sx0 / s_norm, sy0 / s_norm
+                    cf, sf = math.cos(fan_rad), math.sin(fan_rad)
+                    sx, sy = sx0 * cf - sy0 * sf, sx0 * sf + sy0 * cf
+                    dist = radius * 0.48 + 34.0 + 18.0 * j
+                    px_, py_ = ax + sx * dist, ay + sy * dist
+                    arc_tan_k = (-sy0, sx0)  # clockwise unit tangent on the cycle circle (y-down)
+                    label_above = ay > py_
+                    if not frag.ref.label:
+                        label_dy = None
+                    elif label_above:
+                        label_dy = min(frag.bbox[1], ring[1] if ring else frag.bbox[1]) - 6.0 - frag.cy
+                    else:
+                        label_dy = max(frag.bbox[3], ring[3] if ring else frag.bbox[3]) + 14.0 - frag.cy
+                    top = (frag.cy + label_dy - _CAP_HEIGHT) if label_above and label_dy is not None else frag.bbox[1]
+                    bottom = (frag.cy + label_dy + _DESCENT) if label_dy is not None and not label_above else frag.bbox[3]
+                    base_box = _union_box((frag.bbox[0] - 2.0, top - 2.0, frag.bbox[2] + 2.0, bottom + 2.0), ring)
+                    for ang_off in angle_trials:
+                        ca, sa = math.cos(ang_off), math.sin(ang_off)
+                        rx_t, ry_t = sx * ca - sy * sa, sx * sa + sy * ca
+                        for trial in [float(e) for e in range(0, 241, 4)]:
+                            ox = (ax + rx_t * (dist + trial)) - frag.cx
+                            oy = (ay + ry_t * (dist + trial)) - frag.cy
+                            fbox = (base_box[0] + ox, base_box[1] + oy, base_box[2] + ox, base_box[3] + oy)
+                            grown = (fbox[0] - _SIDE_GAP, fbox[1] - _SIDE_GAP, fbox[2] + _SIDE_GAP, fbox[3] + _SIDE_GAP)
+                            if any(_boxes_overlap(grown, ob) for ob in placed_boxes):
+                                continue
+                            if fallback_choice is None:
+                                fallback_choice = (ox, oy, ax, ay, sx0, sy0, label_above, label_dy)
+                            ex, ey = _connector_near_end(frag.atoms, (ax, ay), ox, oy)
+                            if math.dist((ex, ey), (ax, ay)) < CYCLE_CONNECTOR_MIN:
+                                continue
+                            if connector_style == "curved":
+                                c_pts = (
+                                    _sample_connector_arc((ex, ey), (ax, ay), arc_tan_k, True, steps=6)
+                                    if kind == "in"
+                                    else _sample_connector_arc((ax, ay), (ex, ey), arc_tan_k, False, steps=6)
+                                )
+                                hit = any(
+                                    _segment_hits_box(c_pts[p_i], c_pts[p_i + 1], ob)
+                                    for p_i in range(len(c_pts) - 1)
+                                    for ob in blockers
+                                )
+                            else:
+                                hit = any(_segment_hits_box((ex, ey), (ax, ay), ob) for ob in blockers)
+                            if hit:
+                                continue
+                            chosen = (ox, oy, ax, ay, sx0, sy0, label_above, label_dy)
+                            break
+                        if chosen is not None:
+                            break
+                    if chosen is not None:
+                        break
+                if chosen is None:
+                    if fallback_choice is not None:
+                        chosen = fallback_choice
+                    else:
+                        ax, ay = _along(arrow_paths[k], frac_list[0])
+                        sx0, sy0 = ax - cx, ay - cy
+                        s_norm = math.hypot(sx0, sy0) or 1.0
+                        sx0, sy0 = sx0 / s_norm, sy0 / s_norm
+                        chosen = ((ax + sx0 * (radius * 0.48 + 34.0)) - frag.cx,
+                                  (ay + sy0 * (radius * 0.48 + 34.0)) - frag.cy,
+                                  ax, ay, sx0, sy0, ay > cy, None)
                     cycle_warnings.append(f"the arrow of {sid} crosses a name or structure; "
                                           "there was no clear place for it near its step")
-                ox, oy = sx * shift, sy * shift
+                ox, oy, ax, ay, sx0, sy0, label_above, label_dy = chosen
                 _shift_atoms(frag.atoms, ox, oy)
                 frag.bbox = _fragment_bbox(frag.atoms)
                 frag.cx, frag.cy = _bbox_center(frag.bbox)
@@ -4511,140 +4851,84 @@ def _layout_catalytic_cycle(
                 # connector arrow between the species and its arc, from its nearest atom
                 ex, ey = _connector_near_end(frag.atoms, (ax, ay))
                 if connector_style == "curved":
-                    arc_tan = (-sy, sx)  # clockwise unit tangent on the cycle circle (y-down)
+                    arc_tan = (-sy0, sx0)  # clockwise unit tangent on the cycle circle (y-down)
                     if kind == "in":
                         conn_xml, conn_id = _build_cycle_connector_arc((ex, ey), (ax, ay), arc_tan, True, ids)
+                        arc_pts = _sample_connector_arc((ex, ey), (ax, ay), arc_tan, True, steps=6)
                     else:
                         conn_xml, conn_id = _build_cycle_connector_arc((ax, ay), (ex, ey), arc_tan, False, ids)
+                        arc_pts = _sample_connector_arc((ax, ay), (ex, ey), arc_tan, False, steps=6)
+                    placed_boxes.append((
+                        min(p[0] for p in arc_pts) - 2.0, min(p[1] for p in arc_pts) - 2.0,
+                        max(p[0] for p in arc_pts) + 2.0, max(p[1] for p in arc_pts) + 2.0,
+                    ))
                 elif kind == "in":
                     conn_xml, conn_id = _build_arrow(ex, ey, ax, ay, ids)
+                    placed_boxes.append((min(ex, ax) - 1.5, min(ey, ay) - 3.0, max(ex, ax) + 1.5, max(ey, ay) + 3.0))
                 else:
                     conn_xml, conn_id = _build_arrow(ax, ay, ex, ey, ids)
+                    placed_boxes.append((min(ex, ax) - 1.5, min(ey, ay) - 3.0, max(ex, ax) + 1.5, max(ey, ay) + 3.0))
                 xml_parts.append(conn_xml)
-                placed_boxes.append(
-                    (min(ex, ax) - 1.5, min(ey, ay) - 3.0, max(ex, ax) + 1.5, max(ey, ay) + 3.0)
-                )
 
                 if kind == "in":
                     extra_in.setdefault(k, []).append(fid)
                 else:
                     extra_out.setdefault(k, []).append(fid)
 
-    # 2c. Optional centered annotation inside the catalytic cycle ring
-    center_lines = [normalize_condition_text(str(t)) for t in (getattr(scheme, "cycle_center_text", None) or []) if str(t).strip()]
-    if center_lines:
-        block_h = (len(center_lines) - 1) * _LINE_ADVANCE
-        c_xml, _ = _build_text_element(
-            center_lines, cx, cy - block_h / 2.0 + _CAP_HEIGHT / 2.0, ids, use_formatting=True
-        )
-        xml_parts.append(c_xml)
-
-    # 2d. Optional pre-catalyst entry steps feeding vertically into a ring intermediate (12 o'clock)
-    ring_id_to_index = {
-        steps[k].substrates[0]: k for k in range(n_steps) if steps[k].substrates
-    }
-    entry_metadata: List[Dict[str, Any]] = []
-    for estep in entry_steps:
-        pre_id = estep.substrates[0] if estep.substrates else None
-        target_id = estep.products[0] if estep.products else None
-        if not pre_id or pre_id not in scheme.structures or target_id not in ring_id_to_index:
-            continue
-        tk = ring_id_to_index[target_id]
-        tbox = final_boxes[tk]
-        tx_center = centers[tk][0]
-        entry_arrow_len = 42.0
-        pre_frag = _resolve_structure(
-            scheme.structures[pre_id],
-            center_x=tx_center,
-            center_y=tbox[1] - entry_arrow_len - 30.0,
-            source_data=source_data,
-            reference_mol=reference_mol,
-        )
-        if pre_frag is None:
-            continue
-        pre_h = _bbox_height(pre_frag.bbox)
-        lbl_h = 16.0 if pre_frag.ref.label else 0.0
-        pre_cy = tbox[1] - 8.0 - entry_arrow_len - 8.0 - lbl_h - pre_h / 2.0
-        _shift_atoms(pre_frag.atoms, tx_center - pre_frag.cx, pre_cy - pre_frag.cy)
-        pre_frag.bbox = _fragment_bbox(pre_frag.atoms)
-        pre_frag.cx, pre_frag.cy = _bbox_center(pre_frag.bbox)
-        pre_xml, _, pre_fid = _build_resolved_fragment(pre_frag, ids)
-        xml_parts.append(pre_xml)
-        y_tail = pre_frag.bbox[3] + 6.0
-        if pre_frag.ref.label:
-            lbl_y = pre_frag.bbox[3] + 14.0
-            lbl_xml, _ = _build_label_element(pre_frag.ref.label, pre_frag.cx, lbl_y, ids)
-            xml_parts.append(lbl_xml)
-            y_tail = lbl_y + 6.0
-        y_head = tbox[1] - 6.0
-        if y_head - y_tail < 20.0:
-            shift_up = 20.0 - (y_head - y_tail)
-            y_tail -= shift_up
-        earrow_xml, earrow_id = _build_arrow(
-            tx_center, y_tail, tx_center, y_head, ids,
-            dashed=(estep.arrow_style == "dashed"),
-            kind=_arrow_kind(estep.arrow_style),
-        )
-        xml_parts.append(earrow_xml)
-        ymid = (y_tail + y_head) / 2.0
-        e_above_ids: List[int] = []
-        e_below_ids: List[int] = []
-        if estep.above_arrow and estep.above_arrow.text:
-            e_lines = [normalize_condition_text(r) for r in estep.above_arrow.text]
-            bh = (len(e_lines) - 1) * _LINE_ADVANCE
-            t_xml, t_id = _build_text_element(
-                e_lines, tx_center + 8.0, ymid - bh / 2.0 + _CAP_HEIGHT / 2.0,
-                ids, justification="Left", use_formatting=True,
-            )
-            xml_parts.append(t_xml)
-            e_above_ids.append(t_id)
-        if estep.below_arrow and estep.below_arrow.text:
-            e_lines = [normalize_condition_text(r) for r in estep.below_arrow.text]
-            bh = (len(e_lines) - 1) * _LINE_ADVANCE
-            t_xml, t_id = _build_text_element(
-                e_lines, tx_center - 8.0, ymid - bh / 2.0 + _CAP_HEIGHT / 2.0,
-                ids, justification="Right", use_formatting=True,
-            )
-            xml_parts.append(t_xml)
-            e_below_ids.append(t_id)
-        # Optional co-reagent entering the pre-catalyst activation arrow from the right
-        co_fids: List[int] = []
-        for idx_co, co_id in enumerate(estep.substrates[1:]):
-            co_struct = scheme.structures.get(co_id)
-            if co_struct is None:
-                continue
-            co_frag = _resolve_structure(
-                co_struct,
-                center_x=tx_center + 54.0 + 48.0 * idx_co,
-                center_y=ymid - 6.0,
-                source_data=source_data,
-                reference_mol=reference_mol,
-            )
-            if co_frag is None:
-                continue
-            co_cx = tx_center + 38.0 + _bbox_width(co_frag.bbox) / 2.0 + 48.0 * idx_co
-            _shift_atoms(co_frag.atoms, co_cx - co_frag.cx, (ymid - 6.0) - co_frag.cy)
-            co_frag.bbox = _fragment_bbox(co_frag.atoms)
-            co_frag.cx, co_frag.cy = _bbox_center(co_frag.bbox)
-            co_xml, _, co_fid = _build_resolved_fragment(co_frag, ids)
-            xml_parts.append(co_xml)
-            if co_frag.ref.label:
-                cl_xml, _ = _build_label_element(co_frag.ref.label, co_frag.cx, co_frag.bbox[3] + 14.0, ids)
-                xml_parts.append(cl_xml)
-            co_end = _connector_near_end(co_frag.atoms, (tx_center, ymid))
-            if connector_style == "curved":
-                c_xml, _ = _build_cycle_connector_arc(co_end, (tx_center, ymid), (0.0, 1.0), True, ids)
-            else:
-                c_xml, _ = _build_arrow(co_end[0], co_end[1], tx_center, ymid, ids)
-            xml_parts.append(c_xml)
-            co_fids.append(co_fid)
-        entry_metadata.append({
-            "reactant_ids": [pre_fid] + co_fids,
-            "product_ids": [frag_ids[tk]],
-            "arrow_id": earrow_id,
-            "above_ids": e_above_ids,
-            "below_ids": e_below_ids,
-        })
+        # Text-only peel-in / peel-out curved arrows (e.g. enter_text=["Ar-Br"], leave_text=["-e-"])
+        for kind, tlist in (("in", enter_texts), ("out", leave_texts)):
+            n_t = len(tlist)
+            for j, txt in enumerate(tlist):
+                if n_t == 1:
+                    frac = 0.22 if kind == "in" else 0.78
+                    fan_rad = 0.0
+                else:
+                    frac = (0.14 + 0.22 * (j / (n_t - 1))) if kind == "in" else (0.64 + 0.22 * (j / (n_t - 1)))
+                    fan_rad = math.radians((j - (n_t - 1) / 2.0) * 26.0)
+                ax, ay = _along(arrow_paths[k], frac)
+                sx0, sy0 = ax - cx, ay - cy
+                s_norm = math.hypot(sx0, sy0) or 1.0
+                sx0, sy0 = sx0 / s_norm, sy0 / s_norm
+                cf, sf = math.cos(fan_rad), math.sin(fan_rad)
+                sx, sy = sx0 * cf - sy0 * sf, sx0 * sf + sy0 * cf
+                tw = max(_estimate_text_width([txt]), 14.0)
+                th = _CAP_HEIGHT + _DESCENT
+                t_chosen = None
+                for ang_off in (0.0, 0.22, -0.22, 0.42, -0.42):
+                    ca, sa = math.cos(ang_off), math.sin(ang_off)
+                    rx_t, ry_t = sx * ca - sy * sa, sx * sa + sy * ca
+                    for dist_t in range(30, 145, 5):
+                        lx = ax + rx_t * dist_t
+                        ly = ay + ry_t * dist_t
+                        tbox = (lx - tw / 2.0 - 3.0, ly - _CAP_HEIGHT - 2.0, lx + tw / 2.0 + 3.0, ly + _DESCENT + 2.0)
+                        if not any(_boxes_overlap(tbox, ob) for ob in placed_boxes):
+                            t_chosen = (lx, ly, tbox, rx_t, ry_t)
+                            break
+                    if t_chosen is not None:
+                        break
+                if t_chosen is None:
+                    lx, ly = ax + sx * 42.0, ay + sy * 42.0
+                    tbox = (lx - tw / 2.0 - 3.0, ly - _CAP_HEIGHT - 2.0, lx + tw / 2.0 + 3.0, ly + _DESCENT + 2.0)
+                    rx_t, ry_t = sx, sy
+                else:
+                    lx, ly, tbox, rx_t, ry_t = t_chosen
+                tx_xml, _ = _build_text_element([txt], lx, ly + _CAP_HEIGHT / 2.0 - 1.0, ids, justification="Center", use_formatting=True)
+                xml_parts.append(tx_xml)
+                placed_boxes.append(tbox)
+                lowest_y = max(lowest_y, tbox[3])
+                # Connector endpoint clipped just outside the text box along the ray toward the arc
+                edge_pad = max(tw / 2.0 * abs(rx_t), (th / 2.0) * abs(ry_t)) + 4.0
+                ex, ey = lx - rx_t * edge_pad, ly - ry_t * edge_pad
+                arc_tan = (-sy0, sx0)
+                if connector_style == "curved":
+                    conn_xml, _ = (
+                        _build_cycle_connector_arc((ex, ey), (ax, ay), arc_tan, True, ids)
+                        if kind == "in"
+                        else _build_cycle_connector_arc((ax, ay), (ex, ey), arc_tan, False, ids)
+                    )
+                else:
+                    conn_xml, _ = _build_arrow(ex, ey, ax, ay, ids) if kind == "in" else _build_arrow(ax, ay, ex, ey, ids)
+                xml_parts.append(conn_xml)
 
     # 3. The steps, with what each reads from and writes to
     step_metadata: List[Dict[str, Any]] = list(entry_metadata)

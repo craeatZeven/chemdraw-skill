@@ -20,16 +20,28 @@ from xml.sax.saxutils import escape as xml_escape
 
 _SIMPLE_ELEMENTS: dict[str, int] = {
     "H": 1,
+    "Li": 3,
     "B": 5,
     "C": 6,
     "N": 7,
     "O": 8,
     "F": 9,
+    "Na": 11,
+    "Mg": 12,
+    "Al": 13,
     "Si": 14,
     "P": 15,
     "S": 16,
     "Cl": 17,
+    "K": 19,
+    "Ti": 22,
+    "Fe": 26,
+    "Ni": 28,
+    "Cu": 29,
+    "Zn": 30,
     "Br": 35,
+    "Pd": 46,
+    "Sn": 50,
     "I": 53,
 }
 
@@ -244,6 +256,10 @@ def _build_fragment_and_cdxml(
         if display:
             attrs.append(f'Display="{display}"')
 
+        display2 = b.get("display2")
+        if display2:
+            attrs.append(f'Display2="{display2}"')
+
         crossing = b.get("crossing_bonds") or []
         if crossing:
             crossed_xml_ids = " ".join(str(bond_id_map[int(c)]) for c in crossing if int(c) in bond_id_map)
@@ -446,6 +462,315 @@ def chair_cyclohexane(
         "template": "chair",
         "conformation": "chair2" if flip else "chair1",
         "flip": bool(flip),
+        "cx": float(cx),
+        "cy": float(cy),
+        "bond_length": L,
+        "ring_coords": ring_coords,
+        "axial_vectors": axial_vectors,
+        "equatorial_vectors": equatorial_vectors,
+        "atoms": atoms,
+        "bonds": bonds,
+        "fragment_xml": fragment_xml,
+        "graphics_xml": [],
+        "cdxml": cdxml,
+    }
+
+
+def boat_cyclohexane(
+    *,
+    flip: bool = False,
+    substituents: Mapping[int, Mapping[str, Any]] | None = None,
+    cx: float = 180.0,
+    cy: float = 160.0,
+    bond_length: float = 14.4,
+) -> dict[str, Any]:
+    """Generate a 6-membered boat cyclohexane conformer with flagpole (ax) and bowsprit (eq) vectors."""
+    L = float(bond_length)
+    sy = -1.0 if flip else 1.0
+
+    rel_coords = [
+        (-1.18 * L, -0.46 * L * sy),  # C1 (left prow / flagpole)
+        (-0.62 * L, +0.40 * L * sy),  # C2 (front-left deck)
+        (+0.38 * L, +0.40 * L * sy),  # C3 (front-right deck)
+        (+1.18 * L, -0.46 * L * sy),  # C4 (right stern / flagpole)
+        (+0.62 * L, +0.02 * L * sy),  # C5 (rear-right deck)
+        (-0.38 * L, +0.02 * L * sy),  # C6 (rear-left deck)
+    ]
+    ring_coords = [(cx + rx, cy + ry) for rx, ry in rel_coords]
+
+    # Flagpole (ax) & bowsprit (eq) at prow/stern (C1, C4); axial & equatorial at deck carbons (C2, C3, C5, C6)
+    axial_vectors: dict[int, tuple[float, float]] = {
+        1: (+0.48 * L, -0.88 * L * sy),
+        2: (0.0, +1.00 * L * sy),
+        3: (0.0, +1.00 * L * sy),
+        4: (-0.48 * L, -0.88 * L * sy),
+        5: (0.0, -0.95 * L * sy),
+        6: (0.0, -0.95 * L * sy),
+    }
+    equatorial_vectors: dict[int, tuple[float, float]] = {
+        1: (-0.94 * L, -0.34 * L * sy),
+        2: (-0.86 * L, +0.50 * L * sy),
+        3: (+0.86 * L, +0.50 * L * sy),
+        4: (+0.94 * L, -0.34 * L * sy),
+        5: (+0.92 * L, -0.38 * L * sy),
+        6: (-0.92 * L, -0.38 * L * sy),
+    }
+
+    atoms: list[dict[str, Any]] = []
+    bonds: list[dict[str, Any]] = []
+    front_carbons = {1, 2, 3, 4}
+    for k, (rx, ry) in enumerate(ring_coords, start=1):
+        atoms.append({"index": k, "symbol": "C", "x": rx, "y": ry, "ring_position": k})
+    for k in range(6):
+        a1, a2 = k + 1, ((k + 1) % 6) + 1
+        bonds.append({
+            "index": k + 1,
+            "atom1": a1,
+            "atom2": a2,
+            "order": 1,
+            "is_ring_bond": True,
+            "crossing_bonds": [],
+            "z": 40 + k if (a1 in front_carbons and a2 in front_carbons) else 20 + k,
+        })
+
+    if substituents:
+        for raw_pos, sub_map in substituents.items():
+            pos = int(raw_pos)
+            if not (1 <= pos <= 6) or not isinstance(sub_map, Mapping):
+                continue
+            rx, ry = ring_coords[pos - 1]
+            for key, vec in (("ax", axial_vectors[pos]), ("axial", axial_vectors[pos]),
+                             ("eq", equatorial_vectors[pos]), ("equatorial", equatorial_vectors[pos])):
+                if key not in sub_map or not sub_map[key]:
+                    continue
+                label, display = _substituent(sub_map[key])
+                new_idx = len(atoms) + 1
+                sx_, sy_ = rx + vec[0], ry + vec[1]
+                just = "Right" if vec[0] < -0.25 * L else "Left"
+                atoms.append({
+                    "index": new_idx,
+                    "symbol": label,
+                    "x": sx_,
+                    "y": sy_,
+                    "show_label": True,
+                    "justification": just,
+                    "attachment": "ax" if key.startswith("ax") else "eq",
+                    "ring_position": pos,
+                })
+                bonds.append({
+                    "index": len(bonds) + 1,
+                    "atom1": pos,
+                    "atom2": new_idx,
+                    "order": 1,
+                    "display": display,
+                    "attachment": "ax" if key.startswith("ax") else "eq",
+                    "crossing_bonds": [],
+                    "z": 50 + len(bonds) if pos in front_carbons else 10 + len(bonds),
+                })
+
+    atom_xy = {int(a["index"]): (float(a["x"]), float(a["y"])) for a in atoms}
+    ring_bonds = [b for b in bonds if b.get("is_ring_bond")]
+    sub_bonds = [b for b in bonds if not b.get("is_ring_bond")]
+    for sb in sub_bonds:
+        pos = int(sb["atom1"])
+        sp1, sp2 = atom_xy[pos], atom_xy[int(sb["atom2"])]
+        for rb in ring_bonds:
+            ra1, ra2 = int(rb["atom1"]), int(rb["atom2"])
+            if pos in (ra1, ra2):
+                continue
+            if _segments_intersect(sp1, sp2, atom_xy[ra1], atom_xy[ra2]):
+                if pos in front_carbons:
+                    sb["crossing_bonds"].append(rb["index"])
+                    sb["z"] = max(int(sb.get("z", 50)), int(rb.get("z", 20)) + 10)
+                else:
+                    rb["crossing_bonds"].append(sb["index"])
+                    rb["z"] = max(int(rb.get("z", 40)), int(sb.get("z", 10)) + 10)
+
+    fragment_xml, cdxml, _, _ = _build_fragment_and_cdxml(atoms, bonds, bond_length=L)
+    return {
+        "template": "boat",
+        "conformation": "boat2" if flip else "boat1",
+        "flip": bool(flip),
+        "cx": float(cx),
+        "cy": float(cy),
+        "bond_length": L,
+        "ring_coords": ring_coords,
+        "axial_vectors": axial_vectors,
+        "equatorial_vectors": equatorial_vectors,
+        "atoms": atoms,
+        "bonds": bonds,
+        "fragment_xml": fragment_xml,
+        "graphics_xml": [],
+        "cdxml": cdxml,
+    }
+
+
+def zimmerman_traxler_ts(
+    *,
+    flip: bool = False,
+    metal: str = "Li",
+    ring_atoms: Mapping[int, str] | None = None,
+    forming_bonds: Sequence[Sequence[int]] | None = None,
+    breaking_bonds: Sequence[Sequence[int]] | None = None,
+    partial_bonds: Sequence[Sequence[int]] | None = None,
+    substituents: Mapping[int, Mapping[str, Any]] | None = None,
+    cx: float = 180.0,
+    cy: float = 160.0,
+    bond_length: float = 26.0,
+) -> dict[str, Any]:
+    """Generate a 6-membered chair-like Zimmerman-Traxler / pericyclic transition state.
+
+    Default ring layout (1..6 around the chair):
+      1 = metal (default "Li"), 2 = O (enolate), 3 = C (enolate C=C),
+      4 = C (enolate alpha-C), 5 = C (aldehyde C=O), 6 = O (aldehyde).
+    Default bonds: forming C4...C5 (Dash), coordinating M1...O6 (Dash),
+    partial double O2=C3, C3=C4, C5=O6 (Order=2, Display2=Dash).
+    """
+    L = float(bond_length)
+    sign_y = -1.0 if flip else 1.0
+    # Open chair TS angles (-65 deg / +-15 deg) give generous vertical separation between
+    # C4-eq and C5-eq substituents and clean interior/exterior clearance for concerted arrows.
+    u = (L * math.cos(math.radians(-65.0)), sign_y * L * math.sin(math.radians(-65.0)))
+    v = (L * math.cos(math.radians(165.0)), sign_y * L * math.sin(math.radians(165.0)))
+    w = (L * math.cos(math.radians(-165.0)), sign_y * L * math.sin(math.radians(-165.0)))
+
+    p1 = (cx - 0.5 * (u[0] + v[0] + w[0]), cy - 0.5 * (u[1] + v[1] + w[1]))
+    p2 = (p1[0] + u[0], p1[1] + u[1])
+    p3 = (p2[0] + v[0], p2[1] + v[1])
+    p4 = (2.0 * cx - p1[0], 2.0 * cy - p1[1])
+    p5 = (2.0 * cx - p2[0], 2.0 * cy - p2[1])
+    p6 = (2.0 * cx - p3[0], 2.0 * cy - p3[1])
+    ring_coords: list[tuple[float, float]] = [p1, p2, p3, p4, p5, p6]
+
+    axial_vectors: dict[int, tuple[float, float]] = {}
+    equatorial_vectors: dict[int, tuple[float, float]] = {}
+    for k in range(6):
+        pos = k + 1
+        ay_dir = (1.0 if pos % 2 == 1 else -1.0) * sign_y
+        axial_vectors[pos] = (0.0, ay_dir * L * 0.88)
+        b_start = ring_coords[(k + 1) % 6]
+        b_end = ring_coords[(k + 2) % 6]
+        dx, dy = b_end[0] - b_start[0], b_end[1] - b_start[1]
+        norm = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / norm, dy / norm
+        if ux * (ring_coords[k][0] - cx) + uy * (ring_coords[k][1] - cy) < 0.0:
+            ux, uy = -ux, -uy
+        equatorial_vectors[pos] = (ux * L * 0.88, uy * L * 0.88)
+
+    ring_map: dict[int, str] = {1: str(metal or "Li"), 2: "O", 3: "C", 4: "C", 5: "C", 6: "O"}
+    if ring_atoms:
+        for k, v_sym in ring_atoms.items():
+            pos = int(k)
+            if 1 <= pos <= 6 and str(v_sym).strip():
+                ring_map[pos] = str(v_sym).strip()
+
+    front_carbons = {2, 3, 4} if flip else {5, 6, 1}
+    atoms: list[dict[str, Any]] = []
+    bonds: list[dict[str, Any]] = []
+    for k, (rx, ry) in enumerate(ring_coords, start=1):
+        sym = ring_map[k]
+        atoms.append({
+            "index": k,
+            "symbol": sym,
+            "x": rx,
+            "y": ry,
+            "show_label": sym != "C",
+            "justification": "Center" if sym != "C" else "Left",
+            "ring_position": k,
+        })
+    for k in range(6):
+        a1, a2 = k + 1, ((k + 1) % 6) + 1
+        bonds.append({
+            "index": k + 1,
+            "atom1": a1,
+            "atom2": a2,
+            "order": 1,
+            "is_ring_bond": True,
+            "crossing_bonds": [],
+            "z": 40 + k if (a1 in front_carbons and a2 in front_carbons) else 20 + k,
+        })
+
+    if substituents:
+        for raw_pos, sub_map in substituents.items():
+            pos = int(raw_pos)
+            if not (1 <= pos <= 6) or not isinstance(sub_map, Mapping):
+                continue
+            rx, ry = ring_coords[pos - 1]
+            for key, vec in (("ax", axial_vectors[pos]), ("axial", axial_vectors[pos]),
+                             ("eq", equatorial_vectors[pos]), ("equatorial", equatorial_vectors[pos])):
+                if key not in sub_map or not sub_map[key]:
+                    continue
+                label, display = _substituent(sub_map[key])
+                new_idx = len(atoms) + 1
+                sx_, sy_ = rx + vec[0], ry + vec[1]
+                just = "Right" if vec[0] < -0.25 * L else "Left"
+                atoms.append({
+                    "index": new_idx,
+                    "symbol": label,
+                    "x": sx_,
+                    "y": sy_,
+                    "show_label": True,
+                    "justification": just,
+                    "attachment": "ax" if key.startswith("ax") else "eq",
+                    "ring_position": pos,
+                })
+                bonds.append({
+                    "index": len(bonds) + 1,
+                    "atom1": pos,
+                    "atom2": new_idx,
+                    "order": 1,
+                    "display": display,
+                    "attachment": "ax" if key.startswith("ax") else "eq",
+                    "crossing_bonds": [],
+                    "z": 50 + len(bonds) if pos in front_carbons else 10 + len(bonds),
+                })
+
+    dash_pairs = {
+        tuple(sorted((int(p[0]), int(p[1]))))
+        for p in (forming_bonds if forming_bonds is not None else [[4, 5]])
+    } | {
+        tuple(sorted((int(p[0]), int(p[1]))))
+        for p in (breaking_bonds if breaking_bonds is not None else [[1, 6]])
+    }
+    partial_pairs = {
+        tuple(sorted((int(p[0]), int(p[1]))))
+        for p in (partial_bonds if partial_bonds is not None else [[2, 3], [3, 4], [5, 6]])
+    }
+
+    for bond in bonds:
+        pair = tuple(sorted((int(bond["atom1"]), int(bond["atom2"]))))
+        if pair in dash_pairs:
+            bond["order"] = 1
+            bond["display"] = "Dash"
+            bond.pop("display2", None)
+        elif pair in partial_pairs:
+            bond["order"] = 2
+            bond["display2"] = "Dash"
+
+    atom_xy = {int(a["index"]): (float(a["x"]), float(a["y"])) for a in atoms}
+    ring_bonds = [b for b in bonds if b.get("is_ring_bond")]
+    sub_bonds = [b for b in bonds if not b.get("is_ring_bond")]
+    for sb in sub_bonds:
+        pos = int(sb["atom1"])
+        sp1, sp2 = atom_xy[pos], atom_xy[int(sb["atom2"])]
+        for rb in ring_bonds:
+            ra1, ra2 = int(rb["atom1"]), int(rb["atom2"])
+            if pos in (ra1, ra2):
+                continue
+            if _segments_intersect(sp1, sp2, atom_xy[ra1], atom_xy[ra2]):
+                if pos in front_carbons:
+                    sb["crossing_bonds"].append(rb["index"])
+                    sb["z"] = max(int(sb.get("z", 50)), int(rb.get("z", 20)) + 10)
+                else:
+                    rb["crossing_bonds"].append(sb["index"])
+                    rb["z"] = max(int(rb.get("z", 40)), int(sb.get("z", 10)) + 10)
+
+    fragment_xml, cdxml, _, _ = _build_fragment_and_cdxml(atoms, bonds, bond_length=L)
+    return {
+        "template": "zimmerman_traxler",
+        "conformation": "chair2" if flip else "chair1",
+        "flip": bool(flip),
+        "metal": ring_map[1],
         "cx": float(cx),
         "cy": float(cy),
         "bond_length": L,
@@ -1294,6 +1619,27 @@ def build_conformer(spec: Mapping[str, Any]) -> dict[str, Any]:
             cx=cx,
             cy=cy,
             bond_length=float(spec.get("bond_length", 14.4)),
+        )
+    if tmpl in ("boat", "boat_cyclohexane"):
+        return boat_cyclohexane(
+            flip=bool(spec.get("flip", False)),
+            substituents=spec.get("substituents"),
+            cx=cx,
+            cy=cy,
+            bond_length=float(spec.get("bond_length", 14.4)),
+        )
+    if tmpl in ("zimmerman_traxler", "zt", "chair_ts"):
+        return zimmerman_traxler_ts(
+            flip=bool(spec.get("flip", False)),
+            metal=str(spec.get("metal", "Li")),
+            ring_atoms=spec.get("ring_atoms"),
+            forming_bonds=spec.get("forming_bonds"),
+            breaking_bonds=spec.get("breaking_bonds"),
+            partial_bonds=spec.get("partial_bonds"),
+            substituents=spec.get("substituents"),
+            cx=cx,
+            cy=cy,
+            bond_length=float(spec.get("bond_length", 26.0)),
         )
     if tmpl in ("newman", "newman_projection"):
         return newman_projection(

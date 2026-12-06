@@ -1472,8 +1472,10 @@ BOX_KEYS = {"color", "fill", "style", "rounded", "line_width", "shape"}
 BOX_STYLES = ("solid", "dashed")
 BOX_SHAPES = ("rect", "circle")
 PILL_KEYS = {"fill", "text_color", "border", "rounded", "min_width"}
-ECELL_KEYS = {"anode", "cathode", "legend", "wire_color"}
-ECELL_ELECTRODE_KEYS = {"label", "from", "to", "color", "full_height", "join_first"}
+ECELL_KEYS = {"anode", "cathode", "legend", "wire_color", "divided", "source_label", "electron_flow"}
+ECELL_ELECTRODE_KEYS = {"label", "from", "to", "color", "full_height", "join_first", "events"}
+ECELL_EVENT_KEYS = {"from", "to", "join_first", "y_frac"}
+ECELL_DIVIDED_KEYS = {"label", "style", "color", "x_frac"}
 ECELL_LEGEND_KEYS = {"text", "fill", "color", "border"}
 
 
@@ -1494,6 +1496,25 @@ def electrochemical_cell_errors(brief: Mapping) -> list[str]:
 
     if cell.get("wire_color") is not None and _bad_hex(cell["wire_color"]):
         errors.append("electrochemical_cell.wire_color must be a hex colour like #000000.")
+    if cell.get("source_label") is not None and not (isinstance(cell["source_label"], str) and cell["source_label"].strip()):
+        errors.append("electrochemical_cell.source_label must be a non-empty string.")
+    if cell.get("electron_flow") is not None and not isinstance(cell["electron_flow"], bool):
+        errors.append("electrochemical_cell.electron_flow must be true or false.")
+    divided = cell.get("divided")
+    if divided not in (None, False, True):
+        if not isinstance(divided, Mapping):
+            errors.append("electrochemical_cell.divided must be true, false, or {label?, style?, color?, x_frac?}.")
+        else:
+            bad_d = sorted(set(divided) - ECELL_DIVIDED_KEYS)
+            if bad_d:
+                errors.append(f"electrochemical_cell.divided: unknown keys {bad_d}.")
+            if divided.get("style") not in (None, "dashed", "double"):
+                errors.append("electrochemical_cell.divided.style must be 'dashed' or 'double'.")
+            if divided.get("color") is not None and _bad_hex(divided["color"]):
+                errors.append("electrochemical_cell.divided.color must be a hex colour.")
+            xf = divided.get("x_frac")
+            if xf is not None and not (isinstance(xf, (int, float)) and not isinstance(xf, bool) and 0.15 <= float(xf) <= 0.85):
+                errors.append("electrochemical_cell.divided.x_frac must be a number in [0.15, 0.85].")
     for side in ("anode", "cathode"):
         spec = cell.get(side)
         if spec is None:
@@ -1509,6 +1530,20 @@ def electrochemical_cell_errors(brief: Mapping) -> list[str]:
         for bk in ("full_height", "join_first"):
             if spec.get(bk) is not None and not isinstance(spec[bk], bool):
                 errors.append(f"electrochemical_cell.{side}.{bk} must be true or false.")
+        events = spec.get("events")
+        if events is not None:
+            if not isinstance(events, list) or not events:
+                errors.append(f"electrochemical_cell.{side}.events must be a non-empty list of {{from?, to?, join_first?, y_frac?}}.")
+            else:
+                for ev_i, ev in enumerate(events, 1):
+                    if not isinstance(ev, Mapping) or set(ev) - ECELL_EVENT_KEYS:
+                        errors.append(f"electrochemical_cell.{side}.events[{ev_i}] allows only {sorted(ECELL_EVENT_KEYS)}.")
+                        continue
+                    if not ev.get("from") and not ev.get("to"):
+                        errors.append(f"electrochemical_cell.{side}.events[{ev_i}] needs 'from' or 'to'.")
+                    yf = ev.get("y_frac")
+                    if yf is not None and not (isinstance(yf, (int, float)) and not isinstance(yf, bool) and 0.0 <= float(yf) <= 1.0):
+                        errors.append(f"electrochemical_cell.{side}.events[{ev_i}].y_frac must be in [0.0, 1.0].")
     legend = cell.get("legend")
     if legend is not None:
         if not isinstance(legend, Mapping) or not isinstance(legend.get("text"), str) or not legend["text"].strip():
@@ -1853,6 +1888,24 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
         pad_y = 6.0
         y1, y2 = text_top - pad_y, text_bot + pad_y
         just = (target_t.get("Justification") or target_t.get("CaptionJustification") or "Center").lower()
+        # Keep bottom of pill clear of any horizontal reaction arrow directly underneath it
+        pill_x1 = px - pill_w / 2.0 if just == "center" else (px - pill_w + 10.0 if just == "right" else px - 10.0)
+        pill_x2 = pill_x1 + pill_w
+        for a in page.findall("arrow"):
+            if a.get("AngularSize") or not a.get("Tail3D") or not a.get("Head3D"):
+                continue
+            tx_a, ty_a = (float(v) for v in a.get("Tail3D").split()[:2])
+            hx_a, hy_a = (float(v) for v in a.get("Head3D").split()[:2])
+            if abs(ty_a - hy_a) <= 2.0:
+                ax_lo, ax_hi = min(tx_a, hx_a), max(tx_a, hx_a)
+                ay = (ty_a + hy_a) / 2.0
+                if ax_hi >= pill_x1 and ax_lo <= pill_x2 and text_top <= ay <= y2 + 1.0:
+                    y2 = min(y2, ay - 2.5)
+                    if y2 - y1 < 13.0:
+                        shift_up = (13.0 - (y2 - y1))
+                        y1 -= shift_up
+                        # Lift the text baseline slightly to stay centered inside the pill
+                        target_t.set("p", f"{px:.2f} {py - shift_up / 2.0:.2f}")
         if just == "left":
             cx = px + est_w / 2.0
         elif just == "right":
@@ -1958,31 +2011,101 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
     anode = cell.get("anode") if isinstance(cell.get("anode"), Mapping) else {}
     cathode = cell.get("cathode") if isinstance(cell.get("cathode"), Mapping) else {}
     legend = cell.get("legend") if isinstance(cell.get("legend"), Mapping) else None
+    divided = cell.get("divided")
+    source_label = cell.get("source_label")
+    electron_flow = bool(cell.get("electron_flow", False))
+
+    def _side_events(spec: Mapping) -> list[dict]:
+        if isinstance(spec.get("events"), list) and spec["events"]:
+            return [dict(ev) for ev in spec["events"]]
+        if spec.get("from") or spec.get("to"):
+            return [{
+                "from": spec.get("from"),
+                "to": spec.get("to"),
+                "join_first": bool(spec.get("join_first", False)),
+            }]
+        return []
+
+    anode_events = _side_events(anode)
+    cathode_events = _side_events(cathode)
 
     bar_w = 6.5
-    anode_x = cx1 - 62.0
-    cathode_x = cx2 + 52.0
     wire_y = cy1 - (58.0 if legend else 38.0)
     bar_top = wire_y + 13.0
     anode_full = anode.get("full_height", True)
     cathode_full = cathode.get("full_height", False)
-    anode_bot = (cy2 + 6.0) if anode_full else max(row0_y + 16.0, bar_top + 52.0)
-    cathode_bot = (cy2 + 6.0) if cathode_full else max(row0_y + 6.0, bar_top + 52.0)
+    ev_pitch = 52.0
+    ev_half = 13.5
+    anode_min_h = max(52.0, len(anode_events) * ev_pitch + 16.0) if anode_events else 52.0
+    cathode_min_h = max(52.0, len(cathode_events) * ev_pitch + 16.0) if cathode_events else 52.0
+    anode_bot = max((cy2 + 6.0) if anode_full else max(row0_y + 16.0, bar_top + 52.0), bar_top + anode_min_h)
+    cathode_bot = max((cy2 + 6.0) if cathode_full else max(row0_y + 6.0, bar_top + 52.0), bar_top + cathode_min_h)
+
+    # Dynamic electrode clearance: keep compact 62 / 52 pt defaults for short labels,
+    # and widen cleanly when long redox labels share the vertical band of any fragment.
+    anode_x = cx1 - 62.0
+    cathode_x = cx2 + 52.0
+    for ev_i, ev in enumerate(anode_events):
+        lbls = []
+        if ev.get("from"):
+            lbls.append(normalize_condition_text(str(ev["from"])))
+        if ev.get("to"):
+            t_str = normalize_condition_text(str(ev["to"]))
+            lbls.append(f"{t_str}  +" if ev.get("join_first") else t_str)
+        max_w = max((renderer._estimate_text_width([s]) * 1.15 for s in lbls), default=0.0)
+        if len(anode_events) == 1:
+            y_hi, y_lo = row0_y - 42.0, row0_y + 10.0
+        else:
+            band_y = bar_top + 24.0 + ev_i * max(ev_pitch, (anode_bot - bar_top - 48.0) / max(len(anode_events) - 1, 1))
+            y_hi, y_lo = band_y - ev_half - 10.0, band_y + ev_half + 10.0
+        left_in_band = min((fb[0] for fb in frag_boxes if fb[3] >= y_hi and fb[1] <= y_lo), default=cx1)
+        need_x = left_in_band - 16.0 - (bar_w / 2.0 + 18.0 + 4.5 + max_w)
+        anode_x = min(anode_x, need_x)
+
+    for ev_i, ev in enumerate(cathode_events):
+        lbls = [normalize_condition_text(str(ev[k])) for k in ("from", "to") if ev.get(k)]
+        max_w = max((renderer._estimate_text_width([s]) * 1.15 for s in lbls), default=0.0)
+        if len(cathode_events) == 1:
+            cy_mid = (bar_top + cathode_bot) / 2.0 - 3.0
+            y_hi, y_lo = cy_mid - 22.0, cy_mid + 22.0
+        else:
+            band_y = bar_top + 24.0 + ev_i * max(ev_pitch, (cathode_bot - bar_top - 48.0) / max(len(cathode_events) - 1, 1))
+            y_hi, y_lo = band_y - ev_half - 10.0, band_y + ev_half + 10.0
+        right_in_band = max((fb[2] for fb in frag_boxes if fb[3] >= y_hi and fb[1] <= y_lo), default=None)
+        if right_in_band is not None:
+            need_x = right_in_band + 16.0 + (bar_w / 2.0 + 17.0 + 4.5 + max_w)
+            cathode_x = max(cathode_x, need_x)
+
     bat_x = (anode_x + cathode_x) / 2.0
     wire_cidx = colors.index(str(cell.get("wire_color") or "#000000"))
 
-    def _add_line(x1: float, y1: float, x2: float, y2: float, lw: str = doc_lw) -> None:
+    def _add_line(x1: float, y1: float, x2: float, y2: float, lw: str = doc_lw,
+                  *, dashed: bool = False, color_idx: str | None = None, head: str | None = None,
+                  behind: bool = False) -> None:
         # Use <arrow> with no arrowheads (exact ChemDraw wire/battery convention in native files).
-        ET.SubElement(page, "arrow", {
+        attrs = {
             "id": str(ids.next()),
             "BoundingBox": f"{min(x1, x2):.2f} {min(y1, y2):.2f} {max(x1, x2):.2f} {max(y1, y2):.2f}",
-            "Z": str(ids.next()),
+            "Z": "0" if behind else str(ids.next()),
             "FillType": "None",
             "LineWidth": lw,
-            "color": wire_cidx,
+            "color": color_idx or wire_cidx,
             "Head3D": f"{x2:.2f} {y2:.2f} 0",
             "Tail3D": f"{x1:.2f} {y1:.2f} 0",
-        })
+        }
+        if dashed:
+            attrs["LineType"] = "Dashed"
+        if head:
+            attrs["ArrowheadType"] = "Solid"
+            attrs["ArrowheadHead"] = head
+            attrs["HeadSize"] = "750"
+            attrs["ArrowheadCenterSize"] = "650"
+            attrs["ArrowheadWidth"] = "220"
+        el = ET.Element("arrow", attrs)
+        if behind:
+            page.insert(0, el)
+        else:
+            page.append(el)
 
     # Top circuit wires + DC battery symbol (tall + plate left, short thick - plate right, 4.8 pt gap)
     _add_line(anode_x, bar_top, anode_x, wire_y)
@@ -1991,6 +2114,22 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
     _add_line(bat_x + 2.4, wire_y - 6.0, bat_x + 2.4, wire_y + 6.0, lw="2.20")
     _add_line(bat_x + 2.4, wire_y, cathode_x, wire_y)
     _add_line(cathode_x, wire_y, cathode_x, bar_top)
+
+    # Optional power-source / cell-mode label above battery + electron flow cue on wire
+    top_cell_y = wire_y - 12.0
+    if source_label:
+        src_txt = normalize_condition_text(str(source_label))
+        xml, _ = renderer._build_text_element([src_txt], bat_x, wire_y - 16.0, ids,
+                                              justification="Center", use_formatting=True, font_size=base_size)
+        page.append(ET.fromstring(xml))
+        top_cell_y = min(top_cell_y, wire_y - 26.0)
+    if electron_flow:
+        ef_x = (anode_x + bat_x) / 2.0
+        _add_line(ef_x - 10.0, wire_y - 4.0, ef_x + 10.0, wire_y - 4.0, head="Full")
+        xml, _ = renderer._build_text_element(["e-"], ef_x, wire_y - 9.0, ids,
+                                              justification="Center", use_formatting=True, font_size=max(base_size - 1.5, 7.5))
+        page.append(ET.fromstring(xml))
+        top_cell_y = min(top_cell_y, wire_y - 19.0)
 
     def _add_bar(bx: float, y1: float, y2: float, hex_color: str) -> None:
         x1, x2 = bx - bar_w / 2.0, bx + bar_w / 2.0
@@ -2010,6 +2149,45 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
     _add_bar(anode_x, bar_top, anode_bot, str(anode.get("color") or "#336699"))
     _add_bar(cathode_x, bar_top, cathode_bot, str(cathode.get("color") or "#336699"))
 
+    # Optional divided-cell membrane / frit separator (auto-placed in clear gap between fragments)
+    if divided:
+        div_cfg = divided if isinstance(divided, Mapping) else {}
+        if div_cfg.get("x_frac") is not None:
+            div_x = anode_x + (cathode_x - anode_x) * float(div_cfg["x_frac"])
+        else:
+            target_x = (anode_x + cathode_x) / 2.0
+            # Find horizontal gaps between merged fragment x-intervals so membrane never slices a molecule
+            intervals = sorted((fb[0] - 4.0, fb[2] + 4.0) for fb in frag_boxes)
+            merged: list[list[float]] = []
+            for lo, hi in intervals:
+                if merged and lo <= merged[-1][1]:
+                    merged[-1][1] = max(merged[-1][1], hi)
+                else:
+                    merged.append([lo, hi])
+            gaps = [(merged[i][1], merged[i + 1][0]) for i in range(len(merged) - 1) if merged[i + 1][0] > merged[i][1] + 6.0]
+            if gaps:
+                best_gap = min(gaps, key=lambda g: abs((g[0] + g[1]) / 2.0 - target_x))
+                div_x = (best_gap[0] + best_gap[1]) / 2.0
+            else:
+                div_x = target_x
+        div_top = (wire_y + 44.0) if legend else (bar_top + 4.0)
+        div_bot = max(anode_bot, cathode_bot, cy2 + 12.0)
+        div_cidx = colors.index(str(div_cfg.get("color") or "#666666"))
+        div_style = str(div_cfg.get("style") or "dashed")
+        if div_style == "double":
+            _add_line(div_x - 1.5, div_top, div_x - 1.5, div_bot, lw="0.70", dashed=True, color_idx=div_cidx, behind=True)
+            _add_line(div_x + 1.5, div_top, div_x + 1.5, div_bot, lw="0.70", dashed=True, color_idx=div_cidx, behind=True)
+        else:
+            _add_line(div_x, div_top, div_x, div_bot, lw="0.80", dashed=True, color_idx=div_cidx, behind=True)
+        if div_cfg.get("label"):
+            dlbl = str(div_cfg["label"]).strip()
+            xml, _ = renderer._build_text_element([dlbl], div_x, div_bot + 11.0, ids,
+                                                  justification="Center", use_formatting=False, font_size=max(base_size - 1.5, 8.0))
+            t_div = ET.fromstring(xml)
+            for s in t_div.iter("s"):
+                s.set("color", div_cidx)
+            page.append(t_div)
+
     # Electrode labels ("anode" / "cathode") above the top wire (heading_size = base + 1 pt)
     if anode.get("label"):
         xml, _ = renderer._build_text_element([str(anode["label"])], anode_x + 1.0, wire_y - 5.5, ids,
@@ -2020,40 +2198,60 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
                                               justification="Right", use_formatting=False, font_size=heading_size)
         page.append(ET.fromstring(xml))
 
-    # Anodic redox arc bouncing off the right edge of the anode bar down to Row 0
-    if anode.get("from") or anode.get("to"):
+    # Anodic redox arc(s) bouncing off the right edge of the anode bar
+    if anode_events:
         ax_end = anode_x + bar_w / 2.0 + 18.0
-        y_top = row0_y - 34.0
-        y_bot = row0_y
-        arc = FM._arc((ax_end, y_top), 0.0, (ax_end, y_bot), 0.0, 1.0, 1.05)
-        page.append(ET.fromstring(FM._arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next)))
-        if anode.get("from"):
-            txt = normalize_condition_text(str(anode["from"]))
-            xml, _ = renderer._build_text_element([txt], ax_end + 4.5, y_top + 3.0, ids, justification="Left")
-            page.append(ET.fromstring(xml))
-        if anode.get("to"):
-            txt = normalize_condition_text(str(anode["to"]))
-            if anode.get("join_first"):
-                txt = f"{txt}  +"
-            xml, _ = renderer._build_text_element([txt], ax_end + 4.5, y_bot + 3.0, ids, justification="Left")
-            page.append(ET.fromstring(xml))
+        n_a = len(anode_events)
+        for ev_i, ev in enumerate(anode_events):
+            if n_a == 1 and ev.get("y_frac") is None:
+                y_top = row0_y - 34.0
+                y_bot = row0_y
+            else:
+                if ev.get("y_frac") is not None:
+                    ymid = bar_top + 24.0 + float(ev["y_frac"]) * max(ev_pitch, (anode_bot - bar_top - 48.0))
+                else:
+                    span_a = max(ev_pitch * (n_a - 1), anode_bot - bar_top - 48.0)
+                    ymid = bar_top + 24.0 + (ev_i * span_a / max(n_a - 1, 1))
+                y_top, y_bot = ymid - ev_half, ymid + ev_half
+            arc = FM._arc((ax_end, y_top), 0.0, (ax_end, y_bot), 0.0, 1.0, 1.05)
+            page.append(ET.fromstring(FM._arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next)))
+            if ev.get("from"):
+                txt = normalize_condition_text(str(ev["from"]))
+                xml, _ = renderer._build_text_element([txt], ax_end + 4.5, y_top + 3.0, ids, justification="Left")
+                page.append(ET.fromstring(xml))
+            if ev.get("to"):
+                txt = normalize_condition_text(str(ev["to"]))
+                if ev.get("join_first"):
+                    txt = f"{txt}  +"
+                xml, _ = renderer._build_text_element([txt], ax_end + 4.5, y_bot + 3.0, ids, justification="Left")
+                page.append(ET.fromstring(xml))
 
-    # Cathodic redox arc bouncing off the left edge of the cathode bar
-    if cathode.get("from") or cathode.get("to"):
+    # Cathodic redox arc(s) bouncing off the left edge of the cathode bar
+    if cathode_events:
         cx_end = cathode_x - bar_w / 2.0 - 17.0
-        cy_mid = (bar_top + cathode_bot) / 2.0 - 3.0
-        y_bot = cy_mid + 16.0
-        y_top = cy_mid - 16.0
-        arc = FM._arc((cx_end, y_bot), 0.0, (cx_end, y_top), 0.0, 1.0, 1.05)
-        page.append(ET.fromstring(FM._arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next)))
-        if cathode.get("from"):
-            txt = normalize_condition_text(str(cathode["from"]))
-            xml, _ = renderer._build_text_element([txt], cx_end - 4.5, y_bot + 3.0, ids, justification="Right")
-            page.append(ET.fromstring(xml))
-        if cathode.get("to"):
-            txt = normalize_condition_text(str(cathode["to"]))
-            xml, _ = renderer._build_text_element([txt], cx_end - 4.5, y_top + 3.0, ids, justification="Right")
-            page.append(ET.fromstring(xml))
+        n_c = len(cathode_events)
+        for ev_i, ev in enumerate(cathode_events):
+            if n_c == 1 and ev.get("y_frac") is None:
+                cy_mid = (bar_top + cathode_bot) / 2.0 - 3.0
+                y_bot = cy_mid + 16.0
+                y_top = cy_mid - 16.0
+            else:
+                if ev.get("y_frac") is not None:
+                    ymid = bar_top + 24.0 + float(ev["y_frac"]) * max(ev_pitch, (cathode_bot - bar_top - 48.0))
+                else:
+                    span_c = max(ev_pitch * (n_c - 1), cathode_bot - bar_top - 48.0)
+                    ymid = bar_top + 24.0 + (ev_i * span_c / max(n_c - 1, 1))
+                y_top, y_bot = ymid - ev_half, ymid + ev_half
+            arc = FM._arc((cx_end, y_bot), 0.0, (cx_end, y_top), 0.0, 1.0, 1.05)
+            page.append(ET.fromstring(FM._arc_xml({"arc": arc, "electrons": 2, "pts": arc["pts"]}, ids.next)))
+            if ev.get("from"):
+                txt = normalize_condition_text(str(ev["from"]))
+                xml, _ = renderer._build_text_element([txt], cx_end - 4.5, y_bot + 3.0, ids, justification="Right")
+                page.append(ET.fromstring(xml))
+            if ev.get("to"):
+                txt = normalize_condition_text(str(ev["to"]))
+                xml, _ = renderer._build_text_element([txt], cx_end - 4.5, y_top + 3.0, ids, justification="Right")
+                page.append(ET.fromstring(xml))
 
     # Optional pastel legend pill centered below the battery wire (native ChemDraw RectangleType="Filled")
     if legend:
@@ -2090,11 +2288,16 @@ def apply_electrochemical_cell(cdxml: Any, brief: Mapping) -> tuple[Any, list[st
             })
             page.insert(1, b_el)
         xml, _ = renderer._build_text_element([ltxt], bat_x, ly + 3.5, ids, justification="Center")
-        page.append(ET.fromstring(xml))
+        t_leg = ET.fromstring(xml)
+        if legend.get("color"):
+            leg_cidx = colors.index(str(legend["color"]))
+            for s in t_leg.iter("s"):
+                s.set("color", leg_cidx)
+        page.append(t_leg)
 
     # Reposition inline title cleanly above the entire electrochemical cell frame (heading_size bold)
     if title_el is not None:
-        ty_new = wire_y - 29.0
+        ty_new = min(wire_y - 29.0, top_cell_y - 12.0)
         tx_new = anode_x - bar_w / 2.0
         title_el.set("p", f"{tx_new:.2f} {ty_new:.2f}")
         title_el.set("BoundingBox", f"{tx_new:.2f} {ty_new - 10.5:.2f} {tx_new + len(title_str or '') * 6.4:.2f} {ty_new + 2.0:.2f}")
@@ -3007,6 +3210,22 @@ def _contract(frag_el: ET.Element, nodes: list[ET.Element], match: tuple, outsid
             rest_on_left = False
         else:
             rest_on_left = (ax >= nx - 0.15 * blen_here)
+    elif ay > ny and abs(ax - nx) <= 0.25 * blen_here and left_label != right_label:
+        # On vertical downward bonds (e.g. 1,3-syn protecting groups like OMOM beside OH/OPiv),
+        # flip to Right-justified (MOMO) if the rightward corridor is blocked while the left is clear.
+        left_blocked = False
+        right_blocked = False
+        for other in frag_el.findall("n"):
+            oid = other.get("id")
+            if other is head or oid == outside_id or oid in group_ids or not other.get("p"):
+                continue
+            ox, oy = _point(other)
+            if abs(oy - ay) <= 0.65 * blen_here:
+                if ax - 3.0 * blen_here <= ox < ax - 0.35 * blen_here:
+                    left_blocked = True
+                elif ax + 0.35 * blen_here < ox <= ax + 3.0 * blen_here:
+                    right_blocked = True
+        rest_on_left = False if (right_blocked and not left_blocked) else (nx <= ax)
     else:
         rest_on_left = (nx <= ax)
     text = left_label if rest_on_left else right_label

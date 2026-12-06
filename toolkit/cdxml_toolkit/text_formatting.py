@@ -108,19 +108,22 @@ _ROOM_TEMP_RE = re.compile(
 )
 _HOURS_RE = re.compile(r'(?<![\w.])(\d+(?:\.\d+)?)\s*(?:hrs?|hours?)(?!\w)')
 _MINUTES_RE = re.compile(r'(?<![\w.])(\d+(?:\.\d+)?)\s*(?:mins|minutes?)(?!\w)')
+_HV_RE = re.compile(r'(?<![A-Za-z0-9])hv(?![A-Za-z0-9])')
+_ELECTRON_MINUS_RE = re.compile(r'(?<![A-Za-z])(e)([-−])(?![A-Za-z0-9])')
 
 
 def normalize_condition_text(text: str) -> str:
     """Write temperatures, room temperature and times the way papers do.
 
     "80 C" / "80C" / "80 deg C" -> "80 °C"; "RT" / "r.t." / "room temperature"
-    -> "rt"; "12 hr" / "12 hours" -> "12 h"; "30 mins" -> "30 min". Anything
+    -> "rt"; "12 hr" / "12 hours" -> "12 h"; "30 mins" -> "30 min"; "hv" -> "hν". Anything
     else, including formulas and reagent names, is returned unchanged, and the
     result is stable when normalised again.
     """
     text = _TEMPERATURE_RE.sub(lambda m: f"{m.group(1)} °C", text)
     text = _ROOM_TEMP_RE.sub("rt", text)
     text = _HOURS_RE.sub(lambda m: f"{m.group(1)} h", text)
+    text = _HV_RE.sub("h\u03bd", text)
     return _MINUTES_RE.sub(lambda m: f"{m.group(1)} min", text)
 
 
@@ -300,6 +303,26 @@ def build_formatted_s_xml(
         iso_re = re.compile(r"(?<=[(\sO])i(?=Pr\b)")
 
         def _emit_formula_or_italic(seg: str) -> None:
+            if not seg:
+                return
+            # Handle standalone electron tokens (e-, 2e-, -e-, +e-) with superscript minus (face="64")
+            epos = 0
+            for em in _ELECTRON_MINUS_RE.finditer(seg):
+                if em.start() > epos:
+                    _emit_iso_runs(seg[epos:em.start()])
+                parts.append(
+                    f'<s font="{font}" size="{size}" color="{color}" '
+                    f'face="0">{xml_escape(em.group(1))}</s>'
+                )
+                parts.append(
+                    f'<s font="{font}" size="{size}" color="{color}" '
+                    f'face="64">\u2212</s>'
+                )
+                epos = em.end()
+            if epos < len(seg):
+                _emit_iso_runs(seg[epos:])
+
+        def _emit_iso_runs(seg: str) -> None:
             if not seg:
                 return
             ipos = 0

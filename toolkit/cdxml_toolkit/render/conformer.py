@@ -12,7 +12,7 @@ from ..constants import ACS_BOND_LENGTH
 from ..templates.conformers import _charge_errors, _substituent, build_conformer
 from .schema import StructureRef
 
-TEMPLATES = ("chair", "newman", "haworth", "fischer", "norbornane", "bicyclo_222", "adamantane")
+TEMPLATES = ("chair", "boat", "zimmerman_traxler", "newman", "haworth", "fischer", "norbornane", "bicyclo_222", "adamantane")
 NEWMAN_MIN_APART = 10.0
 NEWMAN_SPOKE = 1.4 * ACS_BOND_LENGTH
 CONFORMER_FILL_COLOR = '<color r="1" g="1" b="1"/>'
@@ -20,6 +20,11 @@ CONFORMER_FILL_INDEX = "2"
 
 _TEMPLATE_KEYS = {
     "chair": {"template", "flip", "substituents", "bond_length"},
+    "boat": {"template", "flip", "substituents", "bond_length"},
+    "zimmerman_traxler": {
+        "template", "flip", "metal", "ring_atoms", "forming_bonds",
+        "breaking_bonds", "partial_bonds", "substituents", "bond_length",
+    },
     "newman": {"template", "front", "rear", "conformation", "dihedral_offset", "attach", "charges", "bond_length"},
     "haworth": {"template", "anomer", "substituents", "bond_length"},
     "fischer": {"template", "centers", "top", "bottom", "bond_length"},
@@ -121,12 +126,36 @@ def conformer_errors(ident: str, spec: Any) -> list[str]:
     length = spec.get("bond_length")
     if length is not None and (isinstance(length, bool) or not isinstance(length, (int, float)) or length <= 0):
         errors.append(f"{where} bond_length must be a positive number of points.")
-    if template == "chair":
+    if template in ("chair", "boat", "zimmerman_traxler"):
         if not isinstance(spec.get("flip", False), bool):
             errors.append(f"{where} flip must be true or false.")
         if spec.get("substituents") is not None:
             errors += _position_errors(f"{where} substituents", spec["substituents"], range(1, 7),
                                        {"ax", "axial", "eq", "equatorial"})
+        if template == "zimmerman_traxler":
+            if spec.get("metal") is not None and not (isinstance(spec["metal"], str) and spec["metal"].strip()):
+                errors.append(f"{where} metal must be a non-empty element or label string.")
+            if spec.get("ring_atoms") is not None:
+                ra = spec["ring_atoms"]
+                if not isinstance(ra, Mapping):
+                    errors.append(f"{where} ring_atoms must map ring positions 1..6 to labels.")
+                else:
+                    for pos_k, sym_v in ra.items():
+                        try:
+                            p_int = int(pos_k)
+                        except (TypeError, ValueError):
+                            p_int = -1
+                        if p_int not in range(1, 7) or not (isinstance(sym_v, str) and sym_v.strip()):
+                            errors.append(f"{where} ring_atoms[{pos_k!r}] must map 1..6 to a non-empty label.")
+            for bk in ("forming_bonds", "breaking_bonds", "partial_bonds"):
+                bval = spec.get(bk)
+                if bval is not None:
+                    if not isinstance(bval, list) or not all(
+                        isinstance(p, (list, tuple)) and len(p) == 2
+                        and all(isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= 6 for x in p)
+                        for p in bval
+                    ):
+                        errors.append(f"{where} {bk} must be a list of [i, j] ring position pairs in 1..6.")
     elif template == "newman":
         errors += _newman_errors(where, spec)
     elif template == "haworth":
@@ -222,7 +251,12 @@ def drawing(spec: Mapping[str, Any], cx: float = 0.0, cy: float = 0.0) -> dict[s
     normalized = copy.deepcopy(dict(spec))
     normalized.setdefault("template", "newman")
     normalized["cx"], normalized["cy"] = float(cx), float(cy)
-    normalized.setdefault("bond_length", NEWMAN_SPOKE if normalized["template"] == "newman" else ACS_BOND_LENGTH)
+    default_bl = (
+        NEWMAN_SPOKE if normalized["template"] == "newman"
+        else 26.0 if normalized["template"] == "zimmerman_traxler"
+        else ACS_BOND_LENGTH
+    )
+    normalized.setdefault("bond_length", default_bl)
     attach = normalized.get("attach")
     if isinstance(attach, Mapping) and "smiles" in attach:
         normalized["attach"] = attach_group(attach["smiles"])
@@ -291,9 +325,13 @@ def _receipt(frag: Any, fragment_element: ET.Element, renumber: Mapping[str, str
     try:
         drawn = semantic_key(fragment_mol(fragment_element))
     except Exception:
-        collector.append({"fragment_id": fid, "status": "unreadable"})
+        status = "unverified" if frag.conformer.get("template") == "zimmerman_traxler" else "unreadable"
+        collector.append({"fragment_id": fid, "status": status})
         return
     expected = inventory(frag.conformer)
+    if frag.conformer.get("template") == "zimmerman_traxler" and not expected:
+        collector.append({"fragment_id": fid, "status": "unverified", "method": "conformer_template_ts"})
+        return
     collector.append({"fragment_id": fid, "status": "preserved" if drawn in expected else "changed",
                       "method": "conformer_template_readback"})
 

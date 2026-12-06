@@ -1349,7 +1349,7 @@ def compose_chemical_figure(manifest_path: str, output_path: str) -> dict:
                     'BoundingBox': f'{x1} {y1} {x2} {y2}',
                     'color': color(item.get('color')),
                 })
-                if kind == 'ellipse':
+                if kind == 'ellipse' or (kind == 'rectangle' and str(item.get('fill_type') or '').strip().lower() in ('solid', 'shaded')):
                     cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
                     node.set('Center3D', f'{cx} {cy} 0')
                     node.set('MajorAxisEnd3D', f'{x2} {cy} 0')

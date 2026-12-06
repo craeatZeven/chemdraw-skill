@@ -234,13 +234,52 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "SMe": ("[SX2][CH3]", "SC", "SMe", "MeS"),
     "PMP": ("c1[cH][cH]c([OX2][CH3])[cH][cH]1", "c1ccc(OC)cc1", "PMP", "PMP"),
     "PhCO": ("[CX3](=[OX1])c1[cH][cH][cH][cH][cH]1", "C(=O)c1ccccc1", "COPh", "PhOC"),
+    # Total-synthesis protecting groups
+    "TBS": ("[Si]([CH3])([CH3])[CX4]([CH3])([CH3])[CH3]", "[Si](C)(C)C(C)(C)C", "TBS", "TBS"),
+    "TES": ("[Si]([CH2][CH3])([CH2][CH3])[CH2][CH3]", "[Si](CC)(CC)CC", "TES", "TES"),
+    "OTES": ("[OX2][Si]([CH2][CH3])([CH2][CH3])[CH2][CH3]", "O[Si](CC)(CC)CC", "OTES", "TESO"),
+    "TBDPS": ("[Si](c1[cH][cH][cH][cH][cH]1)(c2[cH][cH][cH][cH][cH]2)[CX4]([CH3])([CH3])[CH3]",
+              "[Si](c1ccccc1)(c2ccccc2)C(C)(C)C", "TBDPS", "TBDPS"),
+    "OTBDPS": ("[OX2][Si](c1[cH][cH][cH][cH][cH]1)(c2[cH][cH][cH][cH][cH]2)[CX4]([CH3])([CH3])[CH3]",
+               "O[Si](c1ccccc1)(c2ccccc2)C(C)(C)C", "OTBDPS", "TBDPSO"),
+    "PMB": ("[CH2]c1[cH][cH]c([OX2][CH3])[cH][cH]1", "Cc1ccc(OC)cc1", "PMB", "PMB"),
+    "OPMB": ("[OX2][CH2]c1[cH][cH]c([OX2][CH3])[cH][cH]1", "OCc1ccc(OC)cc1", "OPMB", "PMBO"),
+    "MOM": ("[CH2][OX2][CH3]", "COC", "MOM", "MOM"),
+    "OMOM": ("[OX2][CH2][OX2][CH3]", "OCOC", "OMOM", "MOMO"),
+    "MEM": ("[CH2][OX2][CH2][CH2][OX2][CH3]", "COCCOC", "MEM", "MEM"),
+    "OMEM": ("[OX2][CH2][OX2][CH2][CH2][OX2][CH3]", "OCOCCOC", "OMEM", "MEMO"),
+    "SEM": ("[CH2][OX2][CH2][CH2][Si]([CH3])([CH3])[CH3]", "COCC[Si](C)(C)C", "SEM", "SEM"),
+    "OSEM": ("[OX2][CH2][OX2][CH2][CH2][Si]([CH3])([CH3])[CH3]", "OCOCC[Si](C)(C)C", "OSEM", "SEMO"),
+    "THP": ("[CH1]1[CH2][CH2][CH2][CH2][OX2]1", "C1CCCCO1", "THP", "THP"),
+    "OTHP": ("[OX2][CH1]1[CH2][CH2][CH2][CH2][OX2]1", "OC1CCCCO1", "OTHP", "THPO"),
+    "OPiv": ("[OX2][CX3](=[OX1])[CX4]([CH3])([CH3])[CH3]", "OC(=O)C(C)(C)C", "OPiv", "PivO"),
+    "BOM": ("[CH2][OX2][CH2]c1[cH][cH][cH][cH][cH]1", "COCc1ccccc1", "BOM", "BOM"),
+    "OBOM": ("[OX2][CH2][OX2][CH2]c1[cH][cH][cH][cH][cH]1", "OCOCc1ccccc1", "OBOM", "BOMO"),
+    "Alloc": ("[CX3](=[OX1])[OX2][CH2][CH1]=[CH2]", "C(=O)OCC=C", "Alloc", "Alloc"),
+    "Troc": ("[CX3](=[OX1])[OX2][CH2][CX4](Cl)(Cl)Cl", "C(=O)OCC(Cl)(Cl)Cl", "Troc", "Troc"),
+    "NHTFA": ("[NX3;H1][CX3](=[OX1])[CX4](F)(F)F", "NC(=O)C(F)(F)F", "NHTFA", "TFAHN"),
+    "Tr": ("[CX4](c1[cH][cH][cH][cH][cH]1)(c2[cH][cH][cH][cH][cH]2)c3[cH][cH][cH][cH][cH]3",
+           "C(c1ccccc1)(c2ccccc2)c3ccccc3", "Tr", "Tr"),
+    "OTr": ("[OX2][CX4](c1[cH][cH][cH][cH][cH]1)(c2[cH][cH][cH][cH][cH]2)c3[cH][cH][cH][cH][cH]3",
+            "OC(c1ccccc1)(c2ccccc2)c3ccccc3", "OTr", "TrO"),
+    "Ns": ("[SX4](=[OX1])(=[OX1])c1[cH][cH]c([NX3+](=O)[O-])[cH][cH]1",
+           "S(=O)(=O)c1ccc([N+](=O)[O-])cc1", "Ns", "Ns"),
+    "Fmoc": ("[CX3](=[OX1])[OX2][CH2][CH1]1c2[cH][cH][cH][cH]c2-c3[cH][cH][cH][cH]c31",
+             "C(=O)OCC1c2ccccc2-c2ccccc21", "Fmoc", "Fmoc"),
+    "NHFmoc": ("[NX3;H1][CX3](=[OX1])[OX2][CH2][CH1]1c2[cH][cH][cH][cH]c2-c3[cH][cH][cH][cH]c31",
+               "NC(=O)OCC1c2ccccc2-c2ccccc21", "NHFmoc", "FmocHN"),
 }
 
 # Other spellings accepted in cards.
 GROUP_ALIASES: Mapping[str, str] = {"t-Bu": "tBu", "NPhth": "PhthN", "n-Bu": "nBu",
                                      "Bu": "nBu", "i-Pr": "iPr", "BPin": "Bpin",
                                      "TsN": "NTs", "BocN": "NBoc", "MsN": "NMs",
-                                     "AcN": "NAc", "CbzN": "NCbz", "PhOC": "PhCO"}
+                                     "AcN": "NAc", "CbzN": "NCbz", "PhOC": "PhCO",
+                                     "TBDMS": "TBS", "OTBDMS": "OTBS", "TBDMSO": "OTBS",
+                                     "TESO": "OTES", "TBDPSO": "OTBDPS", "PMBO": "OPMB",
+                                     "MOMO": "OMOM", "MEMO": "OMEM", "SEMO": "OSEM",
+                                     "THPO": "OTHP", "PivO": "OPiv", "BOMO": "OBOM",
+                                     "Trt": "Tr", "OTrt": "OTr", "TrO": "OTr"}
 
 
 def group_name(name: str) -> str:

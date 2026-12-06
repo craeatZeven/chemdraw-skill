@@ -41,7 +41,7 @@ MECH_KEYS = {
     "kind", "species", "steps", "max_width", "title", "panel_label", "style",
     "show_atom_numbers", "charges", "abbreviate", "overlays", "label_face", "wrap",
     "electrochemical_cell", "bond_scale", "arrow_head_scale", "lone_pairs", "draw_moves",
-    "stereo_style",
+    "stereo_style", "condition_pill",
 }
 STEREO_STYLES = ("minimal", "perspective")
 HOVER_SIDES = {
@@ -66,7 +66,7 @@ NEWMAN_SPOKE = 1.4 * ACS_BOND_LENGTH   # a projection's spokes, sized beside 14.
 NEWMAN_MIN_APART = 10.0
 STEP_KEYS = {
     "substrates", "hover_substrates", "products", "above", "below", "yield", "arrow", "moves",
-    "ts_bracket", "direction", "above_arc", "side_arc", "cross_eq",
+    "ts_bracket", "direction", "above_arc", "side_arc", "cross_eq", "pill",
 }
 MOVE_KEYS = {"from", "to", "electrons", "color"}
 END_KEYS = {"species", "atom", "bond"}
@@ -174,10 +174,12 @@ def _validate(brief: dict) -> list[str]:
                 errors.append(f"abbreviate names unknown groups {bad}; known: {', '.join(ABBREVIATIONS)}")
     errors += figure_house.panel_errors(brief)
     errors += figure_house.electrochemical_cell_errors(brief)
+    errors += figure_house.condition_pill_errors(brief)
 
     species = brief.get("species")
     ids: set[str] = set()
     projection_ids: set[str] = set()
+    newman_ids: set[str] = set()
     ts_ids: set[str] = set()
     if not isinstance(species, list) or not species:
         errors.append("species: list every structure that is drawn, each with an id and a smiles or a name.")
@@ -198,11 +200,14 @@ def _validate(brief: dict) -> list[str]:
             errors.append(f"Species {ident} needs exactly one source: smiles or a name, newman or conformer.")
         if "newman" in entry:
             projection_ids.add(ident)
+            newman_ids.add(ident)
             errors += _newman_errors(ident, entry["newman"])
             if entry.get("orientation"):
                 errors.append(f"Species {ident}: orientation is not available for a Newman projection.")
         elif "conformer" in entry:
             projection_ids.add(ident)
+            if isinstance(entry["conformer"], dict) and str(entry["conformer"].get("template") or "").strip().lower() == "newman":
+                newman_ids.add(ident)
             errors += conformer_runtime.conformer_errors(ident, entry["conformer"])
             if entry.get("clashes"):
                 errors.append(f"Species {ident}: clashes need numbered SMILES atoms or a legacy newman projection.")
@@ -386,9 +391,9 @@ def _validate(brief: dict) -> list[str]:
             errors += _move_errors(number, index, move, allowed_move_subs, ids)
             for side in ("from", "to"):
                 end = move.get(side) if isinstance(move, dict) else None
-                if isinstance(end, dict) and str(end.get("species")) in projection_ids:
-                    errors.append(f"Step {number} move {index} {side}: a Newman projection or conformer template has no numbered "
-                                  "atoms for an arrow; point it at a structure given by smiles or name.")
+                if isinstance(end, dict) and str(end.get("species")) in newman_ids:
+                    errors.append(f"Step {number} move {index} {side}: a Newman projection has no numbered "
+                                  "atoms for an arrow; point it at a structure given by smiles, name, or non-Newman conformer.")
     return errors
 
 
@@ -584,8 +589,13 @@ def _end_key(end: dict) -> tuple:
     return (end["species"], "bond", tuple(sorted(end["bond"])))
 
 
-def _index_errors(brief: dict, mols: dict[str, Any]) -> list[str]:
+def _index_errors(
+    brief: dict,
+    mols: dict[str, Any],
+    conformers: dict[str, dict[str, Any]] | None = None,
+) -> list[str]:
     """Atom and bond numbers must exist in the grounded structures."""
+    conformers = conformers or {}
     errors: list[str] = []
     for entry in brief["species"]:
         ident = str(entry["id"])
@@ -621,16 +631,35 @@ def _index_errors(brief: dict, mols: dict[str, Any]) -> list[str]:
         for index, move in enumerate(step.get("moves") or [], 1):
             for side in ("from", "to"):
                 end = move[side]
-                mol = mols[end["species"]]
+                sp_id = end["species"]
                 where = f"Step {number} move {index} {side}"
-                if end.get("atom") is not None:
-                    if end["atom"] >= mol.GetNumAtoms():
-                        errors.append(f"{where}: atom {end['atom']} does not exist in {end['species']} "
-                                      f"({mol.GetNumAtoms()} atoms, numbered from 0).")
-                else:
-                    i, j = end["bond"]
-                    if max(i, j) >= mol.GetNumAtoms() or mol.GetBondBetweenAtoms(i, j) is None:
-                        errors.append(f"{where}: bond {[i, j]} does not exist in {end['species']}.")
+                if sp_id in mols:
+                    mol = mols[sp_id]
+                    if end.get("atom") is not None:
+                        if end["atom"] >= mol.GetNumAtoms():
+                            errors.append(f"{where}: atom {end['atom']} does not exist in {sp_id} "
+                                          f"({mol.GetNumAtoms()} atoms, numbered from 0).")
+                    else:
+                        i, j = end["bond"]
+                        if max(i, j) >= mol.GetNumAtoms() or mol.GetBondBetweenAtoms(i, j) is None:
+                            errors.append(f"{where}: bond {[i, j]} does not exist in {sp_id}.")
+                elif sp_id in conformers:
+                    drawn = conformers[sp_id]
+                    atoms_c = drawn["atoms"]
+                    idx_map = {int(a["index"]): k for k, a in enumerate(atoms_c)}
+                    bond_pairs = {
+                        tuple(sorted((idx_map[int(b["atom1"])], idx_map[int(b["atom2"])])))
+                        for b in drawn["bonds"]
+                        if int(b["atom1"]) in idx_map and int(b["atom2"]) in idx_map
+                    }
+                    if end.get("atom") is not None:
+                        if end["atom"] >= len(atoms_c):
+                            errors.append(f"{where}: atom {end['atom']} does not exist in conformer {sp_id} "
+                                          f"({len(atoms_c)} atoms, numbered from 0).")
+                    else:
+                        i, j = end["bond"]
+                        if max(i, j) >= len(atoms_c) or tuple(sorted((i, j))) not in bond_pairs:
+                            errors.append(f"{where}: bond {[i, j]} does not exist in conformer {sp_id}.")
     return errors
 
 
@@ -638,9 +667,15 @@ def _index_errors(brief: dict, mols: dict[str, Any]) -> list[str]:
 # Move checks (reported, never blocking)
 # ---------------------------------------------------------------------------
 
-def _describe(end: dict, mol) -> str:
+def _describe(end: dict, mol: Any, conformer: dict[str, Any] | None = None) -> str:
     if end.get("atom") is not None:
-        return f"{end['species']} atom {end['atom']} ({mol.GetAtomWithIdx(end['atom']).GetSymbol()})"
+        if mol is not None:
+            sym = mol.GetAtomWithIdx(end["atom"]).GetSymbol()
+        elif conformer is not None:
+            sym = str(conformer["atoms"][end["atom"]].get("symbol", "C"))
+        else:
+            sym = "?"
+        return f"{end['species']} atom {end['atom']} ({sym})"
     i, j = end["bond"]
     return f"{end['species']} bond {i}-{j}"
 
@@ -651,8 +686,10 @@ def _lone_pairs(atom) -> int:
     return max(nonbonding // 2, 0)
 
 
-def _move_checks(move: dict, mol) -> list[str]:
+def _move_checks(move: dict, mol: Any) -> list[str]:
     checks: list[str] = []
+    if mol is None:
+        return checks
     source = move["from"]
     if source.get("atom") is None:
         return checks
@@ -662,8 +699,8 @@ def _move_checks(move: dict, mol) -> list[str]:
         if atom.GetFormalCharge() >= 0 and _lone_pairs(atom) == 0:
             checks.append(f"{name} has no lone pair or negative charge to donate; "
                           "start the arrow on a bond or on an atom that has one.")
-    elif atom.GetNumRadicalElectrons() == 0:
-        checks.append(f"{name} has no unpaired electron for a one-electron arrow.")
+    elif atom.GetNumRadicalElectrons() == 0 and atom.GetFormalCharge() >= 0 and _lone_pairs(atom) == 0:
+        checks.append(f"{name} has no unpaired electron or lone pair for a one-electron arrow.")
     return checks
 
 
@@ -3809,16 +3846,23 @@ def _color_moves(cdxml: Any, curves: list[dict]) -> Any:
     return wrapped
 
 
-def _move_report(brief: dict, mols: dict[str, Any]) -> tuple[list[dict], list[str]]:
+def _move_report(
+    brief: dict,
+    mols: dict[str, Any],
+    conformers: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict], list[str]]:
+    conformers = conformers or {}
     report: list[dict] = []
     warnings: list[str] = []
     for number, step in enumerate(brief["steps"], 1):
         for index, move in enumerate(step.get("moves") or [], 1):
-            checks = _move_checks(move, mols[move["from"]["species"]])
+            from_id = move["from"]["species"]
+            to_id = move["to"]["species"]
+            checks = _move_checks(move, mols.get(from_id))
             report.append({
                 "step": number, "move": index,
-                "from": _describe(move["from"], mols[move["from"]["species"]]),
-                "to": _describe(move["to"], mols[move["to"]["species"]]),
+                "from": _describe(move["from"], mols.get(from_id), conformers.get(from_id)),
+                "to": _describe(move["to"], mols.get(to_id), conformers.get(to_id)),
                 "electrons": move.get("electrons", 2),
                 "checks": checks,
             })
@@ -3918,13 +3962,18 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     if errors:
         return figure_draw._failure(errors, kind="mechanism")
     mols = {g["id"]: Chem.MolFromSmiles(g["smiles"]) for g in grounded if g.get("smiles")}
-    errors = _index_errors(brief, mols)
+    conformers = {
+        g["id"]: conformer_runtime.drawing(g["conformer"])
+        for g in grounded
+        if g.get("conformer") and g["conformer"].get("template") != "newman"
+    }
+    errors = _index_errors(brief, mols, conformers)
     if errors:
         return figure_draw._failure(errors, kind="mechanism")
     smiles = {g["id"]: g["smiles"] for g in grounded if g.get("smiles")}
 
     balance, warnings = figure_draw._check_balance(brief, smiles)
-    moves, move_warnings = _move_report(brief, mols)
+    moves, move_warnings = _move_report(brief, mols, conformers)
     warnings += move_warnings
     warnings += _check_stereo_continuity(brief, mols)
     notes: list[str] = []
@@ -3995,6 +4044,8 @@ def draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict:
     warnings += style_warnings
     styled_doc, box_applied = figure_house.apply_species_boxes(styled_doc, brief, grounded)
     house_applied += box_applied
+    styled_doc, pill_applied = figure_house.apply_condition_pills(styled_doc, brief)
+    house_applied += pill_applied
     styled_doc, cell_applied = figure_house.apply_electrochemical_cell(styled_doc, brief)
     house_applied += cell_applied
     caption_brief = dict(brief)
