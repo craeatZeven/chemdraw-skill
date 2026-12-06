@@ -41,7 +41,9 @@ MECH_KEYS = {
     "kind", "species", "steps", "max_width", "title", "panel_label", "style",
     "show_atom_numbers", "charges", "abbreviate", "overlays", "label_face", "wrap",
     "electrochemical_cell", "bond_scale", "arrow_head_scale", "lone_pairs", "draw_moves",
+    "stereo_style",
 }
+STEREO_STYLES = ("minimal", "perspective")
 HOVER_SIDES = {
     "top": (-90, -75, -105, -60, -120),
     "top-right": (-45, -60, -30, -75, -20),
@@ -55,7 +57,7 @@ HOVER_SIDES = {
 SPECIES_KEYS = {
     "id", "smiles", "name", "label", "newman", "conformer", "generic_rings", "clashes",
     "orientation", "align_to", "caption", "box", "ts_bracket", "ring_fills", "atom_halos",
-    "explicit_hydrogens", "stretch_bonds", "rotate_bonds", "lone_pairs",
+    "explicit_hydrogens", "stretch_bonds", "rotate_bonds", "lone_pairs", "stereo_style",
 } | set(figure_house.SPECIES_STYLE_KEYS)
 CLASH_KEYS = {"between", "color"}
 NEWMAN_KEYS = {"front", "rear", "conformation", "dihedral_offset", "attach", "charges", "bond_length"}
@@ -160,6 +162,8 @@ def _validate(brief: dict) -> list[str]:
         errors.append("lone_pairs must be true or false.")
     if brief.get("draw_moves") is not None and not isinstance(brief["draw_moves"], bool):
         errors.append("draw_moves must be true or false.")
+    if brief.get("stereo_style") not in (None, *STEREO_STYLES):
+        errors.append(f"stereo_style must be one of {list(STEREO_STYLES)}.")
     if "abbreviate" in brief and brief.get("abbreviate") is not None:
         if not isinstance(brief["abbreviate"], list):
             errors.append("abbreviate must be a list of group names, or [] for none.")
@@ -238,6 +242,8 @@ def _validate(brief: dict) -> list[str]:
         errors += figure_house.generic_ring_errors(entry)
         errors += _clash_errors(ident, entry)
         is_proj = "newman" in entry or "conformer" in entry
+        if entry.get("stereo_style") not in (None, *STEREO_STYLES):
+            errors.append(f"Species {ident}: stereo_style must be one of {list(STEREO_STYLES)}.")
         for list_key in ("explicit_hydrogens", "lone_pairs"):
             val = entry.get(list_key)
             if val is not None:
@@ -1045,6 +1051,179 @@ def _reposition_explicit_hs(frag: Any, explicit_hs: tuple[int, ...]) -> None:
             frag.atoms[h_idx]["y"] = py + blen * math.sin(best_ang)
 
 
+def _cip_from_frag(frag: Any) -> dict[int, str] | None:
+    """Compute exact RDKit 2D CIP codes (atom_idx -> 'R'|'S') directly from ``frag.atoms`` and
+    ``frag.bonds`` (2D coordinates + wedge/hash cfg) so perspective dual-wedge upgrades never invert
+    or blur any stereocenter."""
+    atoms = getattr(frag, "atoms", None) or []
+    bonds = getattr(frag, "bonds", None) or []
+    if not atoms or not bonds:
+        return None
+    from rdkit.Geometry import Point3D
+    rw = Chem.RWMol()
+    idx_map = {a["index"]: k for k, a in enumerate(atoms)}
+    pt = Chem.GetPeriodicTable()
+    for a in atoms:
+        sym = str(a.get("symbol") or "C")
+        try:
+            anum = pt.GetAtomicNumber(sym)
+        except Exception:
+            return None
+        ra = Chem.Atom(anum)
+        if a.get("charge"):
+            ra.SetFormalCharge(int(a["charge"]))
+        if a.get("radical"):
+            ra.SetNumRadicalElectrons(int(a["radical"]))
+        rw.AddAtom(ra)
+    bt_map = {1: Chem.BondType.SINGLE, 2: Chem.BondType.DOUBLE, 3: Chem.BondType.TRIPLE}
+    for b in bonds:
+        u = idx_map.get(b.get("atom1"))
+        v = idx_map.get(b.get("atom2"))
+        if u is None or v is None or u == v:
+            continue
+        rw.AddBond(u, v, bt_map.get(int(b.get("order", 1)), Chem.BondType.SINGLE))
+        rb = rw.GetBondBetweenAtoms(u, v)
+        cfg = b.get("cfg", 0)
+        if cfg == 1:
+            rb.SetBondDir(Chem.BondDir.BEGINWEDGE)
+        elif cfg == 6:
+            rb.SetBondDir(Chem.BondDir.BEGINDASH)
+    try:
+        mol = rw.GetMol()
+        Chem.SanitizeMol(mol)
+        conf = Chem.Conformer(mol.GetNumAtoms())
+        for k, a in enumerate(atoms):
+            conf.SetAtomPosition(k, Point3D(float(a["x"]), -float(a["y"]), 0.0))
+        mol.AddConformer(conf, assignId=True)
+        Chem.AssignChiralTypesFromBondDirs(mol)
+        Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
+        return {a.GetIdx(): a.GetProp("_CIPCode") for a in mol.GetAtoms() if a.HasProp("_CIPCode")}
+    except Exception:
+        return None
+
+
+def _apply_perspective_stereo(frag: Any, moving_bonds: set[tuple[int, int]] | None = None) -> None:
+    """Upgrade each sp3 stereocenter carrying a single wedge/hash bond to a journal-style
+    side-on perspective dual-wedge pair (WedgeBegin + WedgedHashBegin), keeping ring bonds,
+    chiral-backbone bonds, and electron-moving bonds in-plane, and verifying every upgrade with
+    RDKit 2D CIP perception so stereochemistry and roundtrip readback stay 100% identical."""
+    base_cip = _cip_from_frag(frag)
+    if not base_cip:
+        return
+    atoms = frag.atoms
+    bonds = frag.bonds
+    vis = _vis_atom_set(frag)
+    idx_map = {a["index"]: k for k, a in enumerate(atoms)}
+    ring_bonds = set(_frag_ring_sides(frag).keys())
+    chiral_set = set(base_cip.keys())
+    moving = {(min(i, j), max(i, j)) for i, j in (moving_bonds or set())}
+    moving_atoms = {i for pair in moving for i in pair}
+
+    # Pre-index visible bonds by atom
+    inc: dict[int, list[dict]] = {k: [] for k in range(len(atoms))}
+    for b in bonds:
+        u = idx_map.get(b.get("atom1"))
+        v = idx_map.get(b.get("atom2"))
+        if u is None or v is None or u not in vis or v not in vis:
+            continue
+        inc[u].append(b)
+        inc[v].append(b)
+
+    for p_idx in sorted(chiral_set):
+        if p_idx not in vis:
+            continue
+        p_bonds = inc.get(p_idx) or []
+        stereo_bs = [b for b in p_bonds if b.get("cfg") in (1, 6)]
+        planar_bs = [b for b in p_bonds if b.get("cfg") not in (1, 6)]
+        if len(stereo_bs) != 1 or len(planar_bs) < 2:
+            continue
+        b_st = stereo_bs[0]
+        cfg_st = int(b_st["cfg"])
+        opp_cfg = 6 if cfg_st == 1 else 1
+        st_u = idx_map[b_st["atom1"]]
+        st_v = idx_map[b_st["atom2"]]
+        st_nb = st_v if st_u == p_idx else st_u
+        px, py = atoms[p_idx]["x"], atoms[p_idx]["y"]
+        ang_st = math.atan2(atoms[st_nb]["y"] - py, atoms[st_nb]["x"] - px)
+
+        # Rank candidate partner bonds: never touch ring, chiral-chiral backbone, double, or moving bonds.
+        # Prefer carbon substituents (PhCO, PMP) over heteroatom reacting groups (I, OTs), and prefer
+        # substituents angularly adjacent to the existing wedge/hash bond (true front/back pair).
+        cands: list[tuple[tuple, dict, int]] = []
+        for b in planar_bs:
+            if int(b.get("order", 1)) != 1:
+                continue
+            u, v = idx_map[b["atom1"]], idx_map[b["atom2"]]
+            nb = v if u == p_idx else u
+            pair = (min(u, v), max(u, v))
+            if pair in ring_bonds or pair in moving or nb in chiral_set:
+                continue
+            ang_nb = math.atan2(atoms[nb]["y"] - py, atoms[nb]["x"] - px)
+            da = abs((ang_nb - ang_st + math.pi) % (2.0 * math.pi) - math.pi)
+            is_non_carbon = 0 if atoms[nb].get("symbol", "C") == "C" else 1
+            nb_active = 1 if (nb in moving_atoms or any(int(ob.get("order", 1)) >= 2 for ob in inc.get(nb, []))) else 0
+            cands.append(((nb_active, is_non_carbon, da), b, nb))
+        cands.sort(key=lambda item: item[0])
+
+        placed_pair = False
+        for _, b_p, nb in cands:
+            saved = (b_p["atom1"], b_p["atom2"], b_p.get("cfg"))
+            b_p["atom1"] = atoms[p_idx]["index"]
+            b_p["atom2"] = atoms[nb]["index"]
+            b_p["cfg"] = opp_cfg
+            if _cip_from_frag(frag) == base_cip:
+                placed_pair = True
+                break
+            b_p["atom1"], b_p["atom2"], old_cfg = saved
+            if old_cfg is None:
+                b_p.pop("cfg", None)
+            else:
+                b_p["cfg"] = old_cfg
+
+        # If the existing single explicit H sits across the in-plane V (opposite the partner bond,
+        # where opposite Wedge+Hash is a non-tetrahedral projection), relocate that terminal H into
+        # an adjacent open gap beside the partner bond and pick the CIP-preserving Wedge/Hash pair.
+        if not placed_pair and atoms[st_nb].get("symbol") == "H" and cands:
+            h_orig_xy = (atoms[st_nb]["x"], atoms[st_nb]["y"])
+            h_blen = math.hypot(h_orig_xy[0] - px, h_orig_xy[1] - py)
+            st_saved = (b_st["atom1"], b_st["atom2"], b_st.get("cfg"))
+            heavy_angs = sorted(
+                math.atan2(atoms[v if idx_map[b["atom1"]] == p_idx else idx_map[b["atom1"]]]["y"] - py,
+                           atoms[v if idx_map[b["atom1"]] == p_idx else idx_map[b["atom1"]]]["x"] - px)
+                for b in planar_bs
+                for v in (idx_map[b["atom2"]],)
+            )
+            gap_mids = []
+            for k in range(len(heavy_angs)):
+                a0 = heavy_angs[k]
+                a1 = heavy_angs[(k + 1) % len(heavy_angs)] + (2.0 * math.pi if k + 1 == len(heavy_angs) else 0.0)
+                gap_mids.append(a0 + (a1 - a0) * 0.5)
+            for _, b_p, nb in cands:
+                ang_nb = math.atan2(atoms[nb]["y"] - py, atoms[nb]["x"] - px)
+                adj_gaps = sorted(gap_mids, key=lambda g: abs((g - ang_nb + math.pi) % (2.0 * math.pi) - math.pi))
+                p_saved = (b_p["atom1"], b_p["atom2"], b_p.get("cfg"))
+                for g_ang in adj_gaps:
+                    atoms[st_nb]["x"] = px + h_blen * math.cos(g_ang)
+                    atoms[st_nb]["y"] = py + h_blen * math.sin(g_ang)
+                    for h_cfg, p_cfg in ((1, 6), (6, 1)):
+                        b_st["atom1"], b_st["atom2"], b_st["cfg"] = atoms[p_idx]["index"], atoms[st_nb]["index"], h_cfg
+                        b_p["atom1"], b_p["atom2"], b_p["cfg"] = atoms[p_idx]["index"], atoms[nb]["index"], p_cfg
+                        if _cip_from_frag(frag) == base_cip:
+                            placed_pair = True
+                            break
+                    if placed_pair:
+                        break
+                if placed_pair:
+                    break
+                atoms[st_nb]["x"], atoms[st_nb]["y"] = h_orig_xy
+                b_st["atom1"], b_st["atom2"], b_st["cfg"] = st_saved
+                b_p["atom1"], b_p["atom2"], old_cfg = p_saved
+                if old_cfg is None:
+                    b_p.pop("cfg", None)
+                else:
+                    b_p["cfg"] = old_cfg
+
+
 def _init_visible_footprint(
     frag: Any,
     smiles: str | None,
@@ -1439,6 +1618,15 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         sp_cfg = raw_species.get(species) or {}
         return sp_cfg["abbreviate"] if ("abbreviate" in sp_cfg and sp_cfg["abbreviate"] is not None) else brief.get("abbreviate")
 
+    step_moving_bonds: dict[str, set[tuple[int, int]]] = {}
+    for st in brief.get("steps") or []:
+        for mv in st.get("moves") or []:
+            for side_k in ("from", "to"):
+                end_m = mv.get(side_k) or {}
+                if end_m.get("species") and isinstance(end_m.get("bond"), list) and len(end_m["bond"]) == 2:
+                    bi, bj = int(end_m["bond"][0]), int(end_m["bond"][1])
+                    step_moving_bonds.setdefault(str(end_m["species"]), set()).add((min(bi, bj), max(bi, bj)))
+
     def structure(species: str, label: str | None = None) -> Any:
         item = by_id[species]
         if item.get("newman"):
@@ -1488,6 +1676,9 @@ def _arrange(brief: dict, grounded: list[dict], width: float, gap_scale: float):
         if explicit_hs:
             _reposition_explicit_hs(frag, explicit_hs)
             _recompute_bbox(frag)
+        sp_stereo = sp_cfg.get("stereo_style") or brief.get("stereo_style") or "minimal"
+        if sp_stereo == "perspective":
+            _apply_perspective_stereo(frag, moving_bonds=step_moving_bonds.get(species))
         return frag
 
     def new(species: str) -> _Inst:

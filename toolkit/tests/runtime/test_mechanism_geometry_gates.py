@@ -882,3 +882,87 @@ def test_double_bond_arrow_spec_perpendicular_donor_and_carbonyl_addition(tmp_pa
     assert signed_atk * signed_clv < 0, (
         f"Rule 3 synergy failed: attack ({signed_atk:+.1f}) and C=O cleavage ({signed_clv:+.1f}) crowded on same side of C=O."
     )
+
+
+def test_mechanism_stereo_style_perspective_adds_cip_preserving_dual_wedges(tmp_path):
+    """stereo_style='perspective' upgrades sp3 stereocenters to journal-style wedge+hash pairs while
+    keeping ring bonds, C-C backbone bonds, and moving bonds (e.g. Int3 C-beta-PMP) in-plane, and
+    preserving 100% identical RDKit CIP stereochemistry and readback='matched'."""
+    brief = {
+        "kind": "mechanism",
+        "wrap": "serpentine",
+        "max_width": 840,
+        "style": "acs1996",
+        "charges": "circled",
+        "stereo_style": "perspective",
+        "bond_scale": 1.25,
+        "species": [
+            {
+                "id": "int2",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I](O)c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "(Int2)",
+                "abbreviate": ["PhCO", "PMP", "Ph", "OTs"],
+                "orientation": {"bond": [8, 17], "angle": 0},
+                "explicit_hydrogens": [8, 17],
+                "rotate_bonds": [[17, 8], [8, 9]],
+                "stretch_bonds": [{"atoms": [8, 17], "scale": 1.42}],
+            },
+            {
+                "id": "int3",
+                "smiles": "O=C(c1ccccc1)[C@@H]([I+]c1ccccc1)[C@H](OS(=O)(=O)c1ccc(C)cc1)c1ccc(OC)cc1",
+                "label": "(Int3)",
+                "abbreviate": ["PhCO", "PMP", "Ph", "OTs"],
+                "align_to": "int2",
+                "orientation": {"bond": [8, 16], "angle": 0},
+                "explicit_hydrogens": [8, 16],
+                "rotate_bonds": [[16, 8], [8, 9]],
+                "stretch_bonds": [{"atoms": [8, 16], "scale": 1.42}],
+            },
+            {
+                "id": "int4",
+                "smiles": "O=C(c1ccccc1)[C@H]1[C@H](OS(=O)(=O)c2ccc(C)cc2)C21C=CC(=[O+]C)C=C2",
+                "label": "(Int4)",
+                "abbreviate": ["PhCO", "OTs"],
+                "orientation": ["flip_vertical", {"bond": [8, 9], "angle": 0}],
+                "explicit_hydrogens": [8, 9],
+                "rotate_bonds": [[9, 10]],
+            },
+        ],
+        "steps": [
+            {
+                "substrates": ["int2"],
+                "products": ["int3"],
+                "arrow": "reversible",
+                "moves": [],
+            },
+            {
+                "substrates": ["int3"],
+                "products": ["int4"],
+                "moves": [
+                    {"from": {"species": "int3", "bond": [16, 28]}, "to": {"species": "int3", "atom": 8}},
+                    {"from": {"species": "int3", "bond": [8, 9]}, "to": {"species": "int3", "atom": 9}},
+                ],
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "perspective_stereo.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["readback"]["status"] == "matched", rep["readback"]
+    root = ET.fromstring(Path(rep["output_path"]).read_text(encoding="utf-8").split("?>", 1)[-1])
+    frags = root.find("page").findall("fragment")
+    assert len(frags) == 3
+
+    # Each of Int2, Int3, Int4 has 2 chiral centers -> perspective mode renders 4 stereo bonds (2 wedge + 2 hash)
+    for name, frag in zip(("Int2", "Int3", "Int4"), frags):
+        displays = [b.get("Display") for b in frag.findall("b") if b.get("Display") in ("WedgeBegin", "WedgedHashBegin")]
+        assert displays.count("WedgeBegin") == 2 and displays.count("WedgedHashBegin") == 2, (
+            f"{name}: expected 2 WedgeBegin + 2 WedgedHashBegin in perspective mode, got {displays}"
+        )
+
+    # On Int3, the migrating C-beta-PMP bond and cleaving C-alpha-I bond must stay IN-PLANE (no Display)
+    int3_frag = frags[1]
+    n_txt = {n.get("id"): "".join(n.itertext()).strip() for n in int3_frag.findall("n")}
+    for b in int3_frag.findall("b"):
+        t_b, t_e = n_txt.get(b.get("B"), ""), n_txt.get(b.get("E"), "")
+        if "PMP" in (t_b, t_e) or "I" in (t_b, t_e):
+            assert b.get("Display") is None, f"Int3 active reacting bond ({t_b}-{t_e}) must stay in-plane, got {b.get('Display')}"
