@@ -541,6 +541,82 @@ def test_dual_cycle_variants_and_compact_formula_nodes(tmp_path):
     assert (sy2 - sy1) > (sx2 - sx1), f"stacked_vertical should be taller than wide: {sx2-sx1:.1f}x{sy2-sy1:.1f}"
 
 
+def test_dual_cycle_publication_accents_dots_metal_labels_and_bold_codes(tmp_path):
+    """Scheme/dual-cycle accents: foreground atom_dots, formatted atom_labels, bold text-node codes, and above-only step pills."""
+    brief = {
+        "kind": "dual_cycle",
+        "variant": "tangent_badge",
+        "style": "acs1996",
+        "label_face": "bold",
+        "cycles": [
+            {
+                "cycle_center_text": ["Photoredox", "cycle"],
+                "connector_style": "curved",
+                "species": [
+                    {"id": "ir2", "text": "Ir^{II}", "color": "#0072B2", "label": "B"},
+                    {"id": "ir3", "text": "Ir^{III}", "color": "#0072B2"},
+                    {"id": "ir3s", "text": "Ir^{III*}", "color": "#0072B2", "label": "A"},
+                    {
+                        "id": "acid2", "smiles": "CCC(=O)NCC(=O)O", "label": "2",
+                        "atom_dots": [{"atom": 5, "color": "#B5179E"}],
+                    },
+                    {"id": "radC", "smiles": "CCC(=O)N[CH2]", "label": "C"},
+                ],
+                "steps": [
+                    {"substrates": ["ir2"], "products": ["ir3"]},
+                    {"substrates": ["ir3"], "products": ["ir3s"], "above": ["hν"]},
+                    {
+                        "substrates": ["ir3s", "acid2"], "products": ["ir2", "radC"],
+                        "above": ["SET"], "below": ["−H⁺, −CO₂"],
+                        "pill": {"fill": "#1A1A1A", "text_color": "#FFFFFF", "target": "above"},
+                    },
+                ],
+            },
+            {
+                "cycle_center_text": ["Nickel", "catalytic cycle"],
+                "connector_style": "curved",
+                "species": [
+                    {"id": "ni1", "text": "Ni^{I}L_{n}Br", "color": "#D55E00", "label": "H"},
+                    {"id": "ni0", "text": "Ni^{0}L_{n}", "color": "#D55E00", "label": "D"},
+                    {
+                        "id": "intE", "smiles": "C=CCCc1ccccc1[Ni]Br", "label": "E",
+                        "atom_dots": [{"atom": 0, "color": "#0088FF"}, {"atom": 1, "color": "#FF8C00"}],
+                        "atom_labels": {"10": {"text": "Ni^{II}L_{n}", "color": "#D55E00", "bold": True}},
+                    },
+                    {"id": "intF", "smiles": "Br[Ni]CC1CCc2ccccc21", "label": "F"},
+                    {"id": "alk1", "smiles": "C=CCCc1ccccc1Br", "label": "1"},
+                ],
+                "steps": [
+                    {"substrates": ["ni1"], "products": ["ni0"]},
+                    {"substrates": ["ni0", "alk1"], "products": ["intE"]},
+                    {"substrates": ["intE"], "products": ["intF"]},
+                    {"substrates": ["intF"], "products": ["ni1"]},
+                ],
+            },
+        ],
+        "bridges": [{"label": "SET", "pill": "#1A1A1A", "pill_style": "solid"}],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "dual_accents.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("check")
+    root = _root(rep)
+    # 1. Foreground atom_dots (Circle Filled ovals with Z > 10)
+    fg_dots = [
+        g for g in root.iter("graphic")
+        if g.get("GraphicType") == "Oval" and g.get("OvalType") == "Circle Filled" and int(g.get("Z", "0")) > 10
+    ]
+    assert len(fg_dots) >= 3, f"Expected >=3 foreground atom_dots, got {len(fg_dots)}"
+    # 2. Custom organometallic atom_labels on Ni node
+    ni_labels = ["".join(t.itertext()) for n in root.iter("n") if n.get("Element") == "28" for t in n.findall("t")]
+    assert any("NiIILn" in txt for txt in ni_labels), f"Expected formatted NiIILn label on Ni node, got {ni_labels}"
+    # 3. Bold label codes A, B, D, H on formula-text catalyst nodes
+    for code in ("A", "B", "D", "H"):
+        matches = [t for t in root.iter("t") if "".join(t.itertext()).strip() == code]
+        assert matches, f"Missing label {code}"
+        assert any(int(s.get("face", "0")) & 1 for s in matches[0].findall("s")), f"Expected bold label {code}"
+
+
+
 
 
 

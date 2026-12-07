@@ -4318,6 +4318,9 @@ def _layout_catalytic_cycle(
     has_multi_side = any(len(s.substrates) >= 3 or len(s.products) >= 3 for s in steps)
     base_r = max(90.0 if has_multi_side else 68.0, n_steps * 22.0)
     radius = base_r * gap_scale
+    min_r = getattr(scheme, "cycle_min_radius", None)
+    if min_r is not None:
+        radius = max(radius, float(min_r))
     connector_style = getattr(scheme, "connector_style", "straight") or "straight"
 
     # Identify each step's true ring intermediate regardless of substrate list order:

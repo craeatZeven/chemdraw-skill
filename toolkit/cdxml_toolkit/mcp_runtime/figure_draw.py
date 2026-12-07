@@ -46,7 +46,7 @@ ARROWS = ("solid", "dashed", "failed", "reversible", "resonance", "retro")
 # data without a word; they are refused now.
 SPECIES_KEYS = {
     "id", "smiles", "name", "conformer", "text", "label", "orientation", "generic_rings", "clashes",
-    "ring_fills", "atom_halos", "highlight_atoms", "highlight_bonds", "ts_bracket",
+    "ring_fills", "atom_halos", "atom_dots", "atom_labels", "highlight_atoms", "highlight_bonds", "ts_bracket",
     "multi_attachments", "bond_displays", "cip_labels", "atom_numbers",
     "annotation_offsets", "coordinates", "rotation", "bond_length",
     "preserve_coordinates", "align_to", "alignment_mode", "fragment_index", "file",
@@ -55,7 +55,7 @@ SPECIES_KEYS = {
 
 BRIEF_KEYS = {"kind", "species", "steps", "max_width", "title", "panel_label", "style", "layout", "overlays",
               "wrap", "charges", "label_face", "connector_style", "cycle_center_text", "condition_pill",
-              "abbreviate", "condition_key", "direction", "start_angle", "compact"}
+              "abbreviate", "condition_key", "direction", "start_angle", "compact", "min_radius"}
 WRAPS = ("continue", "repeat", "serpentine")
 CONNECTOR_STYLES = ("straight", "curved")
 CYCLE_DIRECTIONS = ("cw", "ccw")
@@ -380,6 +380,7 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
         cycle_center_text=center_text,
         cycle_direction=str(brief.get("direction", "cw")),
         cycle_start_angle=(float(brief["start_angle"]) if brief.get("start_angle") is not None else None),
+        cycle_min_radius=(float(brief["min_radius"]) if brief.get("min_radius") is not None else None),
         abbreviate_map=abbrev_map,
         hub_box_shape=hub_box_shape,
         has_condition_pill=has_pill,
@@ -547,7 +548,8 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                 step_ts_ids.add(str(sid))
 
     has_any = bool(step_ts_ids) or any(
-        sp.get("ring_fills") or sp.get("atom_halos") or sp.get("ts_bracket") or sp.get("multi_attachments")
+        sp.get("ring_fills") or sp.get("atom_halos") or sp.get("atom_dots")
+        or sp.get("atom_labels") or sp.get("ts_bracket") or sp.get("multi_attachments")
         for sp in raw_species.values()
     )
     if not has_any:
@@ -560,6 +562,8 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
         if g.get("conformer"):
             for key in g.get("inventory") or []:
                 key_to_ids.setdefault(key, []).append(g["id"])
+            continue
+        if not g.get("smiles"):
             continue
         mol = Chem.MolFromSmiles(g["smiles"])
         if mol is not None:
@@ -611,6 +615,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
     bg_xml: list[str] = []
     fg_xml: list[str] = []
     frag_inject: dict[str, list[str]] = {}
+    node_label_replacements: dict[str, str] = {}
 
     for frag_id_str, frag_mol in parsed_frags:
         frag_el = frag_elem_by_id.get(str(frag_id_str))
@@ -644,7 +649,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
         if not top_pts:
             continue
 
-        needs_atoms = bool(sp_cfg.get("ring_fills") or sp_cfg.get("atom_halos"))
+        needs_atoms = bool(sp_cfg.get("ring_fills") or sp_cfg.get("atom_halos") or sp_cfg.get("atom_dots"))
         node_pts: list[tuple[float, float]] = []
         if needs_atoms:
             node_pts = _species_atom_points(frag_mol, src_mol, top_pts, sp_id)
@@ -700,6 +705,33 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                     bg_xml.append(
                         f'<graphic id="{next_id}" GraphicType="Oval" OvalType="Circle Filled" '
                         f'color="{c_idx}" Z="1" '
+                        f'BoundingBox="{ax - r:.2f} {ay - r:.2f} {ax + r:.2f} {ay + r:.2f}" '
+                        f'Center3D="{ax:.2f} {ay:.2f} 0" '
+                        f'MajorAxisEnd3D="{ax + r:.2f} {ay:.2f} 0" '
+                        f'MinorAxisEnd3D="{ax:.2f} {ay + r:.2f} 0"/>'
+                    )
+
+        # 2b. Foreground atom tracking dots (Nature/JACS reacting-carbon color dots on top of vertices)
+        atom_dots = sp_cfg.get("atom_dots") or []
+        for dot in atom_dots:
+            if not isinstance(dot, Mapping):
+                continue
+            d_atoms = dot.get("atoms")
+            if d_atoms is None and "atom" in dot:
+                d_atoms = [dot["atom"]]
+            if not d_atoms:
+                continue
+            r = float(dot.get("radius", 2.7))
+            c_idx = resolve_color(dot.get("color", "#FF8C00"))
+            for a_idx in d_atoms:
+                idx_i = int(a_idx)
+                if 0 <= idx_i < len(node_pts):
+                    ax, ay = node_pts[idx_i]
+                    next_id += 1
+                    z_dot = next_id + 500
+                    fg_xml.append(
+                        f'<graphic id="{next_id}" GraphicType="Oval" OvalType="Circle Filled" '
+                        f'color="{c_idx}" Z="{z_dot}" '
                         f'BoundingBox="{ax - r:.2f} {ay - r:.2f} {ax + r:.2f} {ay + r:.2f}" '
                         f'Center3D="{ax:.2f} {ay:.2f} 0" '
                         f'MajorAxisEnd3D="{ax + r:.2f} {ay:.2f} 0" '
@@ -809,10 +841,72 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                                 f'<b id="{next_id}" B="{ma_node_id}" E="{target_id_str}"{order_attr}/>'
                             )
 
-    if not bg_xml and not fg_xml and not frag_inject:
+        # 5. Custom formatted atom display labels (e.g. Ni -> Ni^{II}L_{n} in bold orange, preserving Element)
+        atom_labels_cfg = sp_cfg.get("atom_labels")
+        if isinstance(atom_labels_cfg, Mapping) and atom_labels_cfg and src_mol is not None:
+            mapped_nodes = figure_house._atom_nodes(frag_el, frag_mol, src_mol)
+            if mapped_nodes:
+                for raw_idx, spec_lbl in atom_labels_cfg.items():
+                    if not str(raw_idx).isdigit():
+                        continue
+                    a_i = int(str(raw_idx))
+                    if not (0 <= a_i < len(mapped_nodes)):
+                        continue
+                    n_el = mapped_nodes[a_i]
+                    nid_str = n_el.get("id")
+                    if not nid_str:
+                        continue
+                    if isinstance(spec_lbl, Mapping):
+                        ltxt = str(spec_lbl.get("text") or "")
+                        lcol = spec_lbl.get("color")
+                        lbold = bool(spec_lbl.get("bold", True))
+                    else:
+                        ltxt = str(spec_lbl)
+                        lcol = None
+                        lbold = True
+                    if not ltxt.strip():
+                        continue
+                    c_idx = resolve_color(lcol) if lcol else (n_el.get("color") or "0")
+                    plain_l, runs_l = renderer._parse_formula_node_runs(ltxt)
+                    # Honor explicit bold=False if requested
+                    if not lbold:
+                        runs_l = [(seg, face & ~1) for seg, face in runs_l]
+                    px, py = figure_house._point(n_el)
+                    tw = max(len(plain_l) * 5.6, 12.0)
+                    next_id += 1
+                    tid_l = next_id
+                    from xml.sax.saxutils import escape as _xml_escape
+                    s_runs = "".join(
+                        f'<s font="3" size="10" color="{c_idx}" face="{face}">{_xml_escape(seg)}</s>'
+                        for seg, face in runs_l
+                    )
+                    new_t_xml = (
+                        f'<t id="{tid_l}" p="{px - 3.2:.2f} {py + 3.5:.2f}" '
+                        f'BoundingBox="{px - 3.6:.2f} {py - 4.8:.2f} {px - 3.6 + tw:.2f} {py + 4.4:.2f}" '
+                        f'LabelJustification="Left" InterpretChemically="no">{s_runs}</t>'
+                    )
+                    node_label_replacements[nid_str] = new_t_xml
+
+    if not bg_xml and not fg_xml and not frag_inject and not node_label_replacements:
         return cdxml
 
     text_out = str(cdxml)
+    if node_label_replacements:
+        import re as _re
+        for nid_str, new_t_xml in node_label_replacements.items():
+            # Replace existing <t ...>...</t> inside <n id="nid_str" ...>...</n>, or expand self-closing <n .../>
+            pat_open = _re.compile(rf'(<n\b[^>]*\bid="{_re.escape(nid_str)}"[^>]*>)(.*?)(</n>)', _re.S)
+            m_open = pat_open.search(text_out)
+            if m_open:
+                open_tag = _re.sub(r'\s+NeedsClean="[^"]*"', '', m_open.group(1))
+                inner_n = _re.sub(r'<t\b[^>]*>.*?</t>', '', m_open.group(2), flags=_re.S)
+                text_out = text_out[:m_open.start()] + open_tag + inner_n + new_t_xml + m_open.group(3) + text_out[m_open.end():]
+            else:
+                pat_sc = _re.compile(rf'(<n\b[^>]*\bid="{_re.escape(nid_str)}"[^>]*)/>')
+                m_sc = pat_sc.search(text_out)
+                if m_sc:
+                    open_tag = _re.sub(r'\s+NeedsClean="[^"]*"', '', m_sc.group(1))
+                    text_out = text_out[:m_sc.start()] + open_tag + ">" + new_t_xml + "</n>" + text_out[m_sc.end():]
     if frag_inject:
         for fid_str, extra_lines in frag_inject.items():
             marker = f'<fragment id="{fid_str}"'

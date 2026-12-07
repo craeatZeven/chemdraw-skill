@@ -107,6 +107,7 @@ class SchemeDescriptor:
     cycle_center_text: list[str] = field(default_factory=list)  # centered annotation inside a catalytic cycle
     cycle_direction: str = "cw"                     # "cw" (clockwise) or "ccw" (counter-clockwise) catalytic cycle
     cycle_start_angle: Optional[float] = None       # degrees clockwise from 12 o'clock for first cycle intermediate
+    cycle_min_radius: Optional[float] = None        # optional minimum circle radius (pt) for visual balance in dual cycles
     abbreviate_map: dict[str, list[str]] = field(default_factory=dict)  # species id -> abbreviate groups for pre-abbrev layout
     hub_box_shape: Optional[str] = None             # "circle" or "rect" when a radial hub carries a backdrop box
     has_condition_pill: bool = False                # extra clearance between arrow shaft and reagent pill text

@@ -1266,6 +1266,25 @@ def apply_label_face(cdxml: Any, brief: Mapping, grounded: list[dict], face: str
         for s in label_t.iter("s"):
             s.set("face", _with_weight(s.get("face"), bold))
         updated += 1
+    # Also apply label_face to compound labels beneath text-only catalyst nodes (e.g. A, B, D, H).
+    text_node_labels = [
+        str(g["label"]).strip()
+        for g in grounded
+        if g.get("source") == "text" and g.get("label") and str(g["label"]).strip()
+    ]
+    if text_node_labels:
+        from collections import Counter as _Counter
+        wanted_lbls = _Counter(text_node_labels)
+        for t_el in page.findall("t"):
+            if id(t_el) in seen_texts:
+                continue
+            txt = "".join(t_el.itertext()).strip()
+            if wanted_lbls.get(txt, 0) > 0:
+                wanted_lbls[txt] -= 1
+                seen_texts.add(id(t_el))
+                for s in t_el.iter("s"):
+                    s.set("face", _with_weight(s.get("face"), bold))
+                updated += 1
     if not updated:
         return cdxml, []
     return _wrap(root, cdxml), [f"label_face={face} ({updated})"]
@@ -1471,7 +1490,7 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
 BOX_KEYS = {"color", "fill", "style", "rounded", "line_width", "shape"}
 BOX_STYLES = ("solid", "dashed")
 BOX_SHAPES = ("rect", "circle")
-PILL_KEYS = {"fill", "text_color", "border", "rounded", "min_width"}
+PILL_KEYS = {"fill", "text_color", "border", "rounded", "min_width", "target"}
 ECELL_KEYS = {"anode", "cathode", "legend", "wire_color", "divided", "source_label", "electron_flow"}
 ECELL_ELECTRODE_KEYS = {"label", "from", "to", "color", "full_height", "join_first", "events"}
 ECELL_EVENT_KEYS = {"from", "to", "join_first", "y_frac"}
@@ -1620,6 +1639,8 @@ def condition_pill_errors(brief: Mapping) -> list[str]:
             errors.append(f"{where} needs a hex fill colour.")
         if "rounded" in pill and not isinstance(pill["rounded"], bool):
             errors.append(f"{where}.rounded must be a boolean.")
+        if "target" in pill and pill["target"] not in ("above", "below", "both"):
+            errors.append(f"{where}.target must be 'above', 'below', or 'both'.")
         if pill.get("min_width") is not None and not (
             isinstance(pill["min_width"], (int, float)) and not isinstance(pill["min_width"], bool)
             and pill["min_width"] > 0
@@ -1852,7 +1873,9 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
 
     for step, pill in step_pills:
         lines: list[str] = []
-        for side in ("above", "below"):
+        target_side = str(pill.get("target") or "both")
+        sides = ("above",) if target_side == "above" else (("below",) if target_side == "below" else ("above", "below"))
+        for side in sides:
             for item in _as_list(step.get(side)):
                 txt = normalize_condition_text(condition_text(item)).strip()
                 if txt:
@@ -1880,12 +1903,12 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
         px, py = _point(target_t)
         raw_lines = [ln.strip() for ln in _text_of(target_t).splitlines() if ln.strip()] or lines
         est_w = max((renderer._estimate_text_width([ln]) for ln in raw_lines), default=24.0)
-        pill_w = max(min_w, est_w + 22.0)
+        pill_w = max(min_w, est_w + (12.0 if min_w <= 40.0 else 22.0))
         n_lines = max(1, len(raw_lines))
         # First baseline is at py; cap top ~ py - 7.5, last line bottom ~ py + (n_lines - 1) * 12.0 + 2.5
         text_top = py - 7.5
         text_bot = py + (n_lines - 1) * renderer._LINE_ADVANCE + 2.5
-        pad_y = 6.0
+        pad_y = 3.0 if min_w <= 40.0 else 6.0
         y1, y2 = text_top - pad_y, text_bot + pad_y
         just = (target_t.get("Justification") or target_t.get("CaptionJustification") or "Center").lower()
         # Keep bottom of pill clear of any horizontal reaction arrow directly underneath it
