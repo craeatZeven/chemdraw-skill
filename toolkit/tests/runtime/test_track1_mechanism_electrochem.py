@@ -147,6 +147,11 @@ def test_zimmerman_traxler_ts_conformer_with_dashed_and_partial_bonds_and_moves(
 
         r = math.hypot(mx_a - cx_a, my_a - cy_a)
         ang_deg = float(arr.get("AngularSize"))
+        assert ang_deg <= 140.0, f"Curved arrow overly ballooned ({ang_deg:.1f} deg); expected sleeker <= 140 deg arc"
+        if chord < 16.0:
+            assert int(arr.get("HeadSize")) <= 880, (
+                f"Short curved arrow (chord={chord:.1f} pt) should auto-scale arrowhead down, got HeadSize={arr.get('HeadSize')}"
+            )
         a0 = math.atan2(-(ty - cy_a), tx - cx_a)
         sweep = math.radians(ang_deg)
         pts = [
@@ -161,7 +166,7 @@ def test_zimmerman_traxler_ts_conformer_with_dashed_and_partial_bonds_and_moves(
                     f"Curved arrow touches/crosses partial-double bond/dashed rail ({ra}..{rb})"
                 )
 
-    # Explicit move.side option: accepts outside/inside/auto and rejects invalid values
+    # Explicit move.side / bulge / head_scale options
     bad_side = {
         **brief,
         "steps": [{
@@ -172,15 +177,30 @@ def test_zimmerman_traxler_ts_conformer_with_dashed_and_partial_bonds_and_moves(
     bad_rep = draw_figure(bad_side, output_path=str(tmp_path / "bad_side.cdxml"))
     assert bad_rep["ok"] is False
 
-    out_side = {
+    bad_hs = {
         **brief,
         "steps": [{
             **brief["steps"][0],
-            "moves": [{**m, "side": "outside"} for m in brief["steps"][0]["moves"]],
+            "moves": [{**brief["steps"][0]["moves"][0], "head_scale": 5.0}],
         }],
     }
-    out_rep = draw_figure(out_side, output_path=str(tmp_path / "zt_outside.cdxml"))
-    assert out_rep["ok"] is True, out_rep.get("errors")
+    assert draw_figure(bad_hs, output_path=str(tmp_path / "bad_hs.cdxml"))["ok"] is False
+
+    tuned = {
+        **brief,
+        "steps": [{
+            **brief["steps"][0],
+            "moves": [
+                {**brief["steps"][0]["moves"][0], "bulge": 0.85, "head_scale": 0.72},
+                {**brief["steps"][0]["moves"][1], "side": "outside", "head_scale": 0.78},
+                {**brief["steps"][0]["moves"][2], "head_scale": 0.70},
+            ],
+        }],
+    }
+    tuned_rep = draw_figure(tuned, output_path=str(tmp_path / "zt_tuned.cdxml"))
+    assert tuned_rep["ok"] is True, tuned_rep.get("errors")
+    tuned_heads = sorted(int(a.get("HeadSize")) for a in _root(tuned_rep).iter("arrow") if a.get("AngularSize"))
+    assert tuned_heads == [700, 720, 780]
 
 
 def test_electrochemical_divided_cell_source_label_legend_color_and_multi_events(tmp_path):

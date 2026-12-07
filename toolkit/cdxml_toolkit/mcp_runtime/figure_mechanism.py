@@ -68,7 +68,7 @@ STEP_KEYS = {
     "substrates", "hover_substrates", "products", "above", "below", "yield", "arrow", "moves",
     "ts_bracket", "direction", "above_arc", "side_arc", "cross_eq", "pill",
 }
-MOVE_KEYS = {"from", "to", "electrons", "color", "side"}
+MOVE_KEYS = {"from", "to", "electrons", "color", "side", "bulge", "head_scale"}
 MOVE_SIDES = ("auto", "outside", "inside")
 END_KEYS = {"species", "atom", "bond"}
 MECH_ARROWS = ("solid", "reversible", "resonance")
@@ -90,7 +90,7 @@ RELAYOUT_BULGE = 1.35
 SAMPLES = 24
 CARBON_REACH, LABEL_REACH = 3.5, 6.5   # how close a curve may pass an atom
 CARBON_STANDOFF, LABEL_STANDOFF = 3.0, 7.0   # where an arrow starts or stops from an atom
-HEIGHT_STEPS = (1.0, 0.72, 0.55, 1.35, 1.75)   # arc heights tried, relative to the default
+HEIGHT_STEPS = (1.0, 0.72, 0.55, 0.42, 1.35, 1.75)   # arc heights tried, relative to the default
 LABEL_OBSTACLE = 8.0
 BOX_CLEARANCE = 1.8        # minimum clearance from any non-endpoint printed label box
 BOND_CLEARANCE = 2.0       # how close an arrow may pass a bond it does not start or end at
@@ -575,6 +575,14 @@ def _move_errors(number: int, index: int, move: Any, substrates: list[str], ids:
         errors.append(f"{where}: color must be a hex colour like #2E7D32.")
     if move.get("side") not in (None, *MOVE_SIDES):
         errors.append(f"{where}: side must be one of {list(MOVE_SIDES)}.")
+    if "bulge" in move:
+        bv = move["bulge"]
+        if isinstance(bv, bool) or not isinstance(bv, (int, float)) or not (0.2 <= float(bv) <= 2.5):
+            errors.append(f"{where}: bulge must be a number between 0.2 and 2.5.")
+    if "head_scale" in move:
+        hv = move["head_scale"]
+        if isinstance(hv, bool) or not isinstance(hv, (int, float)) or not (0.4 <= float(hv) <= 2.0):
+            errors.append(f"{where}: head_scale must be a number between 0.4 and 2.0.")
     for side in ("from", "to"):
         errors += _end_errors(f"{where} {side}", move.get(side), ids)
         end = move.get(side)
@@ -2520,7 +2528,7 @@ def _arc(
     nx, ny = -uy * side, ux * side
     height = min(max(0.45 * chord, BULGE_MIN), BULGE_MAX) * scale
     if chord < 15.0:
-        height = min(height, 0.38 * chord)
+        height = min(height, min(0.36 * chord * scale, 0.42 * chord))
     # Hard cap: never exceed 188 deg total subtended angle (prevents giant 248 deg balloon loops).
     max_height = 0.5 * chord * math.tan(math.radians(188.0) / 4.0)
     height = max(min(height, max_height), 1.0)
@@ -3037,6 +3045,7 @@ def _choose_arc(
                     + cramped_pen
                     + side_pen
                     + extra_pen
+                    + (0.55 * max(0.0, sweep_deg - 130.0) if short_hook is None else 0.0)
                     + (60.0 if sweep_deg > 175.0 else 0.0)
                     + (250.0 if sweep_deg > 195.0 else 0.0)
                     + (100.0 if arc["radius"] < 5.6 else 0.0)
@@ -3332,10 +3341,11 @@ def _row_curves(
                 centre = (sum(a["x"] for a in pts) / len(pts), sum(a["y"] for a in pts) / len(pts))
             # Arrows are routed in the order given, each around those already drawn in its row.
             elec = move.get("electrons", 2)
+            move_bulge = bulge * float(move.get("bulge") or 1.0)
             arc = _choose_arc(
                 (sx, sy), src_r, (tx, ty), dst_r,
                 atoms=atoms_by_row[row], bonds=bonds_by_row[row],
-                skip=skip, placed=curves[row], bulge=bulge, centre=centre,
+                skip=skip, placed=curves[row], bulge=move_bulge, centre=centre,
                 electrons=elec, dst_keys=dst_keys,
                 text_boxes=boxes_by_row[row],
                 moved_bonds=moved_bonds,
@@ -3350,12 +3360,22 @@ def _row_curves(
                 from_lone_pair=from_lp,
                 move_side=move.get("side"),
             )
+            pts_arc = arc["pts"]
+            arc_chord = math.dist(pts_arc[0], pts_arc[-1]) if len(pts_arc) >= 2 else 20.0
+            if move.get("head_scale") is not None:
+                eff_head_scale = float(move["head_scale"])
+            elif brief.get("arrow_head_scale") is not None:
+                eff_head_scale = head_scale
+            elif arc_chord < 18.0:
+                eff_head_scale = max(0.66, min(1.0, 0.40 + 0.032 * arc_chord))
+            else:
+                eff_head_scale = head_scale
             curves[row].append({
                 "step": number, "move": index, "electrons": elec, "dst_keys": dst_keys,
-                "color": move.get("color"), "arc": arc, "pts": arc["pts"], "skip": skip,
+                "color": move.get("color"), "arc": arc, "pts": pts_arc, "skip": skip,
                 "moved_bonds": moved_bonds, "endpoint_atom_keys": endpoint_atom_keys,
                 "endpoint_pts": [(sx, sy), (tx, ty)],
-                "head_scale": head_scale,
+                "head_scale": eff_head_scale,
                 "line_width": arc_lw,
                 "src_atom_key": (src_inst.uid, int(m_from["atom"])) if (not from_is_bond and m_from.get("atom") is not None) else None,
             })
