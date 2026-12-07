@@ -151,10 +151,17 @@ def _header_errors(header, *, prefix: str = "header", allowed_keys: set[str] | N
         for number, item in enumerate(items, 1):
             if not isinstance(item, dict) or not (item.get("smiles") or item.get("name")):
                 if isinstance(item, dict) and item.get('text'):
-                    # A reagent written as its abbreviation ("S8") rather than drawn.
-                    unknown = sorted(set(item) - {'text', 'label'})
+                    # A reagent written as its abbreviation ("S8", "CF2HCO2K") rather than drawn.
+                    unknown = sorted(set(item) - {'text', 'label', 'color', 'bold', 'italic'})
                     if unknown:
                         errors.append(f"{prefix} {side}[{number}] text item has unknown keys {unknown}.")
+                    if item.get("color") is not None and not (
+                        isinstance(item["color"], str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", item["color"])
+                    ):
+                        errors.append(f"{prefix} {side}[{number}]: color must be a hex colour like #0B4F8A.")
+                    for flag in ("bold", "italic"):
+                        if item.get(flag) is not None and not isinstance(item[flag], bool):
+                            errors.append(f"{prefix} {side}[{number}]: {flag} must be true or false.")
                     continue
                 errors.append(f"{prefix} {side}[{number}] needs a smiles, a name or a text; write R groups as [*:1], [*:2].")
                 continue
@@ -730,6 +737,12 @@ def _ground_header(header: dict | None, *, default_abbreviate: list[str] | None 
                     entry["color"] = item["color"].upper()
             elif item not in structural:
                 entry = {"text": item["text"]}
+                if item.get("color"):
+                    entry["color"] = item["color"].upper()
+                if item.get("bold") is not None:
+                    entry["bold"] = bool(item["bold"])
+                if item.get("italic") is not None:
+                    entry["italic"] = bool(item["italic"])
             else:
                 continue
             if item.get("label"):

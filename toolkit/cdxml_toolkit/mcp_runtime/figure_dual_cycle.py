@@ -17,11 +17,13 @@ from typing import Any
 from . import artifact_safety, figure_house
 
 DUAL_CYCLE_KEYS = {
-    "kind", "title", "cycles", "bridges", "bridge_gap", "legend", "style", "charges",
+    "kind", "title", "cycles", "bridges", "bridge_gap", "coupling", "legend", "style", "charges",
     "label_face", "max_width",
 }
-BRIDGE_KEYS = {"from_cycle", "to_cycle", "y_fraction", "label", "sublabel", "arrow", "color", "pill"}
-BRIDGE_ARROWS = ("solid", "dashed", "reversible")
+BRIDGE_KEYS = {"from_cycle", "to_cycle", "y_fraction", "label", "sublabel", "arrow", "color", "pill", "pill_style"}
+BRIDGE_ARROWS = ("solid", "dashed", "reversible", "none")
+COUPLING_MODES = ("bridge", "tangent")
+PILL_STYLES = ("pastel", "solid")
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
@@ -50,6 +52,8 @@ def _validate(brief: dict) -> list[str]:
     style_err = style_preset_error(brief.get("style"))
     if style_err:
         errors.append(style_err)
+    if brief.get("coupling", "bridge") not in COUPLING_MODES:
+        errors.append(f"coupling must be one of {list(COUPLING_MODES)}.")
     cycles = brief.get("cycles")
     if not isinstance(cycles, list) or len(cycles) != 2:
         errors.append("cycles must be a list of exactly 2 catalytic cycle briefs [left_cycle, right_cycle].")
@@ -87,6 +91,9 @@ def _validate(brief: dict) -> list[str]:
                 pill = br.get("pill")
                 if pill is not None and not isinstance(pill, bool) and not (isinstance(pill, str) and _HEX_RE.match(pill)):
                     errors.append(f"{where}: pill must be true, false, or a #RRGGBB fill color.")
+                ps = br.get("pill_style")
+                if ps is not None and ps not in PILL_STYLES:
+                    errors.append(f"{where}: pill_style must be one of {list(PILL_STYLES)}.")
     return errors
 
 
@@ -160,6 +167,7 @@ def _build_bridges_cdxml(
     y_top_band: float,
     band_h: float,
     bridges: list[dict],
+    coupling: str = "bridge",
 ) -> str:
     """Build a native ACS 1996 CDXML layer containing only the center coupling bridges."""
     from ..text_formatting import build_formatted_s_xml, normalize_condition_text
@@ -176,7 +184,7 @@ def _build_bridges_cdxml(
         (0.0, 0.0, 1.0),
         (1.0, 0.0, 1.0),
     ]
-    color_idx: dict[str, int] = {"#000000": 0}
+    color_idx: dict[str, int] = {"#000000": 0, "#FFFFFF": 2}
 
     def _cid(hex_col: str | None) -> int:
         if not hex_col:
@@ -204,7 +212,11 @@ def _build_bridges_cdxml(
         tc = int(br.get("to_cycle", 1))
         col_hex = br.get("color")
         c_idx = _cid(col_hex)
-        arrow_kind = br.get("arrow", "solid")
+        pill = br.get("pill")
+        pill_style = str(br.get("pill_style") or "pastel")
+        # In tangent coupling, a pill badge without an explicit arrow renders as a clean contact-zone badge.
+        default_arrow = "none" if (coupling == "tangent" and pill) else "solid"
+        arrow_kind = br.get("arrow") or default_arrow
         ax1, ax2 = (x_left, x_right) if fc < tc else (x_right, x_left)
         x_lo, x_hi = min(ax1, ax2), max(ax1, ax2)
 
@@ -222,7 +234,7 @@ def _build_bridges_cdxml(
                 f'HeadSize="900" ArrowheadCenterSize="788" ArrowheadWidth="225" '
                 f'Head3D="{x_lo:.2f} {by + dy:.2f} 0" Tail3D="{x_hi:.2f} {by + dy:.2f} 0" LineWidth="0.60" />'
             )
-        else:
+        elif arrow_kind != "none":
             ltype = ' LineType="Dashed"' if arrow_kind == "dashed" else ""
             elements.append(
                 f'<arrow id="{_id()}" BoundingBox="{x_lo:.2f} {by - 3.0:.2f} {x_hi:.2f} {by + 3.0:.2f}" '
@@ -235,25 +247,33 @@ def _build_bridges_cdxml(
         if lbl:
             norm_lbl = normalize_condition_text(str(lbl))
             lw = text_width(norm_lbl, style, bold=True)
-            pill = br.get("pill")
-            ly = by - (9.5 if pill else 6.5)
+            if arrow_kind == "none":
+                ly = by + 3.2
+            else:
+                ly = by - (9.5 if pill else 6.5)
+            text_color_idx = c_idx
             if pill:
-                fill_hex = pill if isinstance(pill, str) else _soft_tint(col_hex or "#1F4E9E", 0.86)
+                if pill_style == "solid":
+                    fill_hex = pill if isinstance(pill, str) else (col_hex or "#1A1A1A")
+                    text_color_idx = 2  # crisp white text on solid dark/accent badge
+                else:
+                    fill_hex = pill if isinstance(pill, str) else _soft_tint(col_hex or "#1F4E9E", 0.86)
                 f_idx = _cid(fill_hex)
-                px1 = mid_x - lw / 2.0 - 5.5
-                px2 = mid_x + lw / 2.0 + 5.5
+                pad_x = 6.5 if pill_style == "solid" else 5.5
+                px1 = mid_x - lw / 2.0 - pad_x
+                px2 = mid_x + lw / 2.0 + pad_x
                 py1 = ly - 9.8
                 py2 = ly + 3.2
                 # In ChemDraw RoundEdge Filled, `color` sets the fill colour; put pill at lower Z behind text.
                 elements.append(
                     f'<graphic id="{_id()}" BoundingBox="{px2:.2f} {py2:.2f} {px1:.2f} {py1:.2f}" '
                     f'Z="{_id()}" color="{f_idx}" GraphicType="Rectangle" '
-                    f'RectangleType="RoundEdge Filled" CornerRadius="400" LineWidth="0.60" '
+                    f'RectangleType="RoundEdge Filled" CornerRadius="350" LineWidth="0.60" '
                     f'Center3D="{(px1 + px2) / 2:.2f} {(py1 + py2) / 2:.2f} 0" '
                     f'MajorAxisEnd3D="{px2:.2f} {(py1 + py2) / 2:.2f} 0" '
                     f'MinorAxisEnd3D="{(px1 + px2) / 2:.2f} {py2:.2f} 0" />'
                 )
-            runs_xml = build_formatted_s_xml(norm_lbl, font="3", size="9.5", color=str(c_idx))
+            runs_xml = build_formatted_s_xml(norm_lbl, font="3", size="9.5", color=str(text_color_idx))
             runs_xml = re.sub(
                 r'face="(\d+)"',
                 lambda m: f'face="{int(m.group(1)) | 1}"',
@@ -270,7 +290,7 @@ def _build_bridges_cdxml(
         if sub:
             norm_sub = normalize_condition_text(str(sub))
             sw = text_width(norm_sub, style)
-            sy = by + 12.5
+            sy = by + (15.5 if arrow_kind == "none" else 12.5)
             sub_xml = build_formatted_s_xml(norm_sub, font="3", size="9.0", color=str(c_idx))
             elements.append(
                 f'<t id="{_id()}" p="{mid_x:.2f} {sy:.2f}" '
@@ -295,13 +315,19 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
         return _failure(errors, kind="dual_cycle")
 
     bridges = list(brief.get("bridges") or [])
+    coupling = str(brief.get("coupling") or "bridge")
     style = style_settings({})
     max_lbl_w = 0.0
     for br in bridges:
         for key in ("label", "sublabel"):
             if br.get(key):
                 max_lbl_w = max(max_lbl_w, text_width(normalize_condition_text(str(br[key])), style, bold=(key == "label")))
-    bridge_gap = float(brief.get("bridge_gap") or max(68.0, max_lbl_w + 34.0))
+    if brief.get("bridge_gap") is not None:
+        bridge_gap = float(brief["bridge_gap"])
+    elif coupling == "tangent":
+        bridge_gap = max(24.0, max_lbl_w + 18.0)
+    else:
+        bridge_gap = max(68.0, max_lbl_w + 34.0)
 
     cycle_reports: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="dual-cycle-") as scratch:
@@ -325,25 +351,82 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
             cycle_sizes.append((bx2 - bx1, by2 - by1))
 
         (w0, h0), (w1, h1) = cycle_sizes
-        total_h = max(h0, h1)
-        y0 = (total_h - h0) / 2.0
-        y1 = (total_h - h1) / 2.0
-        x1 = w0 + bridge_gap
-        total_w = x1 + w1
+        # In tangent mode, align cycles by their ring circles (Center3D / AngularSize arcs) so peripheral
+        # substrates don't force an oversized gap, while still guaranteeing zero bounding-box collision.
+        def _ring_x_and_y(cpath: Path) -> tuple[float, float, float, float, list[tuple[float, float, float, float]]]:
+            root_c = parse_cdxml(str(cpath))
+            page_c = root_c.find("page")
+            bx1, by1, bx2, by2 = content_box(list(page_c))
+            arc_boxes = []
+            el_boxes = []
+            for el in page_c:
+                bb = el.get("BoundingBox")
+                if not bb:
+                    continue
+                vals = [float(v) for v in bb.split()]
+                if len(vals) != 4:
+                    continue
+                rx1, ry1, rx2, ry2 = min(vals[0], vals[2]) - bx1, min(vals[1], vals[3]) - by1, max(vals[0], vals[2]) - bx1, max(vals[1], vals[3]) - by1
+                el_boxes.append((rx1, ry1, rx2, ry2))
+                if el.tag == "arrow" and el.get("AngularSize") and el.get("Center3D"):
+                    if el.get("ArrowheadHead") == "Full" or el.get("ArrowheadTail") == "Full":
+                        arc_boxes.append((rx1, ry1, rx2, ry2))
+            if arc_boxes:
+                ax1 = min(b[0] for b in arc_boxes)
+                ay1 = min(b[1] for b in arc_boxes)
+                ax2 = max(b[2] for b in arc_boxes)
+                ay2 = max(b[3] for b in arc_boxes)
+                return ax1, ay1, ax2, ay2, el_boxes
+            return 0.0, 0.0, bx2 - bx1, by2 - by1, el_boxes
 
-        band_top = max(y0, y1)
-        band_h = min(h0, h1)
+        if coupling == "tangent":
+            a0x1, a0y1, a0x2, a0y2, boxes0 = _ring_x_and_y(cycle_paths[0])
+            a1x1, a1y1, a1x2, a1y2, boxes1 = _ring_x_and_y(cycle_paths[1])
+            # Vertically align the centers of the two ring circles
+            cy0_local = (a0y1 + a0y2) / 2.0
+            cy1_local = (a1y1 + a1y2) / 2.0
+            top_align = max(cy0_local, cy1_local)
+            y0 = top_align - cy0_local
+            y1 = top_align - cy1_local
+            # Target ring-to-ring gap of bridge_gap, clamped outward if any outer element of cycle 1 would hit cycle 0
+            x1 = (a0x2 + bridge_gap) - a1x1
+            for bx0 in boxes0:
+                b0 = (bx0[0], bx0[1] + y0, bx0[2], bx0[3] + y0)
+                for bx1 in boxes1:
+                    b1y1, b1y2 = bx1[1] + y1, bx1[3] + y1
+                    if b1y1 < b0[3] + 8.0 and b1y2 > b0[1] - 8.0:
+                        min_x1 = (b0[2] + 10.0) - bx1[0]
+                        if min_x1 > x1:
+                            x1 = min_x1
+            bridge_x_left = a0x2 + 2.0
+            bridge_x_right = x1 + a1x1 - 2.0
+            band_top = top_align - min(a0y2 - a0y1, a1y2 - a1y1) / 2.0
+            band_h = min(a0y2 - a0y1, a1y2 - a1y1)
+            total_w = max(w0, x1 + w1)
+            total_h = max(y0 + h0, y1 + h1)
+        else:
+            total_h = max(h0, h1)
+            y0 = (total_h - h0) / 2.0
+            y1 = (total_h - h1) / 2.0
+            x1 = w0 + bridge_gap
+            total_w = x1 + w1
+            bridge_x_left = w0 + 6.0
+            bridge_x_right = x1 - 6.0
+            band_top = max(y0, y1)
+            band_h = min(h0, h1)
+
         parts = [
             {"file": str(cycle_paths[0]), "at": [0.0, y0], "anchor": "top-left"},
             {"file": str(cycle_paths[1]), "at": [x1, y1], "anchor": "top-left"},
         ]
         if bridges:
             br_cdxml = _build_bridges_cdxml(
-                x_left=w0 + 6.0,
-                x_right=x1 - 6.0,
+                x_left=bridge_x_left,
+                x_right=bridge_x_right,
                 y_top_band=band_top,
                 band_h=band_h,
                 bridges=bridges,
+                coupling=coupling,
             )
             br_path = work / "bridges.cdxml"
             br_path.write_text(br_cdxml, encoding="utf-8")

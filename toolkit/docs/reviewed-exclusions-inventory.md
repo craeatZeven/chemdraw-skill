@@ -365,18 +365,18 @@
 
 ## `mcp_runtime.figure_draw`
 
-- **function**, line 866: `bold_arrows(cdxml: Any, slug: str) -> Any` - Arrows at 1.5 times the document's line width (the preset's unless a house style measured it).
-- **function**, line 832: `brief_house(brief: dict) -> HouseStyle | None` - The brief's house style, or None when ``style`` is a measurement preset or absent.
-- **function**, line 840: `brief_style(brief: dict) -> tuple[str, float]` - The brief's preset slug (a house style's base preset) and the factor from ACS geometry to it.
-- **function**, line 94: `charge_errors(brief: dict) -> list[str]` - charges: how charges are drawn, superscript (the default) or circled.
-- **function**, line 1084: `draw_figure(brief: dict | str, output_path: str | None = None, render: bool = False) -> dict` - Draw a reaction scheme from a brief and check it, in one call.
-- **function**, line 821: `style_preset_error(style: Any) -> str | None` - Error text for a brief ``style`` that is neither a built-in preset nor a house style, else None.
-- **function**, line 856: `style_report(slug: str, house: HouseStyle | None = None, applied: list[str] | None = None, skipped: list[str] | None = None) -> dict` - No public docstring in the audited version.
-- **function**, line 847: `styled(cdxml: Any, slug: str) -> Any` - Apply a preset to a document laid out at ACS geometry; ACS documents are unchanged.
+- **function**, line 874: `bold_arrows(cdxml: Any, slug: str) -> Any` - Arrows at 1.5 times the document's line width (the preset's unless a house style measured it).
+- **function**, line 840: `brief_house(brief: dict) -> HouseStyle | None` - The brief's house style, or None when ``style`` is a measurement preset or absent.
+- **function**, line 848: `brief_style(brief: dict) -> tuple[str, float]` - The brief's preset slug (a house style's base preset) and the factor from ACS geometry to it.
+- **function**, line 95: `charge_errors(brief: dict) -> list[str]` - charges: how charges are drawn, superscript (the default) or circled.
+- **function**, line 1092: `draw_figure(brief: dict | str, output_path: str | None = None, render: bool = False) -> dict` - Draw a reaction scheme from a brief and check it, in one call.
+- **function**, line 829: `style_preset_error(style: Any) -> str | None` - Error text for a brief ``style`` that is neither a built-in preset nor a house style, else None.
+- **function**, line 864: `style_report(slug: str, house: HouseStyle | None = None, applied: list[str] | None = None, skipped: list[str] | None = None) -> dict` - No public docstring in the audited version.
+- **function**, line 855: `styled(cdxml: Any, slug: str) -> Any` - Apply a preset to a document laid out at ACS geometry; ACS documents are unchanged.
 
 ## `mcp_runtime.figure_dual_cycle`
 
-- **function**, line 285: `draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict` - Draw two coupled catalytic cycles side-by-side with central transfer/redox bridges.
+- **function**, line 305: `draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict` - Draw two coupled catalytic cycles side-by-side with central transfer/redox bridges.
 
 ## `mcp_runtime.figure_editing`
 
@@ -436,7 +436,7 @@
 
 ## `mcp_runtime.figure_scope`
 
-- **function**, line 920: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
+- **function**, line 933: `draw_scope(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a scope panel; called by draw_figure for ``kind: scope``.
 
 ## `mcp_runtime.figure_table`
 
@@ -701,29 +701,29 @@
 
 ## `publication.house_styles`
 
-- **function**, line 285: `group_name(name: str) -> str` - The table name of an abbreviation, resolving accepted spellings.
-- **function**, line 499: `house_style(name: str, directory: str | Path | None = None) -> HouseStyle` - One house style by slug or display name (any case).
-- **function**, line 527: `house_style_summary(style: HouseStyle) -> dict` - The fields ``cdx.py styles`` lists.
-- **class**, line 304: `HouseStyle` - No public docstring in the audited version.
-- **method**, line 325: `HouseStyle.as_dict() -> dict` - No public docstring in the audited version.
-- **method**, line 315: `HouseStyle.convention(key: str, default: Any = None) -> Any` - No public docstring in the audited version.
-- **method**, line 319: `HouseStyle.figure_convention(figure_type: str, key: str, default: Any = None) -> Any` - A convention of one figure type (``mechanism``, ``catalytic_cycle`` ...), or ``default``.
-- **function**, line 495: `list_house_styles(directory: str | Path | None = None) -> list[HouseStyle]` - No public docstring in the audited version.
-- **function**, line 471: `load_house_styles(directory: str | Path | None = None) -> dict[str, HouseStyle]` - Every card in the data folder (or ``directory``), validated, by slug.
-- **function**, line 290: `resolve_abbreviation(name: str) -> tuple[str, str, str, str] | None` - Resolve an abbreviation from built-in ABBREVIATIONS first, then local ChemDraw Nicknames/*.cdxml.
-- **function**, line 509: `resolve_style(name: str, directory: str | Path | None = None) -> tuple[str, Any]` - ("preset", preset dict) for a measurement preset, ("house", HouseStyle) for a house style.
-- **function**, line 335: `validate_card(card: Any, *, source: str = 'card') -> HouseStyle` - A :class:`HouseStyle` from one card; ValueError listing every problem otherwise.
+- **function**, line 287: `group_name(name: str) -> str` - The table name of an abbreviation, resolving accepted spellings.
+- **function**, line 501: `house_style(name: str, directory: str | Path | None = None) -> HouseStyle` - One house style by slug or display name (any case).
+- **function**, line 529: `house_style_summary(style: HouseStyle) -> dict` - The fields ``cdx.py styles`` lists.
+- **class**, line 306: `HouseStyle` - No public docstring in the audited version.
+- **method**, line 327: `HouseStyle.as_dict() -> dict` - No public docstring in the audited version.
+- **method**, line 317: `HouseStyle.convention(key: str, default: Any = None) -> Any` - No public docstring in the audited version.
+- **method**, line 321: `HouseStyle.figure_convention(figure_type: str, key: str, default: Any = None) -> Any` - A convention of one figure type (``mechanism``, ``catalytic_cycle`` ...), or ``default``.
+- **function**, line 497: `list_house_styles(directory: str | Path | None = None) -> list[HouseStyle]` - No public docstring in the audited version.
+- **function**, line 473: `load_house_styles(directory: str | Path | None = None) -> dict[str, HouseStyle]` - Every card in the data folder (or ``directory``), validated, by slug.
+- **function**, line 292: `resolve_abbreviation(name: str) -> tuple[str, str, str, str] | None` - Resolve an abbreviation from built-in ABBREVIATIONS first, then local ChemDraw Nicknames/*.cdxml.
+- **function**, line 511: `resolve_style(name: str, directory: str | Path | None = None) -> tuple[str, Any]` - ("preset", preset dict) for a measurement preset, ("house", HouseStyle) for a house style.
+- **function**, line 337: `validate_card(card: Any, *, source: str = 'card') -> HouseStyle` - A :class:`HouseStyle` from one card; ValueError listing every problem otherwise.
 
 ## `publication.layout`
 
-- **function**, line 3334: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
-- **function**, line 3364: `check_pages(project, roots, spec)` - No public docstring in the audited version.
-- **function**, line 1871: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
+- **function**, line 3353: `bounds(node, style, pad_scale = 1.2)` - No public docstring in the audited version.
+- **function**, line 3383: `check_pages(project, roots, spec)` - No public docstring in the audited version.
+- **function**, line 1890: `create_pages(records, spec, stage, start_index = 0)` - No public docstring in the audited version.
 - **function**, line 94: `fragment_mol(fragment)` - No public docstring in the audited version.
 - **function**, line 122: `header_identities(spec)` - What the header scheme draws, as the page check counts structures (R numbers removed).
 - **function**, line 351: `header_objects(spec, style, left, top, *, bond_scale = 1.7, header_dict = None, key_prefix = 'header_', ref_mol = None, contracts_out = None)` - The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme: substrates joined by "+", the arrow with its conditions, products, and optional alongside reference molecules with their labels.
-- **function**, line 3360: `overlap(a, b)` - No public docstring in the audited version.
-- **function**, line 1549: `prepare(records, spec)` - No public docstring in the audited version.
+- **function**, line 3379: `overlap(a, b)` - No public docstring in the audited version.
+- **function**, line 1568: `prepare(records, spec)` - No public docstring in the audited version.
 - **function**, line 82: `style_settings(spec)` - No public docstring in the audited version.
 - **function**, line 127: `sub_scheme_identities(spec)` - What all bottom sub_schemes draw, as the page check counts structures.
 

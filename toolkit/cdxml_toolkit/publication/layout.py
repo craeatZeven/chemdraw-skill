@@ -365,7 +365,8 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
             default=0.0,
         )
         if item.get('text') and not item.get('smiles'):
-            return {'item': item, 'text': True, 'w': max(text_width(item['text'], style), lbl_w),
+            is_bold = bool(item.get('bold'))
+            return {'item': item, 'text': True, 'w': max(text_width(item['text'], style, bold=is_bold), lbl_w),
                     'h': size * 1.6, 'x0': 0.0, 'y0': -size * 0.8, 'dropped': [], 'contracted': [], 'dep_skel': None}
         # The general reaction is drawn larger than the grid below it unless coords/bond_scale specify otherwise.
         header_bond = float(style['bond_length']) * bond_scale
@@ -569,9 +570,27 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
         if s.get('text'):
             plain = s['item']['text']
             runs = chemical_runs(plain)
-            objects.append({'type': 'text', 'id': key, 'text': plain, 'align': 'Center',
-                            'size': size, 'position': [x + gap + s['w'] / 2, mid + size * 0.35],
-                            **({'runs': runs} if runs else {})})
+            is_bold = bool(s['item'].get('bold'))
+            is_italic = bool(s['item'].get('italic'))
+            t_col = s['item'].get('color')
+            if is_bold or is_italic or t_col:
+                styled_runs = []
+                for r in (runs or [{'text': plain}]):
+                    rr = dict(r)
+                    if is_bold:
+                        rr['bold'] = True
+                    if is_italic:
+                        rr['italic'] = True
+                    if t_col:
+                        rr['color'] = t_col
+                    styled_runs.append(rr)
+                runs = styled_runs
+            txt_obj = {'type': 'text', 'id': key, 'text': plain, 'align': 'Center',
+                       'size': size, 'position': [x + gap + s['w'] / 2, mid + size * 0.35],
+                       **({'runs': runs} if runs else {})}
+            if t_col:
+                txt_obj['color'] = t_col
+            objects.append(txt_obj)
             bottom = max(bottom, mid + size)
             if s['item'].get('label'):
                 _emit_label_lines(s['item']['label'], x + gap + s['w'] / 2, lbl_y=lbl_y)

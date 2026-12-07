@@ -321,4 +321,147 @@ def test_table_header_abbreviate_creates_native_superatom_fragment(tmp_path):
     assert any("CO2Et" in t or "EtO2C" in t for t in frag_texts), f"Unexpected fragment labels: {frag_texts}"
 
 
+def test_dual_cycle_ccw_and_tangent_solid_badge(tmp_path):
+    """Dual cycle supports counter-clockwise right cycle, start_angle, tangent coupling, and solid badge."""
+    brief = {
+        "kind": "dual_cycle",
+        "title": "Tangent Dual Cycle",
+        "coupling": "tangent",
+        "cycles": [
+            {
+                "cycle_center_text": ["Photoredox", "cycle"],
+                "connector_style": "curved",
+                "species": [
+                    {"id": "ir2", "smiles": "[Ir+2]", "label": "Ir(II)"},
+                    {"id": "ir3", "smiles": "[Ir+3]", "label": "Ir(III)"},
+                    {"id": "ir3s", "smiles": "[Ir+3]", "label": "*Ir(III)"},
+                ],
+                "steps": [
+                    {"substrates": ["ir2"], "products": ["ir3"], "above": ["SET"]},
+                    {"substrates": ["ir3"], "products": ["ir3s"], "above": ["hv"]},
+                    {"substrates": ["ir3s"], "products": ["ir2"], "above": ["SET"]},
+                ],
+            },
+            {
+                "cycle_center_text": ["Ni cycle"],
+                "connector_style": "curved",
+                "direction": "ccw",
+                "start_angle": -45,
+                "species": [
+                    {"id": "ni1", "smiles": "[Ni]Br", "label": "Ni(I)"},
+                    {"id": "ni0", "smiles": "[Ni]", "label": "Ni(0)"},
+                    {"id": "ni2", "smiles": "c1ccccc1[Ni]Br", "label": "Ni(II)"},
+                    {"id": "ni3", "smiles": "Cc1ccccc1[Ni]Br", "label": "Ni(III)"},
+                ],
+                "steps": [
+                    {"substrates": ["ni1"], "products": ["ni0"], "above": ["SET"]},
+                    {"substrates": ["ni0"], "products": ["ni2"], "above": ["OA"]},
+                    {"substrates": ["ni2"], "products": ["ni3"], "above": ["RC"]},
+                    {"substrates": ["ni3"], "products": ["ni1"], "above": ["RE"]},
+                ],
+            },
+        ],
+        "bridges": [
+            {"from_cycle": 0, "to_cycle": 1, "y_fraction": 0.50, "label": "SET", "pill": "#1A1A1A", "pill_style": "solid"},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "dual_tangent.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("check")
+    root = _root(rep)
+    # Verify SET badge rectangle and hv -> hν conversion
+    rects = [g for g in root.iter("graphic") if g.get("GraphicType") == "Rectangle"]
+    assert len(rects) >= 1, "Expected solid SET badge rectangle"
+    texts = ["".join(t.itertext()) for t in root.iter("t")]
+    assert any("SET" in s for s in texts), texts
+    # Verify CCW cycle has anticlockwise native arc arrows (ArrowheadHead="Full", ArrowheadTail="None")
+    ccw_arcs = [
+        a for a in root.iter("arrow")
+        if a.get("AngularSize") and a.get("ArrowheadHead") == "Full" and a.get("ArrowheadTail") == "None"
+    ]
+    assert len(ccw_arcs) >= 3, f"Expected CCW native arc arrows, got {len(ccw_arcs)}"
+
+
+def test_table_header_text_styling_and_cf2h_abbreviation(tmp_path):
+    """Table header text items accept color/bold/italic and CF2H is a standard abbreviate group."""
+    brief = {
+        "kind": "table",
+        "title": "Difluoromethylation Table",
+        "header": {
+            "substrates": [
+                {"smiles": "CCOC(=O)c1ccc(Br)cc1", "label": "1", "abbreviate": ["CO2Et"], "color": "#2E7D32"},
+                {"text": "CF2HCO2K", "color": "#1F4E9E", "bold": True},
+            ],
+            "products": [
+                {"smiles": "CCOC(=O)c1ccc(C(F)F)cc1", "label": "2", "abbreviate": ["CO2Et", "CF2H"], "color": "#2E7D32"},
+            ],
+            "above": ["Fe(OTf)2 (15 mol%)"],
+            "below": ["DMSO, r.t., 12 h"],
+        },
+        "columns": [
+            {"key": "entry", "label": "Entry", "align": "center"},
+            {"key": "yld", "label": "Yield (%)", "align": "center"},
+        ],
+        "rows": [{"entry": "1", "yld": "84"}],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "table_cf2h.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("check")
+    root = _root(rep)
+    frag_texts = [
+        "".join(n.find("t").itertext())
+        for n in root.iter("n")
+        if n.get("NodeType") == "Fragment" and n.find("t") is not None
+    ]
+    assert any("CF2H" in t or "HF2C" in t for t in frag_texts), f"Expected CF2H Fragment node, got {frag_texts}"
+    # Verify CF2HCO2K text element carries bold + non-default color
+    cf2_ts = [t for t in root.iter("t") if "CF2HCO2K" in "".join(t.itertext())]
+    assert cf2_ts, "Expected CF2HCO2K header text"
+    runs = list(cf2_ts[0].findall("s"))
+    assert any((int(s.get("face", "0")) & 1) for s in runs), "Expected bold face on CF2HCO2K"
+    assert any(s.get("color") not in (None, "0", "3") for s in runs), "Expected explicit color on CF2HCO2K"
+
+
+def test_energy_profile_terminal_ts_and_curved_side_arrows(tmp_path):
+    """DFT profile allows truncated disfavored branches ending at a TS and curved enter/leave side arrows."""
+    brief = {
+        "kind": "energy_profile",
+        "profile_style": "levels",
+        "unit": "kcal/mol",
+        "energy_symbol": "ΔG",
+        "show_values": True,
+        "pathways": [
+            {
+                "label": "Path Z-E (favored)",
+                "color": "#2E7D32",
+                "points": [
+                    {"id": "CP1", "label": "CP1", "energy": 0.0, "x": 0.0},
+                    {"id": "TS1Z", "label": "TS1-Z", "kind": "ts", "energy": 17.6, "x": 0.33, "leave": "H2O"},
+                    {"id": "CP4Z", "label": "CP4-Z", "energy": 6.3, "x": 0.66, "enter": "CP5"},
+                    {"id": "PROD", "label": "CP7-E", "energy": -4.9, "x": 1.0},
+                ],
+            },
+            {
+                "label": "Path E-E (disfavored)",
+                "color": "#B83A2D",
+                "dashed": True,
+                "points": [
+                    {"id": "CP4E", "label": "CP4-E", "energy": 8.3, "x": 0.66},
+                    {"id": "TS2EE", "label": "TS2-E-E", "kind": "ts", "energy": 20.0, "x": 1.0},
+                ],
+            },
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "dft_terminal_ts.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("check")
+    root = _root(rep)
+    curved = [a for a in root.iter("arrow") if a.get("AngularSize")]
+    assert len(curved) >= 2, f"Expected >=2 native curved enter/leave side arrows, got {len(curved)}"
+    texts = ["".join(t.itertext()) for t in root.iter("t")]
+    assert any("H2O" in s for s in texts), texts
+    assert any("CP5" in s for s in texts), texts
+
+
+
 

@@ -3997,15 +3997,19 @@ def _build_cycle_arc(cx: float, cy: float, radius: float, start: float, end: flo
     return f'<arrow {" ".join(attrs)}/>', aid, (pts[::-1] if reverse else pts)
 
 
-def _build_cycle_equilibrium(cx: float, cy: float, radius: float, start: float, end: float, ids: _IDGen
+def _build_cycle_equilibrium(cx: float, cy: float, radius: float, start: float, end: float, ids: _IDGen,
+                             reverse: bool = False
                              ) -> Tuple[List[str], List[Tuple[float, float]], List[Tuple[float, float]], int]:
     """An equilibrium step of a cycle: the forward arc just outside the cycle's circle and the
     backward arc just inside, over one span, both half-headed. Returns (xml parts, forward
     points, backward points, the forward arc's id), points from tail to head."""
     half = CYCLE_EQUILIBRIUM_GAP / 2.0
-    forward, forward_id, out_pts = _build_cycle_arc(cx, cy, radius + half, start, end, ids, head=CYCLE_EQUILIBRIUM_BARB)
-    backward, _, in_pts = _build_cycle_arc(cx, cy, radius - half, start, end, ids, head=CYCLE_EQUILIBRIUM_BARB,
-                                           reverse=True)
+    forward, forward_id, out_pts = _build_cycle_arc(
+        cx, cy, radius + half, start, end, ids, head=CYCLE_EQUILIBRIUM_BARB, reverse=reverse
+    )
+    backward, _, in_pts = _build_cycle_arc(
+        cx, cy, radius - half, start, end, ids, head=CYCLE_EQUILIBRIUM_BARB, reverse=(not reverse)
+    )
     return [forward, backward], out_pts, in_pts, forward_id
 
 
@@ -4282,10 +4286,15 @@ def _layout_catalytic_cycle(
 
     pad = 8.0 * gap_scale
     min_arrow_len = 28.0
+    is_ccw = getattr(scheme, "cycle_direction", "cw") == "ccw"
+    start_deg = getattr(scheme, "cycle_start_angle", None)
+    base_angle = -math.pi / 2.0 + (math.radians(float(start_deg)) if start_deg is not None else 0.0)
+    dir_sign = -1.0 if is_ccw else 1.0
+    step_ang = 2.0 * math.pi / n_steps
 
     # Ensure radius is large enough that structures do not overlap and chord arrows fit cleanly
     for _ in range(24):
-        angles = [-math.pi / 2.0 + 2.0 * math.pi * k / n_steps for k in range(n_steps)]
+        angles = [base_angle + dir_sign * step_ang * k for k in range(n_steps)]
         centers = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
         boxes: List[Tuple[float, float, float, float]] = []
         for (ix, iy), frag, rel in zip(centers, inter_frags, inter_rel):
@@ -4336,7 +4345,7 @@ def _layout_catalytic_cycle(
     placed_boxes: List[Tuple[float, float, float, float]] = []
     frag_ids: List[int] = []
     final_boxes: List[Tuple[float, float, float, float]] = []
-    angles = [-math.pi / 2.0 + 2.0 * math.pi * k / n_steps for k in range(n_steps)]
+    angles = [base_angle + dir_sign * step_ang * k for k in range(n_steps)]
     centers = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
     lowest_y = cy + radius
 
@@ -4370,19 +4379,21 @@ def _layout_catalytic_cycle(
     arrow_paths: List[List[Tuple[float, float]]] = []
     for k, step in enumerate(steps):
         nk = (k + 1) % n_steps
+        a_lo, a_hi = (angles[k] - step_ang, angles[k]) if is_ccw else (angles[k], angles[k] + step_ang)
+        box_lo, box_hi = (final_boxes[nk], final_boxes[k]) if is_ccw else (final_boxes[k], final_boxes[nk])
         span = None
         if n_steps >= 2 and step.arrow_style in (None, "solid", "dashed"):
-            span = _cycle_arc_span(cx, cy, radius, angles[k], angles[k] + 2.0 * math.pi / n_steps,
-                                   final_boxes[k], final_boxes[nk], pad, min_arrow_len)
+            span = _cycle_arc_span(cx, cy, radius, a_lo, a_hi, box_lo, box_hi, pad, min_arrow_len)
         if n_steps >= 2 and step.arrow_style == "reversible":
             # Both arcs of the pair cover the span either radius leaves clear.
             half = CYCLE_EQUILIBRIUM_GAP / 2.0
-            spans = [_cycle_arc_span(cx, cy, r, angles[k], angles[k] + 2.0 * math.pi / n_steps,
-                                     final_boxes[k], final_boxes[nk], pad, min_arrow_len)
+            spans = [_cycle_arc_span(cx, cy, r, a_lo, a_hi, box_lo, box_hi, pad, min_arrow_len)
                      for r in (radius - half, radius + half)]
             if all(spans) and min(e for _, e in spans) - max(b for b, _ in spans) > min_arrow_len / radius:
                 start, end = max(b for b, _ in spans), min(e for _, e in spans)
-                parts, out_pts, in_pts, arc_id = _build_cycle_equilibrium(cx, cy, radius, start, end, ids)
+                parts, out_pts, in_pts, arc_id = _build_cycle_equilibrium(
+                    cx, cy, radius, start, end, ids, reverse=is_ccw
+                )
                 xml_parts.extend(parts)
                 arrow_records.append((out_pts[0][0], out_pts[0][1], out_pts[-1][0], out_pts[-1][1], arc_id))
                 arrow_paths.append(out_pts)
@@ -4395,7 +4406,8 @@ def _layout_catalytic_cycle(
                 continue
         if span is not None:
             arc_xml, arc_id, path = _build_cycle_arc(cx, cy, radius, span[0], span[1], ids,
-                                                     dashed=(step.arrow_style == "dashed"))
+                                                     dashed=(step.arrow_style == "dashed"),
+                                                     reverse=is_ccw)
             xml_parts.append(arc_xml)
             arrow_records.append((path[0][0], path[0][1], path[-1][0], path[-1][1], arc_id))
             arrow_paths.append(path)

@@ -52,13 +52,18 @@ def _kinds(points, name):
         left = points[i - 1]['energy'] if i else None
         right = points[i + 1]['energy'] if i + 1 < len(points) else None
         peak = left is not None and right is not None and pt['energy'] > left and pt['energy'] > right
+        # A truncated disfavored pathway may terminate (or start) at a high-energy transition state.
+        terminal_peak = (
+            (left is not None and right is None and pt['energy'] > left)
+            or (left is None and right is not None and pt['energy'] > right)
+        )
         kind = pt.get('kind')
         if kind is None:
             pt['kind'] = 'ts' if peak else 'minimum'
         elif kind == 'ts':
-            if not peak:
+            if not (peak or terminal_peak):
                 raise ValueError(
-                    f'{name}: {pt["name"]} is marked as a transition state but is not higher than both '
+                    f'{name}: {pt["name"]} is marked as a transition state but is not higher than its '
                     'neighbours; a transition state is an energy maximum along the reaction coordinate')
         elif kind in ('minimum', 'intermediate', 'reactant', 'product'):
             pt['kind'] = 'minimum'
@@ -330,6 +335,120 @@ def _build_profile_structure_cdxml(struct_spec: Mapping[str, Any]) -> str:
     return cdxml_text
 
 
+def _side_arc_markup(raw: str) -> str:
+    """Format simple chemical formulas (e.g. H2O, CO2) for Canvas markup while preserving codes like CP5."""
+    import re as _re
+    s = str(raw).strip()
+    if '{' in s:
+        return s
+    if _re.fullmatch(r'[+\u2212-]?\s*(?:[A-Z][a-z]?\d*)+(?:\s*[+\u2212-])?', s) and not _re.match(r'^(?:CP|TS|INT|SM|IM|P)\d', s):
+        s = _re.sub(r'(?<=[A-Za-z\)])(\d+)', r'{sub:\1}', s)
+    return s
+
+
+def _draw_profile_side_arc(
+    c: Canvas,
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    is_enter: bool,
+    text: str,
+    color: str,
+    base_frac: float = 0.45,
+) -> bool:
+    """Draw a compact native ChemDraw curved peel-in/peel-out arrow along an energy-profile connector."""
+    tang = (p1[0] - p0[0], p1[1] - p0[1])
+    t_len = math.hypot(tang[0], tang[1]) or 1.0
+    tx, ty = tang[0] / t_len, tang[1] / t_len
+    normals = [(ty, -tx), (-ty, tx)]
+    normals.sort(key=lambda n: n[1])  # prefer upper side when both sides are equally clear
+
+    markup = _side_arc_markup(text)
+    best = None
+    frac_order = [base_frac] + [f for f in (0.50, 0.36, 0.64) if abs(f - base_frac) > 0.05]
+    for frac in frac_order:
+        ax = p0[0] + tang[0] * frac
+        ay = p0[1] + tang[1] * frac
+        for n_idx, (nx, ny) in enumerate(normals):
+            out_len = 16.0
+            along_shift = -8.0 if is_enter else 8.0
+            ox = ax + nx * out_len + tx * along_shift
+            oy = ay + ny * out_len + ty * along_shift
+            start_pt = (ox, oy) if is_enter else (ax, ay)
+            end_pt = (ax, ay) if is_enter else (ox, oy)
+            sx, sy = start_pt
+            ex, ey = end_pt
+            chord = max(math.hypot(ex - sx, ey - sy), 1.0)
+            ux, uy = (ex - sx) / chord, (ey - sy) / chord
+            pnx, pny = -uy, ux
+            dot_nt = pnx * tx + pny * ty
+            side = (-1.0 if dot_nt >= 0.0 else 1.0) if is_enter else (1.0 if dot_nt >= 0.0 else -1.0)
+            height = min(max(0.28 * chord, 3.8), 7.5)
+            radius = chord * chord / (8.0 * height) + height / 2.0
+            mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
+            ccx = mx - pnx * side * (radius - height)
+            ccy = my - pny * side * (radius - height)
+            total = 4.0 * math.atan(2.0 * height / chord)
+            begin = math.atan2(-(sy - ccy), sx - ccx)
+            apex = (mx + pnx * side * height, my + pny * side * height)
+
+            def _at(ang: float) -> tuple[float, float]:
+                return ccx + radius * math.cos(ang), ccy - radius * math.sin(ang)
+
+            turn = 1.0 if math.dist(_at(begin + total / 2.0), apex) <= math.dist(_at(begin - total / 2.0), apex) else -1.0
+            pts = [_at(begin + turn * total * k / 12) for k in range(13)]
+            # Check clearance along all arc points away from the connector attachment point
+            check_pts = pts[:-2] if is_enter else pts[2:]
+            arc_free = c.path_is_free(check_pts, step=1.5)
+            align = 'Left' if nx >= 0 else 'Right'
+            lx = ox + (4.5 if nx >= 0 else -4.5)
+            ly = oy + (-3.0 if ny < 0 else 7.0)
+            cands = [
+                ((lx, ly), align, 'middle'),
+                ((ox, oy - 6.0 if ny < 0 else oy + 10.0), 'Center', 'baseline'),
+                ((ox + (6.0 if nx >= 0 else -6.0), oy + (-8.0 if ny < 0 else 12.0)), align, 'middle'),
+            ]
+            _, lbl_clear = c.choose(cands, markup, size=8.5)
+            score = (0 if (arc_free and lbl_clear) else 1, 0 if lbl_clear else 1, 0 if arc_free else 1, n_idx)
+            if best is None or score < best[0]:
+                best = (score, pts, turn, total, ccx, ccy, radius, cands)
+            if score[0] == 0:
+                break
+        if best is not None and best[0][0] == 0:
+            break
+
+    _, pts, turn, total, ccx, ccy, radius, cands = best
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    if turn >= 0.0:
+        tail, head = pts[0], pts[-1]
+        head_attr, tail_attr = ('None', 'None') if is_enter else ('Full', 'None')
+    else:
+        tail, head = pts[-1], pts[0]
+        head_attr, tail_attr = ('None', 'None') if is_enter else ('None', 'Full')
+    attrs = {
+        'BoundingBox': f'{min(xs):.2f} {min(ys):.2f} {max(xs):.2f} {max(ys):.2f}',
+        'FillType': 'None',
+        'LineWidth': '0.60',
+        'ArrowheadHead': head_attr,
+        'ArrowheadTail': tail_attr,
+        'ArrowheadType': 'Solid',
+        'HeadSize': '750',
+        'ArrowheadCenterSize': '656',
+        'ArrowheadWidth': '188',
+        'AngularSize': f'{math.degrees(total):.2f}',
+        'Head3D': f'{head[0]:.2f} {head[1]:.2f} 0',
+        'Tail3D': f'{tail[0]:.2f} {tail[1]:.2f} 0',
+        'Center3D': f'{ccx:.2f} {ccy:.2f} 0',
+        'MajorAxisEnd3D': f'{ccx + radius:.2f} {ccy:.2f} 0',
+        'MinorAxisEnd3D': f'{ccx:.2f} {ccy - radius:.2f} 0',
+        'color': c.color(color),
+    }
+    c.add('arrow', attrs)
+    c.see_box((min(xs), min(ys), max(xs), max(ys)))
+    c.block_path(pts, 1.5)
+    _, clear = c.place(cands, markup, size=8.5, color=color)
+    return clear
+
+
 def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
     """Reaction energy profile (potential energy against reaction coordinate).
 
@@ -403,7 +522,8 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
             points.append({'id': pid, 'name': pid, 'label': label, 'kind': item.get('kind'),
                            'energy': _energy(item.get('energy'), f'{name} point {pid}'),
                            'x': item.get('x'), 'side': item.get('label_side'), 'show_value': item.get('show_value'),
-                           'structure': item.get('structure')})
+                           'structure': item.get('structure'),
+                           'enter': item.get('enter'), 'leave': item.get('leave')})
         ids = [pt['id'] for pt in points]
         if len(set(ids)) != len(ids):
             raise ValueError(f'{name}: point ids must be unique (give "id" where labels repeat)')
@@ -722,6 +842,34 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
             warnings.append(f'the structure of {pt["id"]} overlaps other ink; widen "step" or change "label_side"')
         c.block(target)
         c.see_box(target)
+
+    # ---- optional curved enter/leave side arrows on reaction-coordinate segments
+    for p in paths:
+        pts = p['points']
+        for i, pt in enumerate(pts):
+            for field_name, is_enter in (('enter', True), ('leave', False)):
+                raw_val = pt.get(field_name)
+                if not raw_val:
+                    continue
+                items = [raw_val] if isinstance(raw_val, str) else list(raw_val)
+                # Anchor on the outgoing segment (pt -> next) when available, else incoming (prev -> pt).
+                if i + 1 < len(pts):
+                    a, b = pt, pts[i + 1]
+                    x0 = a['px'] + (half if style == 'levels' else 0.0)
+                    x1 = b['px'] - (half if style == 'levels' else 0.0)
+                    p0, p1 = (x0, a['py']), (x1, b['py'])
+                    frac = 0.45 if is_enter else 0.38
+                elif i > 0:
+                    a, b = pts[i - 1], pt
+                    x0 = a['px'] + (half if style == 'levels' else 0.0)
+                    x1 = b['px'] - (half if style == 'levels' else 0.0)
+                    p0, p1 = (x0, a['py']), (x1, b['py'])
+                    frac = 0.55 if is_enter else 0.62
+                else:
+                    continue
+                for item_i, txt in enumerate(items):
+                    f_i = min(0.8, max(0.2, frac + item_i * 0.16))
+                    _draw_profile_side_arc(c, p0, p1, is_enter, str(txt), p['color'], base_frac=f_i)
 
     # ---- legend for several pathways
     legend = [p for p in paths if p['label']]

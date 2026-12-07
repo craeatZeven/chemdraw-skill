@@ -55,9 +55,10 @@ SPECIES_KEYS = {
 
 BRIEF_KEYS = {"kind", "species", "steps", "max_width", "title", "panel_label", "style", "layout", "overlays",
               "wrap", "charges", "label_face", "connector_style", "cycle_center_text", "condition_pill",
-              "abbreviate", "condition_key"}
+              "abbreviate", "condition_key", "direction", "start_angle"}
 WRAPS = ("continue", "repeat", "serpentine")
 CONNECTOR_STYLES = ("straight", "curved")
+CYCLE_DIRECTIONS = ("cw", "ccw")
 
 JACS_PALETTE = {
     "pastel_blue": "#D6EAF8",
@@ -138,6 +139,11 @@ def _validate(brief: dict) -> list[str]:
         errors.append("label_face must be 'bold' or 'plain'.")
     if brief.get("connector_style", "straight") not in CONNECTOR_STYLES:
         errors.append(f"connector_style must be one of {list(CONNECTOR_STYLES)}.")
+    if brief.get("direction", "cw") not in CYCLE_DIRECTIONS:
+        errors.append(f"direction must be one of {list(CYCLE_DIRECTIONS)}.")
+    sa = brief.get("start_angle")
+    if sa is not None and (isinstance(sa, bool) or not isinstance(sa, (int, float)) or not math.isfinite(float(sa))):
+        errors.append("start_angle must be a finite number of degrees.")
     if brief.get("cycle_center_text") is not None:
         cct = brief["cycle_center_text"]
         if not (isinstance(cct, str) or (isinstance(cct, list) and all(isinstance(x, str) for x in cct))):
@@ -361,6 +367,8 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
         substrate_layout="stacked_plus" if stacked else "inline",
         connector_style=brief.get("connector_style", "straight"),
         cycle_center_text=center_text,
+        cycle_direction=str(brief.get("direction", "cw")),
+        cycle_start_angle=(float(brief["start_angle"]) if brief.get("start_angle") is not None else None),
         abbreviate_map=abbrev_map,
         hub_box_shape=hub_box_shape,
         has_condition_pill=has_pill,

@@ -174,6 +174,8 @@ ABBREVIATIONS: Mapping[str, tuple[str, str, str, str]] = {
     "COOH": ("[CX3](=[OX1])[OX2;H1]", "C(=O)O", "COOH", "HOOC"),
     "tBu": ("[CX4]([CH3])([CH3])[CH3]", "C(C)(C)C", "tBu", "tBu"),
     "CF3": ("[CX4](F)(F)F", "C(F)(F)F", "CF3", "F3C"),
+    "CF2H": ("[CX4;H1](F)F", "C(F)F", "CF2H", "HF2C"),
+    "CHF2": ("[CX4;H1](F)F", "C(F)F", "CHF2", "F2HC"),
     "NO2": ("[NX3+](=[OX1])[OX1-]", "[N+](=O)[O-]", "NO2", "O2N"),
     "Ac": ("[CX3](=[OX1])[CH3]", "C(C)=O", "Ac", "Ac"),
     # The ether oxygen only: a methyl ester is CO2Me, never C(=O)-OMe.
