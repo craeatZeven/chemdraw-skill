@@ -262,16 +262,17 @@ def _build_bridges_cdxml(
                 else:
                     fill_hex = pill if isinstance(pill, str) else _soft_tint(col_hex or "#1F4E9E", 0.86)
                 f_idx = _cid(fill_hex)
-                pad_x = 6.5 if pill_style == "solid" else 5.5
+                pad_x = 3.5 if pill_style == "solid" else 5.5
+                corner_r = "80" if pill_style == "solid" else "350"
                 px1 = mid_x - lw / 2.0 - pad_x
                 px2 = mid_x + lw / 2.0 + pad_x
-                py1 = ly - 9.8
-                py2 = ly + 3.2
+                py1 = ly - (8.8 if pill_style == "solid" else 9.8)
+                py2 = ly + (2.4 if pill_style == "solid" else 3.2)
                 # In ChemDraw RoundEdge Filled, `color` sets the fill colour; put pill at lower Z behind text.
                 elements.append(
                     f'<graphic id="{_id()}" BoundingBox="{px2:.2f} {py2:.2f} {px1:.2f} {py1:.2f}" '
                     f'Z="{_id()}" color="{f_idx}" GraphicType="Rectangle" FillType="Solid" '
-                    f'RectangleType="RoundEdge Filled" CornerRadius="350" LineWidth="0.60" '
+                    f'RectangleType="RoundEdge Filled" CornerRadius="{corner_r}" LineWidth="0.60" '
                     f'Center3D="{(px1 + px2) / 2:.2f} {(py1 + py2) / 2:.2f} 0" '
                     f'MajorAxisEnd3D="{px2:.2f} {(py1 + py2) / 2:.2f} 0" '
                     f'MinorAxisEnd3D="{(px1 + px2) / 2:.2f} {py2:.2f} 0" />'

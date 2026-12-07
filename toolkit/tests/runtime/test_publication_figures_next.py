@@ -853,13 +853,16 @@ def test_dual_cycle_v6_reversible_hv_on_arc_set_node_angles_and_matched_density(
     # 3. Rotated tangent SET badge emitted on the A->B arc (non-zero RotationAngle)
     rot_texts = [t for t in root.iter("t") if t.get("RotationAngle") and "SET" in "".join(t.itertext())]
     assert rot_texts, "Expected tangent-rotated SET text on A->B arc"
-    # 4. Upright benzene snapping: aromatic ring bonds on product 3 sit on standard vertical/30-deg grid (within 3 deg)
+    # 4. Horizontal fused-core & upright benzene snapping:
+    #    - aromatic ring bonds sit on standard vertical/30-deg grid (within 4 deg)
+    #    - fused 6+5 bicyclic cores (indane in F, G, 3) have strictly horizontal ring-center axis (within 4 deg)
     from pathlib import Path
     from rdkit import Chem
     import math
     from cdxml_toolkit.chemistry_semantics import read_fragments
     frags_out = read_fragments(Path(rep["output_path"]).read_text(encoding="utf-8"))
     arom_tilts = []
+    fused_axis_tilts = []
     for _fid, fm in frags_out:
         if fm.GetNumAtoms() >= 10 and fm.GetNumConformers() > 0:
             conf = fm.GetConformer()
@@ -869,7 +872,18 @@ def test_dual_cycle_v6_reversible_hv_on_arc_set_node_angles_and_matched_density(
                     p2 = conf.GetAtomPosition(b.GetEndAtomIdx())
                     ang = math.degrees(math.atan2(p2.y - p1.y, p2.x - p1.x)) % 60.0
                     arom_tilts.append(abs(ang - 30.0))
+            rings = list(fm.GetRingInfo().AtomRings())
+            for ri_i in range(len(rings)):
+                for ri_j in range(ri_i + 1, len(rings)):
+                    if len(set(rings[ri_i]) & set(rings[ri_j])) >= 2:
+                        c1x = sum(conf.GetAtomPosition(a).x for a in rings[ri_i]) / len(rings[ri_i])
+                        c1y = sum(conf.GetAtomPosition(a).y for a in rings[ri_i]) / len(rings[ri_i])
+                        c2x = sum(conf.GetAtomPosition(a).x for a in rings[ri_j]) / len(rings[ri_j])
+                        c2y = sum(conf.GetAtomPosition(a).y for a in rings[ri_j]) / len(rings[ri_j])
+                        axis_deg = abs(math.degrees(math.atan2(c2y - c1y, c2x - c1x)))
+                        fused_axis_tilts.append(min(axis_deg, abs(180.0 - axis_deg)))
     assert arom_tilts and max(arom_tilts) < 4.0, f"Benzene rings are still crooked (max tilt {max(arom_tilts):.1f} deg)"
+    assert fused_axis_tilts and max(fused_axis_tilts) < 4.0, f"Fused bicyclic cores not horizontal (max tilt {max(fused_axis_tilts):.1f} deg)"
 
 
 

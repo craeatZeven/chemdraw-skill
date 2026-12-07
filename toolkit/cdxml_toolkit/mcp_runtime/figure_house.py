@@ -1914,12 +1914,21 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
         px, py = _point(target_t)
         raw_lines = [ln.strip() for ln in _text_of(target_t).splitlines() if ln.strip()] or lines
         est_w = max((renderer._estimate_text_width([ln]) for ln in raw_lines), default=24.0)
-        pill_w = max(min_w, est_w + (12.0 if min_w <= 40.0 else 22.0))
+        on_arc = bool(pill.get("on_arc"))
+        if on_arc:
+            # Sleek, tight editorial badge (Nature/JACS style) with exact glyph centering
+            from ..publication.layout import style_settings, text_width
+            exact_w = max((text_width(ln, style_settings({}), bold=True) for ln in raw_lines), default=est_w)
+            pill_w = max(min(min_w, 25.0), exact_w + 6.5)
+            pad_y = 2.0
+        else:
+            exact_w = est_w
+            pill_w = max(min_w, est_w + (12.0 if min_w <= 40.0 else 22.0))
+            pad_y = 3.0 if min_w <= 40.0 else 6.0
         n_lines = max(1, len(raw_lines))
         # First baseline is at py; cap top ~ py - 7.5, last line bottom ~ py + (n_lines - 1) * 12.0 + 2.5
         text_top = py - 7.5
         text_bot = py + (n_lines - 1) * renderer._LINE_ADVANCE + 2.5
-        pad_y = 3.0 if min_w <= 40.0 else 6.0
         y1, y2 = text_top - pad_y, text_bot + pad_y
         just = (target_t.get("Justification") or target_t.get("CaptionJustification") or "Center").lower()
         # Keep bottom of pill clear of any horizontal reaction arrow directly underneath it
@@ -1990,9 +1999,9 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
             pill_z = "1"
 
         if on_arc and rot_deg is not None and abs(rot_deg) >= 8.0:
-            # Build ChemDraw-verified rotated rounded-rectangle <curve> + exact RotationAngle (deg * 65536)
+            # Build ChemDraw-verified rotated micro-rounded editorial <curve> + exact RotationAngle (deg * 65536)
             hw_p, hh_p = pill_w / 2.0, (y2 - y1) / 2.0
-            rc_p = min(2.4, hw_p * 0.45, hh_p * 0.45) if rounded else 0.4
+            rc_p = min(1.0, hw_p * 0.35, hh_p * 0.35) if rounded else 0.3
             k_p = rc_p * 0.5523
             rad_p = math.radians(rot_deg)
             ca_p, sa_p = math.cos(rad_p), math.sin(rad_p)
@@ -2023,8 +2032,8 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
                 "BoundingBox": f"{min(xs_p):.2f} {min(ys_p):.2f} {max(xs_p):.2f} {max(ys_p):.2f}",
                 "CurvePoints": " ".join(f"{x:.2f} {y:.2f}" for x, y in flat_p),
             })
-            # Anchor rotated text via Left-aligned rotated baseline offset (verified pixel-centered in ChemDraw 16)
-            tx_r, ty_r = _xf_p(-est_w / 2.0, 3.5)
+            # Anchor rotated text via exact bold glyph width (verified pixel-centered in ChemDraw 16)
+            tx_r, ty_r = _xf_p(-exact_w / 2.0, 3.4)
             target_t.set("p", f"{tx_r:.2f} {ty_r:.2f}")
             target_t.set("Justification", "Left")
             target_t.set("CaptionJustification", "Left")

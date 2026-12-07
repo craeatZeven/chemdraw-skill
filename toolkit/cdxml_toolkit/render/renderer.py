@@ -3900,8 +3900,17 @@ def _product_mol_for_steps(
 
 
 def _snap_primary_ring_upright(mol: Any) -> None:
-    """Rigidly rotate a 2D RDKit conformer so its primary 6-membered aromatic ring stands upright
-    with vertical left/right bonds (standard ACS Kekule/benzene orientation: bonds at 30/90/150 deg)."""
+    """Rigidly orient a 2D RDKit conformer by its core ring system so every molecule shares one
+    consistent ACS/Nature visual grammar:
+      1. Fused bicyclic/polycyclic core (e.g. indane 6+5, indole, naphthalene, quinoline): align
+         the fused ring-center axis (aromatic/larger ring on LEFT -> partner ring on RIGHT) to
+         0.0 deg STRICTLY HORIZONTAL (making the shared fused C-C bond strictly vertical and the
+         benzene ring strictly upright). For achiral bicyclic cores with an asymmetric substituent
+         on the right ring, prefer the substituent on the upper side (y-up > ring center).
+      2. Single aromatic 6-membered ring (no fused partner): snap its ring bonds to the upright
+         vertical Kekule grid (30/90/150 deg).
+    """
+    from rdkit import Chem
     from rdkit.Geometry import Point3D
     if mol is None or mol.GetNumConformers() == 0:
         return
@@ -3909,10 +3918,71 @@ def _snap_primary_ring_upright(mol: Any) -> None:
     n = mol.GetNumAtoms()
     if n < 6:
         return
-    # Prefer the first 6-membered aromatic ring; fallback to all aromatic bonds
-    ring_bonds: List[Tuple[int, int]] = []
+
+    def _rotate_conf(deg_ccw: float) -> None:
+        if abs(deg_ccw) < 0.15:
+            return
+        rad = math.radians(deg_ccw)
+        ca, sa = math.cos(rad), math.sin(rad)
+        cx_m = sum(conf.GetAtomPosition(i).x for i in range(n)) / n
+        cy_m = sum(conf.GetAtomPosition(i).y for i in range(n)) / n
+        for i in range(n):
+            p = conf.GetAtomPosition(i)
+            dx, dy = p.x - cx_m, p.y - cy_m
+            conf.SetAtomPosition(i, Point3D(cx_m + dx * ca - dy * sa, cy_m + dx * sa + dy * ca, 0.0))
+
     ri = mol.GetRingInfo()
-    for ring in ri.AtomRings():
+    rings = [list(r) for r in ri.AtomRings()]
+    # Case 1: Fused bicyclic / polycyclic core -> make the two fused ring centroids strictly horizontal!
+    best_pair = None
+    best_pair_score = (-1, -1)
+    for i in range(len(rings)):
+        si = set(rings[i])
+        for j in range(i + 1, len(rings)):
+            if len(si & set(rings[j])) >= 2:
+                ai = sum(1 for a in rings[i] if mol.GetAtomWithIdx(a).GetIsAromatic())
+                aj = sum(1 for a in rings[j] if mol.GetAtomWithIdx(a).GetIsAromatic())
+                sc = (ai + aj, len(rings[i]) + len(rings[j]))
+                if sc > best_pair_score:
+                    best_pair_score = sc
+                    # Put aromatic / larger ring on the LEFT (r_left), partner ring on the RIGHT (r_right)
+                    if (ai, len(rings[i])) >= (aj, len(rings[j])):
+                        best_pair = (rings[i], rings[j])
+                    else:
+                        best_pair = (rings[j], rings[i])
+    if best_pair is not None:
+        r_left, r_right = best_pair
+        c1x = sum(conf.GetAtomPosition(a).x for a in r_left) / len(r_left)
+        c1y = sum(conf.GetAtomPosition(a).y for a in r_left) / len(r_left)
+        c2x = sum(conf.GetAtomPosition(a).x for a in r_right) / len(r_right)
+        c2y = sum(conf.GetAtomPosition(a).y for a in r_right) / len(r_right)
+        axis_deg = math.degrees(math.atan2(c2y - c1y, c2x - c1x))
+        _rotate_conf(-axis_deg)
+        # If achiral (no explicit chiral tags), prefer exocyclic substituent on r_right pointing UP
+        # (y > cy_right in RDKit y-up coords -> top-right in ChemDraw y-down, matching Nature/JACS convention)
+        has_chiral = any(
+            mol.GetAtomWithIdx(k).GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED
+            for k in range(n)
+        )
+        if not has_chiral:
+            core_set = set(r_left) | set(r_right)
+            cy_r = sum(conf.GetAtomPosition(a).y for a in r_right) / len(r_right)
+            sub_ys = []
+            for a_idx in r_right:
+                atom = mol.GetAtomWithIdx(a_idx)
+                for nb in atom.GetNeighbors():
+                    if nb.GetIdx() not in core_set:
+                        sub_ys.append(conf.GetAtomPosition(a_idx).y - cy_r)
+            if sub_ys and (sum(sub_ys) / len(sub_ys)) < -0.15:
+                # Mirror vertically across horizontal ring midline (preserves 0-deg horizontal fused axis!)
+                for i in range(n):
+                    p = conf.GetAtomPosition(i)
+                    conf.SetAtomPosition(i, Point3D(p.x, 2.0 * cy_r - p.y, 0.0))
+        return
+
+    # Case 2: Single aromatic 6-membered ring -> snap ring bonds to vertical/30-deg upright Kekule grid
+    ring_bonds: List[Tuple[int, int]] = []
+    for ring in rings:
         if len(ring) == 6 and all(mol.GetAtomWithIdx(idx).GetIsAromatic() for idx in ring):
             for i in range(6):
                 ring_bonds.append((ring[i], ring[(i + 1) % 6]))
@@ -3940,16 +4010,7 @@ def _snap_primary_ring_upright(mol: Any) -> None:
         delta_deg -= 60.0
     elif delta_deg < -30.0:
         delta_deg += 60.0
-    if abs(delta_deg) < 0.25:
-        return
-    rad = math.radians(delta_deg)
-    ca, sa = math.cos(rad), math.sin(rad)
-    cx_m = sum(conf.GetAtomPosition(i).x for i in range(n)) / n
-    cy_m = sum(conf.GetAtomPosition(i).y for i in range(n)) / n
-    for i in range(n):
-        p = conf.GetAtomPosition(i)
-        dx, dy = p.x - cx_m, p.y - cy_m
-        conf.SetAtomPosition(i, Point3D(cx_m + dx * ca - dy * sa, cy_m + dx * sa + dy * ca, 0.0))
+    _rotate_conf(delta_deg)
 
 
 def _orient_ref_mol_aryl_left(mol: Any) -> Any:
@@ -4473,8 +4534,11 @@ def _orient_side_fragment_toward_anchor(
                 default=proj_a,
             )
             overshoot = max(0.0, max_other - proj_a)
-            # Slight preference for horizontal upright carbonyls / clean 0-deg alignment
-            score = proj_a - 1.4 * overshoot - (0.05 if mx < 0 else 0.0)
+            # Favor consistent horizontal molecular span (width > height) so side reagents match paper style
+            span_x = max(p[0] for p in cand) - min(p[0] for p in cand)
+            span_y = max(p[1] for p in cand) - min(p[1] for p in cand)
+            horiz_bonus = 0.14 * (span_x - span_y)
+            score = proj_a - 1.4 * overshoot + horiz_bonus - (0.05 if mx < 0 else 0.0)
             if score > best_score:
                 best_score = score
                 best_pts = cand
@@ -4521,7 +4585,7 @@ def _build_cycle_connector_arc(
         side = -1.0 if dot_nt >= 0.0 else 1.0
     else:
         side = 1.0 if dot_nt >= 0.0 else -1.0
-    height = min(max(0.18 * chord, 2.8), 11.0)
+    height = min(max(0.13 * chord, 2.2), 8.5)
     radius = chord * chord / (8.0 * height) + height / 2.0
     mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
     cx = mx - nx * side * (radius - height)
@@ -4585,7 +4649,7 @@ def _build_paired_kiss_arc(
     else:
         cx, cy, radius = 0.0, 0.0, 1e9
 
-    if radius <= 500.0 and radius >= 10.0:
+    if 10.0 <= radius <= 500.0:
         # Angles in ChemDraw y-up polar frame: x = cx + r*cos(a), y = cy - r*sin(a)
         a1 = math.atan2(-(y1 - cy), x1 - cx)
         a2 = math.atan2(-(y2 - cy), x2 - cx)
@@ -4598,6 +4662,24 @@ def _build_paired_kiss_arc(
         else:
             turn = -1.0
             total = (a1 - a3) % (2.0 * math.pi)
+        if math.degrees(total) > 155.0:
+            # Clamp over-curved >155 deg loops to a graceful <=140 deg arc bulging toward kiss_pt
+            chord = max(math.hypot(x3 - x1, y3 - y1), 1.0)
+            ux, uy = (x3 - x1) / chord, (y3 - y1) / chord
+            nx, ny = -uy, ux
+            mx, my = (x1 + x3) / 2.0, (y1 + y3) / 2.0
+            perp = (x2 - mx) * nx + (y2 - my) * ny
+            side = 1.0 if perp >= 0.0 else -1.0
+            height = min(max(abs(perp), 0.14 * chord), 0.35 * chord)
+            radius = chord * chord / (8.0 * height) + height / 2.0
+            cx = mx - nx * side * (radius - height)
+            cy = my - ny * side * (radius - height)
+            total = 4.0 * math.atan(2.0 * height / chord)
+            a1 = math.atan2(-(y1 - cy), x1 - cx)
+            apex = (mx + nx * side * height, my + ny * side * height)
+            p_pos = (cx + radius * math.cos(a1 + total / 2.0), cy - radius * math.sin(a1 + total / 2.0))
+            p_neg = (cx + radius * math.cos(a1 - total / 2.0), cy - radius * math.sin(a1 - total / 2.0))
+            turn = 1.0 if math.dist(p_pos, apex) <= math.dist(p_neg, apex) else -1.0
         pts = [(cx + radius * math.cos(a1 + turn * total * k / 16),
                 cy - radius * math.sin(a1 + turn * total * k / 16)) for k in range(17)]
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
@@ -4640,7 +4722,7 @@ def _sample_connector_arc(
     tx, ty = arc_tangent
     dot_nt = nx * tx + ny * ty
     side = (-1.0 if dot_nt >= 0.0 else 1.0) if is_entering else (1.0 if dot_nt >= 0.0 else -1.0)
-    height = min(max(0.18 * chord, 2.8), 11.0)
+    height = min(max(0.13 * chord, 2.2), 8.5)
     radius = chord * chord / (8.0 * height) + height / 2.0
     mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
     cx = mx - nx * side * (radius - height)
@@ -5280,7 +5362,7 @@ def _layout_catalytic_cycle(
             rmx, rmy = rmx / rm_norm, rmy / rm_norm
             paired_ends: Dict[str, Tuple[float, float]] = {}
             paired_ok = True
-            for kind, sid, target_frac in (("in", entering[0], 0.18), ("out", leaving[0], 0.82)):
+            for kind, sid, target_frac in (("in", entering[0], 0.14), ("out", leaving[0], 0.86)):
                 struct = scheme.structures.get(sid)
                 if struct is None:
                     paired_ok = False
@@ -5406,7 +5488,7 @@ def _layout_catalytic_cycle(
                 # Stagger along the arc AND fan the outward ray when multiple species share one
                 # step so species 2's connector never cuts through species 1 or a wide step name.
                 if n_kind == 1:
-                    frac_list = [0.24, 0.34, 0.16] if kind == "in" else [0.62, 0.52, 0.72]
+                    frac_list = [0.28, 0.36, 0.20] if kind == "in" else [0.56, 0.48, 0.66]
                     fan_rad = 0.0
                 else:
                     if kind == "in":
@@ -5441,20 +5523,30 @@ def _layout_catalytic_cycle(
                 ring = _overlay_box(frag.atoms, getattr(struct, "overlays", ()), frag.bonds)
                 blockers = name_boxes + side_boxes + [tuple(b) for b in final_boxes]
                 other_arc_pts = [pt for m_i, ap in enumerate(arrow_paths) if m_i != k for pt in ap]
-                chosen: Optional[Tuple[float, float, float, float, float, float, float, bool, Optional[float]]] = None
+                chosen: Optional[Tuple[float, float, float, float, float, float, bool, Optional[float]]] = None
+                chosen_cost = float("inf")
                 fallback_choice = None
-                angle_trials = (0.0, 0.25, -0.25, 0.45, -0.45) if n_kind > 1 else (0.0, 0.22, -0.22)
-                for frac in frac_list:
+                angle_trials = (0.0, 0.22, -0.22, 0.44, -0.44) if n_kind > 1 else (0.0, 0.22, -0.22, 0.45, -0.45, 0.68, -0.68)
+                for frac_idx, frac in enumerate(frac_list):
                     ax, ay = _along(arrow_paths[k], frac)
                     sx0, sy0 = ax - cx, ay - cy
                     s_norm = math.hypot(sx0, sy0) or 1.0
                     sx0, sy0 = sx0 / s_norm, sy0 / s_norm
-                    cf, sf = math.cos(fan_rad), math.sin(fan_rad)
-                    sx, sy = sx0 * cf - sy0 * sf, sx0 * sf + sy0 * cf
+                    arc_tan_k = (-dir_sign * sy0, dir_sign * sx0)  # unit tangent along cycle travel direction (y-down)
+                    # Shallow tangential entry/exit ray (~42 deg off cycle tangent instead of abrupt 90 deg normal):
+                    # entering species approach from upstream-outward; leaving species peel downstream-outward.
+                    if connector_style == "curved" and n_kind == 1:
+                        t_sign = -1.0 if kind == "in" else 1.0
+                        bx_s = 0.70 * sx0 + t_sign * 0.71 * arc_tan_k[0]
+                        by_s = 0.70 * sy0 + t_sign * 0.71 * arc_tan_k[1]
+                        b_norm = math.hypot(bx_s, by_s) or 1.0
+                        sx, sy = bx_s / b_norm, by_s / b_norm
+                    else:
+                        cf, sf = math.cos(fan_rad), math.sin(fan_rad)
+                        sx, sy = sx0 * cf - sy0 * sf, sx0 * sf + sy0 * cf
                     f_hw = _bbox_width(frag.bbox) / 2.0
                     f_hh = _bbox_height(frag.bbox) / 2.0
                     dist = max(18.0, min(radius * 0.16, 14.0) + max(f_hw, f_hh) * 0.45 + 10.0) + 12.0 * j
-                    arc_tan_k = (-dir_sign * sy0, dir_sign * sx0)  # unit tangent along cycle travel direction (y-down)
                     # Uniformly place compound numbers below their structure (Nature/JACS convention)
                     label_above = False
                     if not frag.ref.label:
@@ -5464,10 +5556,14 @@ def _layout_catalytic_cycle(
                     top = frag.bbox[1]
                     bottom = (frag.cy + label_dy + _DESCENT) if label_dy is not None else frag.bbox[3]
                     base_box = _union_box((frag.bbox[0] - 2.0, top - 2.0, frag.bbox[2] + 2.0, bottom + 2.0), ring)
+                    far_arc_k = [op for op in arrow_paths[k] if math.dist(op, (ax, ay)) > 11.0]
                     for ang_off in angle_trials:
                         ca, sa = math.cos(ang_off), math.sin(ang_off)
                         rx_t, ry_t = sx * ca - sy * sa, sx * sa + sy * ca
                         for trial in [float(e) for e in range(0, 241, 4)]:
+                            cand_cost = (dist + trial) + 18.0 * abs(ang_off) + 6.0 * frac_idx
+                            if cand_cost >= chosen_cost:
+                                break
                             ox = (ax + rx_t * (dist + trial)) - frag.cx
                             oy = (ay + ry_t * (dist + trial)) - frag.cy
                             fbox = (base_box[0] + ox, base_box[1] + oy, base_box[2] + ox, base_box[3] + oy)
@@ -5486,7 +5582,7 @@ def _layout_catalytic_cycle(
                                     if kind == "in"
                                     else _sample_connector_arc((ax, ay), (ex, ey), arc_tan_k, False, steps=10)
                                 )
-                                mid_c = c_pts[2:-2] if kind == "in" else c_pts[2:]
+                                mid_c = c_pts[1:-2] if kind == "in" else c_pts[2:-1]
                                 hit = any(
                                     _segment_hits_box(c_pts[p_i], c_pts[p_i + 1], ob)
                                     for p_i in range(len(c_pts) - 1)
@@ -5498,18 +5594,15 @@ def _layout_catalytic_cycle(
                                 ) or any(
                                     math.dist(cp, op) < 3.4
                                     for cp in mid_c
-                                    for op in arrow_paths[k]
+                                    for op in far_arc_k
                                 )
                             else:
                                 hit = any(_segment_hits_box((ex, ey), (ax, ay), ob) for ob in blockers)
                             if hit:
                                 continue
                             chosen = (ox, oy, ax, ay, sx0, sy0, label_above, label_dy)
+                            chosen_cost = cand_cost
                             break
-                        if chosen is not None:
-                            break
-                    if chosen is not None:
-                        break
                 if chosen is None:
                     if fallback_choice is not None:
                         chosen = fallback_choice
