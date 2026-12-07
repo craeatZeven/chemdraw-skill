@@ -35,7 +35,8 @@ Set `"layout": "catalytic-cycle"` on a `kind: "scheme"` brief (also auto-detecte
 ### Single-cycle features
 
 - **`connector_style: "curved"`**: tangential peel-in/peel-out curved arcs for entering substrates and leaving products; multiple species on one arc fan out along distinct attachment fractions and radial rays with bulge collision checks against all labels and structures.
-- **`direction` & `start_angle`**: `"direction": "cw"` (default) or `"ccw"` (counter-clockwise, ideal for the right ring of a coupled dual cycle so its redox step faces the left ring); `"start_angle"` shifts the first intermediate in degrees clockwise from 12 o'clock (e.g. `-45` places it at 10:30).
+- **`direction`, `start_angle` & `compact`**: `"direction": "cw"` (default) or `"ccw"` (counter-clockwise, ideal for the right ring of a coupled dual cycle so its redox step faces the left ring); `"start_angle"` shifts the first intermediate in degrees clockwise from 12 o'clock (e.g. `-36` places it near 10:45); `"compact": true` tightens initial ring radius and peripheral arcs to publication density.
+- **Formula-text catalyst nodes**: any cycle species may use `"text": "Ir^{III*}"` / `"Ni^{0}L_{n}"` (with optional `"color": "#0072B2"` and `"label": "A"`) instead of `"smiles"` to draw crisp colored bold oxidation-state formulas directly on the cycle ring (automatically formatting `^{...}` superscripts and `_{...}` subscripts).
 - **`cycle_center_text`**: `["line 1", "line 2"]` centered inside the ring; step labels automatically reserve clearance around it.
 - **`enter_text` / `leave_text`**: text-only curved peel-in/peel-out arcs on any cycle step (e.g. `["Me• (hv, [Ir])"]`, `["-e-"]`, `["CO2"]`) without requiring a full drawn structure.
 - **`entry: true` & `off_cycle: true`**: place pre-catalyst activation steps (`entry`) or off-cycle resting-state/deactivation equilibria (`off_cycle`, supporting `"arrow": "reversible"`) along the target intermediate's outward radial ray at any clock angle, reserved before side connectors so labels never collide.
@@ -91,8 +92,12 @@ For cooperative photoredox/metal (e.g., Ir + Ni/Pd/Cu) or organocatalytic/metal 
 
 ### Dual-cycle options
 
-- `cycles`: `[left_cycle_brief, right_cycle_brief]`, each inheriting top-level `style`, `charges`, and `label_face` (and supporting per-cycle `direction: "cw"|"ccw"` and `start_angle`).
-- `coupling`: `"bridge"` (default, central corridor with horizontal transfer arrows) or `"tangent"` (tight contact zone between two counter-rotating rings with a centered badge; pair with `cycles[1].direction: "ccw"`).
+- `variant`: choose a journal drawing layout for the same chemistry:
+  - `"tangent_badge"` (*Nature / MacMillan* style): compact rings with Cycle 2 auto-set to `"ccw"` and kissing across a solid bold center badge (e.g., `#1A1A1A` `SET`).
+  - `"bridge_corridor"` (*JACS / Chem. Sci.* style): compact rings linked by horizontal transfer/redox bridge arrows with pastel pills.
+  - `"stacked_vertical"` (*Angew. / single-column* style): Cycle 1 stacked above Cycle 2 with vertical transfer arrow/badge between them.
+- `cycles`: `[left_cycle_brief, right_cycle_brief]`, each inheriting top-level `style`, `charges`, and `label_face` (and supporting per-cycle `direction: "cw"|"ccw"`, `start_angle`, `compact`, and formula-text catalyst nodes).
+- `coupling`: `"bridge"` (default) or `"tangent"` (tight contact zone; set automatically by `variant: "tangent_badge"`).
 - `bridges`: list of central coupling transfers or tangent badges:
   - `from_cycle` (`0` or `1`, default `0`) and `to_cycle` (`0` or `1`, default `1`).
   - `y_fraction` (`0.1`–`0.9`; auto-spaced vertically when omitted).
