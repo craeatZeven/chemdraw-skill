@@ -112,9 +112,9 @@
 - **function**, line 745: `charge_style(style: str)` - No public docstring in the audited version.
 - **function**, line 1605: `has_explicit_angle_orientation(orientation: Any) -> bool` - True when ``orientation`` explicitly pins a bond angle or arbitrary rotation.
 - **function**, line 1596: `is_valid_orientation(orientation: Any) -> bool` - True when ``orientation`` is a valid dihedral name, bond-angle/rotate object, or 1-3 step list.
-- **function**, line 5457: `render(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> str` - Render a scheme and retain per-fragment output-derived validation receipts.
-- **function**, line 5487: `render_to_file(scheme: SchemeDescriptor, output_path: str, yaml_dir: Optional[str] = None) -> None` - Render and write to a file.
-- **function**, line 5445: `render_with(build) -> str` - Build page content with ``build(ids) -> inner_xml`` and wrap it like a rendered scheme.
+- **function**, line 5564: `render(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> str` - Render a scheme and retain per-fragment output-derived validation receipts.
+- **function**, line 5594: `render_to_file(scheme: SchemeDescriptor, output_path: str, yaml_dir: Optional[str] = None) -> None` - Render and write to a file.
+- **function**, line 5552: `render_with(build) -> str` - Build page content with ``build(ids) -> inner_xml`` and wrap it like a rendered scheme.
 - **class**, line 151: `ResolvedFragment` - A structure that has been resolved to atom/bond data + XML.
 - **class**, line 166: `ResolvedStep` - A step with all structures resolved and laid out.
 
@@ -127,11 +127,11 @@
 ## `render.schema`
 
 - **class**, line 35: `ArrowContent` - Content placed above or below an arrow.
-- **class**, line 59: `RunArrowEntry` - A single run (one scale) of a reaction step.
-- **class**, line 92: `SchemeDescriptor` - Complete scheme description.
-- **class**, line 84: `SectionDescriptor` - A section in a stacked-rows layout.
+- **class**, line 60: `RunArrowEntry` - A single run (one scale) of a reaction step.
+- **class**, line 93: `SchemeDescriptor` - Complete scheme description.
+- **class**, line 85: `SectionDescriptor` - A section in a stacked-rows layout.
 - **class**, line 42: `StepDescriptor` - A single reaction step.
-- **class**, line 67: `StepRunArrows` - Run arrows for a specific step (may have multiple scales).
+- **class**, line 68: `StepRunArrows` - Run arrows for a specific step (may have multiple scales).
 - **class**, line 15: `StructureRef` - Reference to a chemical structure — resolved later by the renderer.
 
 ## `render.scheme_maker`
