@@ -113,7 +113,7 @@ Load this module only when drawing substrate-scope panels (`kind: "scope"`) or c
 ### Table features
 
 - **`panel_label` & `title`**: bold title/panel header aligned with the table.
-- **Centered `header` & inline `ligands` strip**: `header` renders a centered general reaction scheme (honoring `header.bond_scale`); `ligands` renders a horizontal row of editable ligand/catalyst structures at full 14.4 pt ACS bond length with bold labels and full RDKit chemical readback between the header and table.
+- **Centered `header` & inline `ligands` strip**: `header` renders a centered general reaction scheme (honoring `header.bond_scale`, native `abbreviate` contractions including `CO2Et`/`CF3`/`CF2H`/`CHF2`, and styled text-only reagents like `{"text": "CF2HCO2K", "color": "#1F4E9E", "bold": true}`); `ligands` renders a horizontal row of editable ligand/catalyst structures at full 14.4 pt ACS bond length with bold labels and full RDKit chemical readback between the header and table.
 - **`column_groups` + `cmidrule`**: grouped super-headers spanning contiguous columns with trimmed booktabs `cmidrule` lines underneath.
 - **Sections, dividers & highlighting**:
   - `{"section": "Ligand screening"}` draws a bold-italic subheading banner row.

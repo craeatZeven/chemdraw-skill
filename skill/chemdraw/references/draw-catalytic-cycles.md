@@ -35,6 +35,7 @@ Set `"layout": "catalytic-cycle"` on a `kind: "scheme"` brief (also auto-detecte
 ### Single-cycle features
 
 - **`connector_style: "curved"`**: tangential peel-in/peel-out curved arcs for entering substrates and leaving products; multiple species on one arc fan out along distinct attachment fractions and radial rays with bulge collision checks against all labels and structures.
+- **`direction` & `start_angle`**: `"direction": "cw"` (default) or `"ccw"` (counter-clockwise, ideal for the right ring of a coupled dual cycle so its redox step faces the left ring); `"start_angle"` shifts the first intermediate in degrees clockwise from 12 o'clock (e.g. `-45` places it at 10:30).
 - **`cycle_center_text`**: `["line 1", "line 2"]` centered inside the ring; step labels automatically reserve clearance around it.
 - **`enter_text` / `leave_text`**: text-only curved peel-in/peel-out arcs on any cycle step (e.g. `["Me• (hv, [Ir])"]`, `["-e-"]`, `["CO2"]`) without requiring a full drawn structure.
 - **`entry: true` & `off_cycle: true`**: place pre-catalyst activation steps (`entry`) or off-cycle resting-state/deactivation equilibria (`off_cycle`, supporting `"arrow": "reversible"`) along the target intermediate's outward radial ray at any clock angle, reserved before side connectors so labels never collide.
@@ -90,14 +91,15 @@ For cooperative photoredox/metal (e.g., Ir + Ni/Pd/Cu) or organocatalytic/metal 
 
 ### Dual-cycle options
 
-- `cycles`: `[left_cycle_brief, right_cycle_brief]`, each inheriting top-level `style`, `charges`, and `label_face`.
-- `bridges`: list of central coupling transfers:
+- `cycles`: `[left_cycle_brief, right_cycle_brief]`, each inheriting top-level `style`, `charges`, and `label_face` (and supporting per-cycle `direction: "cw"|"ccw"` and `start_angle`).
+- `coupling`: `"bridge"` (default, central corridor with horizontal transfer arrows) or `"tangent"` (tight contact zone between two counter-rotating rings with a centered badge; pair with `cycles[1].direction: "ccw"`).
+- `bridges`: list of central coupling transfers or tangent badges:
   - `from_cycle` (`0` or `1`, default `0`) and `to_cycle` (`0` or `1`, default `1`).
   - `y_fraction` (`0.1`–`0.9`; auto-spaced vertically when omitted).
-  - `label` (auto-formatted for `hv -> hν`, `e- -> e⁻`, subscripts/superscripts) and optional `sublabel` below the arrow.
-  - `arrow`: `"solid"` (default), `"dashed"`, or `"reversible"`.
+  - `label` (auto-formatted for `hv -> hν`, `e- -> e⁻`, subscripts/superscripts) and optional `sublabel` below the arrow/badge.
+  - `arrow`: `"solid"` (default in `"bridge"`), `"dashed"`, `"reversible"`, or `"none"` (default for pill badges in `"tangent"` coupling).
   - `color`: `#RRGGBB` hex accent colour.
-  - `pill`: `true` (auto pastel tint behind label) or explicit `#RRGGBB` fill colour.
+  - `pill` & `pill_style`: `pill: true` or `"#RRGGBB"` fill colour; `pill_style: "pastel"` (default soft tint + coloured text) or `"solid"` (dark/accent fill with bold white text, e.g. `#1A1A1A` `SET` badge).
 - `bridge_gap`: optional override in pt (auto-widened from the widest bridge label by default).
 - `title` and `legend`: centered figure title above both cycles and optional legend lines below.
 - `kind: "dual_cycle"` can also be embedded directly inside a multi-panel figure (`kind: "panels"`, see [draw-panels-and-toc.md](draw-panels-and-toc.md)).
