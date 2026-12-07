@@ -884,6 +884,93 @@ def test_dual_cycle_v6_reversible_hv_on_arc_set_node_angles_and_matched_density(
                         fused_axis_tilts.append(min(axis_deg, abs(180.0 - axis_deg)))
     assert arom_tilts and max(arom_tilts) < 4.0, f"Benzene rings are still crooked (max tilt {max(arom_tilts):.1f} deg)"
     assert fused_axis_tilts and max(fused_axis_tilts) < 4.0, f"Fused bicyclic cores not horizontal (max tilt {max(fused_axis_tilts):.1f} deg)"
+    # 5. Terminal alkene C=C side chains on 1 and E extend in horizontal +/-30 deg zigzag (never drooping vertically ~90 deg)
+    alkene_tilts = []
+    for _fid, fm in frags_out:
+        if fm.GetNumConformers() == 0:
+            continue
+        conf = fm.GetConformer()
+        for b in fm.GetBonds():
+            if b.GetBondType() == Chem.BondType.DOUBLE and not b.IsInRing():
+                a1, a2 = b.GetBeginAtom(), b.GetEndAtom()
+                if a1.GetAtomicNum() == 6 and a2.GetAtomicNum() == 6:
+                    p1, p2 = conf.GetAtomPosition(a1.GetIdx()), conf.GetAtomPosition(a2.GetIdx())
+                    ang = abs(math.degrees(math.atan2(p2.y - p1.y, p2.x - p1.x)))
+                    ang = min(ang, abs(180.0 - ang))
+                    alkene_tilts.append(ang)
+    assert alkene_tilts and max(alkene_tilts) < 45.0, f"Alkene side chains droop vertically (max angle {max(alkene_tilts):.1f} deg)"
+    # 6. Paired 2 -> [SET] -> C kiss arc actually passes through the rotated SET badge (<= 4.5 pt gap)
+    rot_box = [float(v) for v in rot_texts[0].get("BoundingBox").split()]
+    rot_cx, rot_cy = (rot_box[0] + rot_box[2]) / 2.0, (rot_box[1] + rot_box[3]) / 2.0
+    ring_centers = {c for c, cnt in counts_by_center.items() if cnt >= 2}
+    side_arcs = []
+    for a in root.iter("arrow"):
+        if not (a.get("AngularSize") and a.get("Center3D") and a.get("Tail3D") and a.get("Head3D")):
+            continue
+        c = tuple(round(float(v), 1) for v in a.get("Center3D").split()[:2])
+        if c in ring_centers:
+            continue
+        side_arcs.append(a)
+    assert len(side_arcs) >= 4, f"Expected >= 4 side curved arcs (paired SET + 1, C, 3), got {len(side_arcs)}"
+    def _sample_arrow_pts(a_el):
+        c_v = [float(v) for v in a_el.get("Center3D").split()[:2]]
+        m_v = [float(v) for v in a_el.get("MajorAxisEnd3D").split()[:2]]
+        t_v = [float(v) for v in a_el.get("Tail3D").split()[:2]]
+        r_a = math.hypot(m_v[0] - c_v[0], m_v[1] - c_v[1])
+        ang0 = math.atan2(-(t_v[1] - c_v[1]), t_v[0] - c_v[0])
+        sweep = math.radians(float(a_el.get("AngularSize")))
+        return [(c_v[0] + r_a * math.cos(ang0 + sweep * k / 24), c_v[1] - r_a * math.sin(ang0 + sweep * k / 24)) for k in range(25)]
+    paired_dists = [min(math.dist(p, (rot_cx, rot_cy)) for p in _sample_arrow_pts(a)) for a in side_arcs]
+    assert min(paired_dists) <= 4.5, f"Paired SET kiss arc separated from rotated SET badge by {min(paired_dists):.1f} pt"
+    # 7. Single-species side curves (1, C, 3) are compact (chord <= 52 pt)
+    single_chords = []
+    for a in side_arcs:
+        pts_a = _sample_arrow_pts(a)
+        if min(math.dist(p, (rot_cx, rot_cy)) for p in pts_a) <= 18.0:
+            continue  # skip paired SET kiss arc
+        single_chords.append(math.dist(pts_a[0], pts_a[-1]))
+    assert single_chords and max(single_chords) <= 52.0, f"Single-species side connectors too long: {[round(x, 1) for x in single_chords]}"
+    # 8. Compound labels sit tightly beneath their structures (carbon-bottom <= 12.0 pt, heteroatom-bottom <= 16.0 pt)
+    frag_bottoms = []
+    for frag_el in root.iter("fragment"):
+        pts_f = []
+        for n_el in frag_el.findall("n"):
+            if not n_el.get("p"):
+                continue
+            nx_f, ny_f = [float(v) for v in n_el.get("p").split()[:2]]
+            is_het = bool(n_el.get("Element") and n_el.get("Element") != "6")
+            pts_f.append((nx_f, ny_f, is_het))
+        if pts_f:
+            max_y = max(p[1] for p in pts_f)
+            bot_het = any((max_y - p[1]) < 3.0 and p[2] for p in pts_f)
+            frag_bottoms.append((min(p[0] for p in pts_f), max(p[0] for p in pts_f), max_y, bot_het))
+    label_gaps = []
+    for t_el in root.iter("t"):
+        txt = "".join(t_el.itertext()).strip()
+        if txt in ("1", "2", "3", "E", "F", "G") and t_el.get("p"):
+            lx, ly = [float(v) for v in t_el.get("p").split()[:2]]
+            cands = [(ly - by, bh) for bx1, bx2, by, bh in frag_bottoms if bx1 - 15.0 <= lx <= bx2 + 15.0 and 0.0 < ly - by < 30.0]
+            if cands:
+                gap, bh = min(cands, key=lambda x: x[0])
+                label_gaps.append((txt, gap, bh))
+    assert label_gaps
+    for txt, gap, bh in label_gaps:
+        lim = 16.0 if bh else 12.0
+        assert gap <= lim, f"Compound label {txt!r} too far below structure: {gap:.1f} pt > {lim} pt (het={bh})"
+    # 9. No side connector arrow intersects any compound label box (e.g. leaving arrow never hits '3')
+    label_boxes = []
+    for t_el in root.iter("t"):
+        txt = "".join(t_el.itertext()).strip()
+        if txt in ("1", "2", "3", "A", "B", "C", "D", "E", "F", "G", "H") and t_el.get("BoundingBox"):
+            b = [float(v) for v in t_el.get("BoundingBox").split()]
+            label_boxes.append((txt, (b[0] - 1.5, b[1] - 1.5, b[2] + 1.5, b[3] + 1.5)))
+    for a in side_arcs:
+        pts_a = _sample_arrow_pts(a)
+        for txt, lb in label_boxes:
+            for p_a in pts_a:
+                assert not (lb[0] <= p_a[0] <= lb[2] and lb[1] <= p_a[1] <= lb[3]), (
+                    f"Side connector arrow hits compound label {txt!r} at {p_a} (box {lb})"
+                )
 
 
 

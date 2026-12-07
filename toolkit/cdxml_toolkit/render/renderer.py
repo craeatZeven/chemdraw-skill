@@ -678,6 +678,8 @@ def _align_mol_to_reference(
     except Exception:
         pass
 
+    _straighten_pendant_chains(target_mol)
+
     source_mol = Chem.Mol(target_mol)
     if ex_hs:
         target_mol = _add_explicit_hydrogens_2d(target_mol, ex_hs)
@@ -3899,6 +3901,99 @@ def _product_mol_for_steps(
     return mol
 
 
+def _straighten_pendant_chains(mol: Any) -> None:
+    """Normalize unbranched achiral acyclic side chains attached to an upright ring onto a crisp
+    alternating horizontal +/-30 deg trans-zigzag whenever RDKit droops the second bond vertically
+    (~+/-90 deg) and the horizontal layout stays >= 1.15 bond lengths clear of every other atom."""
+    try:
+        from rdkit import Chem
+        from rdkit.Geometry import Point3D
+    except ImportError:
+        return
+    if mol is None or mol.GetNumConformers() == 0 or mol.GetNumAtoms() < 7:
+        return
+    conf = mol.GetConformer()
+    ri = mol.GetRingInfo()
+    ring_atoms = {idx for r in ri.AtomRings() for idx in r}
+    if not ring_atoms:
+        return
+    for r_idx in sorted(ring_atoms):
+        r_atom = mol.GetAtomWithIdx(r_idx)
+        for nb in r_atom.GetNeighbors():
+            c0 = nb.GetIdx()
+            if c0 in ring_atoms:
+                continue
+            # Walk unbranched achiral acyclic chain starting at r_idx -> c0 -> c1 -> ...
+            chain = [c0]
+            prev = r_idx
+            cur = c0
+            valid = True
+            while True:
+                a_cur = mol.GetAtomWithIdx(cur)
+                if cur in ring_atoms or a_cur.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+                    valid = False
+                    break
+                nexts = [x.GetIdx() for x in a_cur.GetNeighbors() if x.GetIdx() != prev]
+                if len(nexts) == 0:
+                    break
+                if len(nexts) > 1:
+                    valid = False
+                    break
+                nxt = nexts[0]
+                b = mol.GetBondBetweenAtoms(cur, nxt)
+                if b is None or b.GetBondType() == Chem.BondType.TRIPLE or b.GetStereo() != Chem.BondStereo.STEREONONE:
+                    valid = False
+                    break
+                chain.append(nxt)
+                prev, cur = cur, nxt
+            if not valid or len(chain) < 3:
+                continue
+            pr = conf.GetAtomPosition(r_idx)
+            p0 = conf.GetAtomPosition(chain[0])
+            p1 = conf.GetAtomPosition(chain[1])
+            v0x, v0y = p0.x - pr.x, p0.y - pr.y
+            bl = math.hypot(v0x, v0y)
+            if bl < 0.2 or abs(v0x) < 0.65 * bl:
+                continue
+            v1x, v1y = p1.x - p0.x, p1.y - p0.y
+            bl1 = math.hypot(v1x, v1y) or bl
+            # Trigger only when bond 2 droops steeply vertical (~+/-90 deg) instead of zigzagging horizontally
+            if abs(v1y) < 0.80 * bl1:
+                continue
+            sx = 1.0 if v0x >= 0.0 else -1.0
+            dy_sign = -1.0 if v0y >= 0.0 else 1.0
+            new_pts: Dict[int, Tuple[float, float]] = {}
+            cx_p, cy_p = p0.x, p0.y
+            for step_i, a_idx in enumerate(chain[1:]):
+                b_seg = mol.GetBondBetweenAtoms(chain[step_i], a_idx)
+                pa = conf.GetAtomPosition(chain[step_i])
+                pb = conf.GetAtomPosition(a_idx)
+                seg_len = math.hypot(pb.x - pa.x, pb.y - pa.y)
+                if seg_len < 0.2:
+                    seg_len = bl
+                cx_p += sx * 0.8660254 * seg_len
+                cy_p += dy_sign * 0.5 * seg_len
+                new_pts[a_idx] = (cx_p, cy_p)
+                dy_sign = -dy_sign
+            # Safety clearance check against all atoms outside this chain + attachment vertex
+            chain_set = set(chain) | {r_idx}
+            min_clear = 1.15 * bl
+            clash = False
+            for a_idx, (nx_p, ny_p) in new_pts.items():
+                for o_idx in range(mol.GetNumAtoms()):
+                    if o_idx in chain_set:
+                        continue
+                    po = conf.GetAtomPosition(o_idx)
+                    if math.hypot(nx_p - po.x, ny_p - po.y) < min_clear:
+                        clash = True
+                        break
+                if clash:
+                    break
+            if not clash:
+                for a_idx, (nx_p, ny_p) in new_pts.items():
+                    conf.SetAtomPosition(a_idx, Point3D(nx_p, ny_p, 0.0))
+
+
 def _snap_primary_ring_upright(mol: Any) -> None:
     """Rigidly orient a 2D RDKit conformer by its core ring system so every molecule shares one
     consistent ACS/Nature visual grammar:
@@ -4011,6 +4106,7 @@ def _snap_primary_ring_upright(mol: Any) -> None:
     elif delta_deg < -30.0:
         delta_deg += 60.0
     _rotate_conf(delta_deg)
+    _straighten_pendant_chains(mol)
 
 
 def _orient_ref_mol_aryl_left(mol: Any) -> Any:
@@ -4537,7 +4633,7 @@ def _orient_side_fragment_toward_anchor(
             # Favor consistent horizontal molecular span (width > height) so side reagents match paper style
             span_x = max(p[0] for p in cand) - min(p[0] for p in cand)
             span_y = max(p[1] for p in cand) - min(p[1] for p in cand)
-            horiz_bonus = 0.14 * (span_x - span_y)
+            horiz_bonus = 0.45 * (span_x - span_y)
             score = proj_a - 1.4 * overshoot + horiz_bonus - (0.05 if mx < 0 else 0.0)
             if score > best_score:
                 best_score = score
@@ -4560,31 +4656,68 @@ def _segment_hits_box(a: Tuple[float, float], b: Tuple[float, float],
     return False
 
 
-def _build_cycle_connector_arc(
+def _connector_arc_params(
     start_pt: Tuple[float, float],
     end_pt: Tuple[float, float],
     arc_tangent: Tuple[float, float],
     is_entering: bool,
-    ids: _IDGen,
-) -> Tuple[str, int]:
-    """Build a ChemDraw curved arc connector that merges tangentially into or peels off a catalytic cycle arc.
+    outward_normal: Optional[Tuple[float, float]] = None,
+) -> Tuple[float, float, float, float, float, float]:
+    """Compute exact circular arc ``(cx, cy, radius, begin, total, turn)`` in ChemDraw y-up polar frame.
 
-    For entering reagents (``is_entering=True``), the arc runs from ``start_pt`` (the species)
-    into ``end_pt`` (the cycle arc) curving into ``arc_tangent`` with no arrowhead. For leaving
-    products (``is_entering=False``), the arc runs from ``start_pt`` (the cycle arc) out to
-    ``end_pt`` (the product) peeling off ``arc_tangent`` with a full arrowhead on ``end_pt``.
+    When the species endpoint lies in the natural forward/outward quadrant relative to ``arc_tangent``
+    (``u > 0.18 * chord`` and ``v > 0.10 * chord`` with sweep ``<= 135 deg``), returns the unique
+    **G1-tangent circle** (``center = P_join + R * N_out``, ``R = (u^2 + v^2) / (2v)``) whose tangent
+    at the cycle join point matches ``arc_tangent`` with **0.0 deg kink**. Otherwise falls back to a
+    gentle low-sagitta circular arc curving toward ``arc_tangent``.
     """
     sx, sy = start_pt
     ex, ey = end_pt
     chord = max(math.hypot(ex - sx, ey - sy), 1.0)
+    tx, ty = arc_tangent
+    tn = math.hypot(tx, ty) or 1.0
+    tx, ty = tx / tn, ty / tn
+
+    p_join = end_pt if is_entering else start_pt
+    p_end = start_pt if is_entering else end_pt
+    dx_d, dy_d = (-tx, -ty) if is_entering else (tx, ty)
+    vx, vy = p_end[0] - p_join[0], p_end[1] - p_join[1]
+
+    if outward_normal is not None:
+        nx_o, ny_o = outward_normal
+        nn = math.hypot(nx_o, ny_o) or 1.0
+        nx_o, ny_o = nx_o / nn, ny_o / nn
+    else:
+        nx_o, ny_o = -dy_d, dx_d
+        if vx * nx_o + vy * ny_o < 0.0:
+            nx_o, ny_o = -nx_o, -ny_o
+
+    u = vx * dx_d + vy * dy_d
+    v = vx * nx_o + vy * ny_o
+    if u > 0.18 * chord and v > 0.10 * chord:
+        radius = (u * u + v * v) / (2.0 * v)
+        total = 2.0 * math.atan2(v, u)
+        if 10.0 <= radius <= 500.0 and math.degrees(total) <= 135.0:
+            cx = p_join[0] + radius * nx_o
+            cy = p_join[1] + radius * ny_o
+            begin = math.atan2(-(sy - cy), sx - cx)
+            # Verify minor-arc sign so curve departs P_join along +D_dir (toward P_end)
+            mid_ang_pos = begin + total / 2.0
+            mid_ang_neg = begin - total / 2.0
+            # Expected midpoint along the G1-tangent arc from P_join toward P_end
+            half_t = total / 2.0
+            exp_mx = p_join[0] + radius * (math.sin(half_t) * dx_d + (1.0 - math.cos(half_t)) * nx_o)
+            exp_my = p_join[1] + radius * (math.sin(half_t) * dy_d + (1.0 - math.cos(half_t)) * ny_o)
+            p_pos = (cx + radius * math.cos(mid_ang_pos), cy - radius * math.sin(mid_ang_pos))
+            p_neg = (cx + radius * math.cos(mid_ang_neg), cy - radius * math.sin(mid_ang_neg))
+            turn = 1.0 if math.dist(p_pos, (exp_mx, exp_my)) <= math.dist(p_neg, (exp_mx, exp_my)) else -1.0
+            return cx, cy, radius, begin, total, turn
+
+    # Gentle fallback arc when geometry does not admit a <=135 deg G1-tangent circle
     ux, uy = (ex - sx) / chord, (ey - sy) / chord
     nx, ny = -uy, ux
-    tx, ty = arc_tangent
     dot_nt = nx * tx + ny * ty
-    if is_entering:
-        side = -1.0 if dot_nt >= 0.0 else 1.0
-    else:
-        side = 1.0 if dot_nt >= 0.0 else -1.0
+    side = (-1.0 if dot_nt >= 0.0 else 1.0) if is_entering else (1.0 if dot_nt >= 0.0 else -1.0)
     height = min(max(0.13 * chord, 2.2), 8.5)
     radius = chord * chord / (8.0 * height) + height / 2.0
     mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
@@ -4593,12 +4726,32 @@ def _build_cycle_connector_arc(
     total = 4.0 * math.atan(2.0 * height / chord)
     begin = math.atan2(-(sy - cy), sx - cx)
     apex = (mx + nx * side * height, my + ny * side * height)
+    p_pos = (cx + radius * math.cos(begin + total / 2.0), cy - radius * math.sin(begin + total / 2.0))
+    p_neg = (cx + radius * math.cos(begin - total / 2.0), cy - radius * math.sin(begin - total / 2.0))
+    turn = 1.0 if math.dist(p_pos, apex) <= math.dist(p_neg, apex) else -1.0
+    return cx, cy, radius, begin, total, turn
 
-    def _at(angle: float) -> Tuple[float, float]:
-        return cx + radius * math.cos(angle), cy - radius * math.sin(angle)
 
-    turn = 1.0 if math.dist(_at(begin + total / 2.0), apex) <= math.dist(_at(begin - total / 2.0), apex) else -1.0
-    pts = [_at(begin + turn * total * k / 16) for k in range(17)]
+def _build_cycle_connector_arc(
+    start_pt: Tuple[float, float],
+    end_pt: Tuple[float, float],
+    arc_tangent: Tuple[float, float],
+    is_entering: bool,
+    ids: _IDGen,
+    outward_normal: Optional[Tuple[float, float]] = None,
+) -> Tuple[str, int]:
+    """Build a ChemDraw curved arc connector that merges tangentially into or peels off a catalytic cycle arc.
+
+    For entering reagents (``is_entering=True``), the arc runs from ``start_pt`` (the species)
+    into ``end_pt`` (the cycle arc) curving smoothly into ``arc_tangent`` with no arrowhead. For leaving
+    products (``is_entering=False``), the arc runs from ``start_pt`` (the cycle arc) out to
+    ``end_pt`` (the product) peeling smoothly off ``arc_tangent`` with a full arrowhead on ``end_pt``.
+    """
+    cx, cy, radius, begin, total, turn = _connector_arc_params(
+        start_pt, end_pt, arc_tangent, is_entering, outward_normal=outward_normal
+    )
+    pts = [(cx + radius * math.cos(begin + turn * total * k / 16),
+            cy - radius * math.sin(begin + turn * total * k / 16)) for k in range(17)]
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
     aid = ids.next()
     z = ids.next()
@@ -4712,30 +4865,62 @@ def _sample_connector_arc(
     arc_tangent: Tuple[float, float],
     is_entering: bool,
     steps: int = 8,
+    outward_normal: Optional[Tuple[float, float]] = None,
 ) -> List[Tuple[float, float]]:
     """Sample points along the exact ChemDraw curved connector arc for bulge collision checks."""
-    sx, sy = start_pt
-    ex, ey = end_pt
-    chord = max(math.hypot(ex - sx, ey - sy), 1.0)
-    ux, uy = (ex - sx) / chord, (ey - sy) / chord
-    nx, ny = -uy, ux
-    tx, ty = arc_tangent
-    dot_nt = nx * tx + ny * ty
-    side = (-1.0 if dot_nt >= 0.0 else 1.0) if is_entering else (1.0 if dot_nt >= 0.0 else -1.0)
-    height = min(max(0.13 * chord, 2.2), 8.5)
-    radius = chord * chord / (8.0 * height) + height / 2.0
-    mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
-    cx = mx - nx * side * (radius - height)
-    cy = my - ny * side * (radius - height)
-    total = 4.0 * math.atan(2.0 * height / chord)
-    begin = math.atan2(-(sy - cy), sx - cx)
-    apex = (mx + nx * side * height, my + ny * side * height)
+    cx, cy, radius, begin, total, turn = _connector_arc_params(
+        start_pt, end_pt, arc_tangent, is_entering, outward_normal=outward_normal
+    )
+    return [(cx + radius * math.cos(begin + turn * total * k / steps),
+             cy - radius * math.sin(begin + turn * total * k / steps)) for k in range(steps + 1)]
 
-    def _at(angle: float) -> Tuple[float, float]:
-        return cx + radius * math.cos(angle), cy - radius * math.sin(angle)
 
-    turn = 1.0 if math.dist(_at(begin + total / 2.0), apex) <= math.dist(_at(begin - total / 2.0), apex) else -1.0
-    return [_at(begin + turn * total * k / steps) for k in range(steps + 1)]
+def _snug_label_pos(frag: ResolvedFragment, ring: Optional[Tuple[float, float, float, float]] = None) -> Tuple[float, float]:
+    """Tightest zero-overlap ``(x, baseline_y)`` for a compound label directly beneath *frag*.
+
+    Horizontally centers the label under the lowest visual band of the structure (e.g., under the
+    indane core of an L-shaped organometallic/product species rather than floating under an empty
+    corner beneath an upper side-chain arm).
+    """
+    if getattr(frag.ref, "text", None) or len(frag.atoms) <= 1:
+        lbl_x = frag.cx
+    else:
+        max_atom_y = max(a["y"] for a in frag.atoms)
+        bot_atoms = [a for a in frag.atoms if (max_atom_y - a["y"]) <= 18.0]
+        if bot_atoms:
+            lbl_x = (min(a["x"] for a in bot_atoms) + max(a["x"] for a in bot_atoms)) / 2.0
+        else:
+            lbl_x = frag.cx
+    return lbl_x, _snug_label_y(frag, ring)
+
+
+def _snug_label_y(frag: ResolvedFragment, ring: Optional[Tuple[float, float, float, float]] = None) -> float:
+    """Tightest zero-overlap baseline y for a compound label directly beneath *frag*."""
+    if getattr(frag.ref, "text", None):
+        base_bottom = frag.bbox[3]
+        gap = 10.8
+    else:
+        max_atom_y = max((a["y"] for a in frag.atoms), default=frag.bbox[3] - _FRAG_PAD_H)
+        bottom_has_stacked_nh = any(
+            (max_atom_y - a["y"]) < 3.0
+            and a.get("symbol") == "N"
+            and (a.get("num_hydrogens") or 0) >= 1
+            for a in frag.atoms
+        )
+        bottom_has_het = any(
+            (max_atom_y - a["y"]) < 3.0 and (
+                a.get("symbol", "C") != "C"
+                or a.get("charge")
+                or a.get("is_abbreviation")
+                or a.get("isotope")
+            )
+            for a in frag.atoms
+        )
+        base_bottom = max_atom_y + (9.6 if bottom_has_stacked_nh else (4.2 if bottom_has_het else 0.0))
+        gap = 11.4
+    if ring is not None:
+        base_bottom = max(base_bottom, ring[3])
+    return base_bottom + gap
 
 
 def _layout_catalytic_cycle(
@@ -4888,15 +5073,17 @@ def _layout_catalytic_cycle(
             dx_, dy_ = ix - frag.cx, iy - frag.cy
             hw = _bbox_width(frag.bbox) / 2.0
             hh = _bbox_height(frag.bbox) / 2.0
-            lbl_extra = (14.0 + _DESCENT) if frag.ref.label else 0.0
+            rel_box = (rel[0] + dx_, rel[1] + dy_, rel[2] + dx_, rel[3] + dy_) if rel is not None else None
+            lbl_extra = 0.0
             lbl_box = None
             if frag.ref.label:
                 lw = max(_estimate_text_width([frag.ref.label]), 8.0)
-                ly_b = iy + hh + 14.0
-                lbl_box = (ix - lw / 2.0 - 2.0, ly_b - _CAP_HEIGHT, ix + lw / 2.0 + 2.0, ly_b + _DESCENT)
-            if rel is not None:
-                rel_box = (rel[0] + dx_, rel[1] + dy_, rel[2] + dx_, rel[3] + dy_)
-                lbl_extra += max(0.0, rel_box[3] - (iy + hh))
+                lx_b, ly_b = _snug_label_pos(frag, rel)
+                lx_b += dx_
+                ly_b += dy_
+                lbl_extra = max(0.0, ly_b + _DESCENT - (iy + hh))
+                lbl_box = (lx_b - lw / 2.0 - 2.0, ly_b - _CAP_HEIGHT, lx_b + lw / 2.0 + 2.0, ly_b + _DESCENT)
+            if rel_box is not None:
                 boxes.append(_union_box((ix - hw, iy - hh, ix + hw, iy + hh + lbl_extra), rel_box))
             else:
                 boxes.append((ix - hw, iy - hh, ix + hw, iy + hh + lbl_extra))
@@ -4958,13 +5145,13 @@ def _layout_catalytic_cycle(
         box_y2 = frag.bbox[3]
         lbl_box_f = None
         if frag.ref.label:
-            # The number goes under the overlay when the outline reaches below the structure.
-            lbl_y = max(frag.bbox[3], ring[3] if ring else frag.bbox[3]) + 14.0
-            lbl_xml, _ = _build_label_element(frag.ref.label, frag.cx, lbl_y, ids)
+            # The number sits snugly below the lowest visual core (or overlay when it reaches lower).
+            lbl_x, lbl_y = _snug_label_pos(frag, ring)
+            lbl_xml, _ = _build_label_element(frag.ref.label, lbl_x, lbl_y, ids)
             xml_parts.append(lbl_xml)
             box_y2 = lbl_y + _DESCENT
             lw = max(_estimate_text_width([frag.ref.label]), 8.0)
-            lbl_box_f = (frag.cx - lw / 2.0 - 2.0, lbl_y - _CAP_HEIGHT, frag.cx + lw / 2.0 + 2.0, box_y2)
+            lbl_box_f = (lbl_x - lw / 2.0 - 2.0, lbl_y - _CAP_HEIGHT, lbl_x + lw / 2.0 + 2.0, box_y2)
 
         fbox = _union_box((frag.bbox[0] - 2.0, frag.bbox[1] - 2.0, frag.bbox[2] + 2.0, box_y2 + 2.0), ring)
         final_boxes.append(fbox)
@@ -5336,6 +5523,11 @@ def _layout_catalytic_cycle(
     extra_in: Dict[int, List[int]] = {}
     extra_out: Dict[int, List[int]] = {}
     side_boxes: List[Tuple[float, float, float, float]] = []
+    ring_sub_boxes: List[Tuple[float, float, float, float]] = [
+        sb for subs, fb in zip(final_subs, final_boxes) for sb in (subs if subs else [fb])
+    ]
+    non_ring_obs: List[Tuple[float, float, float, float]] = list(placed_boxes[n_steps:])
+    side_sub_boxes: List[Tuple[float, float, float, float]] = []
     cycle_warnings: List[str] = []
     for k, step in enumerate(steps):
         nk = (k + 1) % n_steps
@@ -5360,9 +5552,10 @@ def _layout_catalytic_cycle(
             rmx, rmy = mx_k - cx, my_k - cy
             rm_norm = math.hypot(rmx, rmy) or 1.0
             rmx, rmy = rmx / rm_norm, rmy / rm_norm
+            tmx, tmy = (-dir_sign * rmy, dir_sign * rmx)  # unit cycle tangent at kiss midpoint
             paired_ends: Dict[str, Tuple[float, float]] = {}
             paired_ok = True
-            for kind, sid, target_frac in (("in", entering[0], 0.14), ("out", leaving[0], 0.86)):
+            for kind, sid, t_dir_s in (("in", entering[0], -1.0), ("out", leaving[0], 1.0)):
                 struct = scheme.structures.get(sid)
                 if struct is None:
                     paired_ok = False
@@ -5381,39 +5574,69 @@ def _layout_catalytic_cycle(
                     ]
                     if len(rad_atoms) == 1:
                         eff_anchor = rad_atoms[0]
-                ax_p, ay_p = _along(arrow_paths[k], target_frac)
-                sx0, sy0 = ax_p - cx, ay_p - cy
+                # Upstream-outward ray for entering ("in") and downstream-outward ray for leaving ("out")
+                # measured directly from the SET kiss midpoint so angle(e_in - kiss, e_out - kiss) >= 105 deg
+                # and the 3-point circumcircle passes dead-center through (mx_k, my_k) with AngularSize <= 150 deg.
+                sx0 = 0.58 * rmx + t_dir_s * 0.81 * tmx
+                sy0 = 0.58 * rmy + t_dir_s * 0.81 * tmy
                 sn0 = math.hypot(sx0, sy0) or 1.0
                 sx0, sy0 = sx0 / sn0, sy0 / sn0
                 if eff_anchor is not None and not getattr(struct, "orientation", None):
-                    _orient_side_fragment_toward_anchor(frag, int(eff_anchor), (mx_k - (ax_p + sx0 * 35.0), my_k - (ay_p + sy0 * 35.0)))
+                    _orient_side_fragment_toward_anchor(frag, int(eff_anchor), (-sx0, -sy0))
                 ring = _overlay_box(frag.atoms, getattr(struct, "overlays", ()), frag.bonds)
                 f_hw, f_hh = _bbox_width(frag.bbox) / 2.0, _bbox_height(frag.bbox) / 2.0
-                label_dy = (max(frag.bbox[3], ring[3] if ring else frag.bbox[3]) + 14.0 - frag.cy) if frag.ref.label else None
+                label_dy = (_snug_label_y(frag, ring) - frag.cy) if frag.ref.label else None
                 bottom = (frag.cy + label_dy + _DESCENT) if label_dy is not None else frag.bbox[3]
                 base_box = _union_box((frag.bbox[0] - 2.0, frag.bbox[1] - 2.0, frag.bbox[2] + 2.0, bottom + 2.0), ring)
-                dist0 = max(20.0, max(f_hw, f_hh) * 0.50 + 14.0)
+                lbl_rel_box = None
+                if frag.ref.label and label_dy is not None:
+                    lw_p = max(_estimate_text_width([frag.ref.label]), 8.0)
+                    ly_p = frag.cy + label_dy
+                    lbl_rel_box = (frag.cx - lw_p / 2.0 - 2.0, ly_p - _CAP_HEIGHT - 1.0, frag.cx + lw_p / 2.0 + 2.0, ly_p + _DESCENT + 1.0)
+                dist0 = max(18.0, abs(sx0) * f_hw + abs(sy0) * f_hh + 12.0)
                 placed_pair = None
-                for ang_off in (0.0, 0.18, -0.18, 0.36, -0.36):
+                best_pair_cost = float("inf")
+                for ang_off in (0.0, 0.16, -0.16, 0.32, -0.32, 0.48, -0.48):
                     ca, sa = math.cos(ang_off), math.sin(ang_off)
                     rx_t, ry_t = sx0 * ca - sy0 * sa, sx0 * sa + sy0 * ca
-                    for trial in range(0, 161, 4):
-                        ox = (ax_p + rx_t * (dist0 + trial)) - frag.cx
-                        oy = (ay_p + ry_t * (dist0 + trial)) - frag.cy
+                    for trial in range(0, 141, 3):
+                        ox = (mx_k + rx_t * (dist0 + trial)) - frag.cx
+                        oy = (my_k + ry_t * (dist0 + trial)) - frag.cy
                         fbox = (base_box[0] + ox, base_box[1] + oy, base_box[2] + ox, base_box[3] + oy)
                         grown = (fbox[0] - _SIDE_GAP, fbox[1] - _SIDE_GAP, fbox[2] + _SIDE_GAP, fbox[3] + _SIDE_GAP)
                         if any(_boxes_overlap(grown, ob) for ob in placed_boxes):
                             continue
                         ex_p, ey_p = _connector_near_end(frag.atoms, (mx_k, my_k), ox, oy, anchor_idx=eff_anchor)
-                        if math.dist((ex_p, ey_p), (mx_k, my_k)) < 18.0:
+                        d_kiss = math.dist((ex_p, ey_p), (mx_k, my_k))
+                        if d_kiss < 16.0:
                             continue
-                        placed_pair = (ox, oy, ex_p, ey_p)
-                        break
-                    if placed_pair is not None:
+                        if lbl_rel_box is not None:
+                            lbox_cand = (lbl_rel_box[0] + ox, lbl_rel_box[1] + oy, lbl_rel_box[2] + ox, lbl_rel_box[3] + oy)
+                            if _segment_hits_box((mx_k, my_k), (ex_p, ey_p), lbox_cand):
+                                continue
+                        ang_pen = 0.0
+                        if kind == "out" and "in" in paired_ends:
+                            vx1, vy1 = paired_ends["in"][0] - mx_k, paired_ends["in"][1] - my_k
+                            vx2, vy2 = ex_p - mx_k, ey_p - my_k
+                            n1 = math.hypot(vx1, vy1) or 1.0
+                            n2 = math.hypot(vx2, vy2) or 1.0
+                            cos_k = (vx1 * vx2 + vy1 * vy2) / (n1 * n2)
+                            # Require obtuse angle >= 108 deg at kiss_pt (cos <= -0.31) so circumcircle stays <= 144 deg
+                            if cos_k > -0.31:
+                                ang_pen = 120.0 * (cos_k + 0.31)
+                            if lbl_rel_box is not None:
+                                _, _, k_preview = _build_paired_kiss_arc(paired_ends["in"], (mx_k, my_k), (ex_p, ey_p), _IDGen(99000))
+                                lbox_cand = (lbl_rel_box[0] + ox, lbl_rel_box[1] + oy, lbl_rel_box[2] + ox, lbl_rel_box[3] + oy)
+                                if any(_segment_hits_box(k_preview[pi], k_preview[pi + 1], lbox_cand) for pi in range(len(k_preview) - 1)):
+                                    continue
+                        cost_p = d_kiss + 14.0 * abs(ang_off) + ang_pen
+                        if cost_p < best_pair_cost:
+                            best_pair_cost = cost_p
+                            placed_pair = (ox, oy, ex_p, ey_p)
                         break
                 if placed_pair is None:
-                    ox = (ax_p + sx0 * (dist0 + 20.0)) - frag.cx
-                    oy = (ay_p + sy0 * (dist0 + 20.0)) - frag.cy
+                    ox = (mx_k + sx0 * (dist0 + 18.0)) - frag.cx
+                    oy = (my_k + sy0 * (dist0 + 18.0)) - frag.cy
                     ex_p, ey_p = _connector_near_end(frag.atoms, (mx_k, my_k), ox, oy, anchor_idx=eff_anchor)
                 else:
                     ox, oy, ex_p, ey_p = placed_pair
@@ -5425,13 +5648,20 @@ def _layout_catalytic_cycle(
                 xml_parts.append(frag_xml)
                 box_y2 = frag.bbox[3]
                 if frag.ref.label:
-                    lbl_y = frag.cy + label_dy if label_dy is not None else (frag.bbox[3] + 14.0)
+                    lbl_y = frag.cy + label_dy if label_dy is not None else _snug_label_y(frag, ring)
                     lbl_xml, _ = _build_label_element(frag.ref.label, frag.cx, lbl_y, ids)
                     xml_parts.append(lbl_xml)
                     box_y2 = lbl_y + _DESCENT
                 fbox = _union_box((frag.bbox[0] - 2.0, frag.bbox[1] - 2.0, frag.bbox[2] + 2.0, box_y2 + 2.0), ring)
                 placed_boxes.append(fbox)
                 side_boxes.append(fbox)
+                lbl_box_p = None
+                if frag.ref.label:
+                    lw_p2 = max(_estimate_text_width([frag.ref.label]), 8.0)
+                    lbl_box_p = (frag.cx - lw_p2 / 2.0 - 2.0, lbl_y - _CAP_HEIGHT, frag.cx + lw_p2 / 2.0 + 2.0, lbl_y + _DESCENT)
+                p_subs = _frag_sub_boxes(frag, 0.0, 0.0, ring, lbl_box_p) or [fbox]
+                side_sub_boxes.extend(p_subs)
+                non_ring_obs.extend(p_subs)
                 lowest_y = max(lowest_y, box_y2)
                 paired_ends[kind] = (ex_p, ey_p)
                 if kind == "in":
@@ -5444,10 +5674,12 @@ def _layout_catalytic_cycle(
                     paired_ends["in"], (mx_k, my_k), paired_ends["out"], ids
                 )
                 xml_parts.append(kiss_xml)
-                placed_boxes.append((
+                kiss_box = (
                     min(p[0] for p in kiss_pts) - 2.0, min(p[1] for p in kiss_pts) - 2.0,
                     max(p[0] for p in kiss_pts) + 2.0, max(p[1] for p in kiss_pts) + 2.0,
-                ))
+                )
+                placed_boxes.append(kiss_box)
+                non_ring_obs.append(kiss_box)
                 # Stack any leave_text (e.g. "-H+, -CO2") cleanly beside the outer side of the kiss arc (no extra stub!)
                 if leave_texts:
                     split_lines = [part.strip() for lt in leave_texts for part in lt.split(",") if part.strip()]
@@ -5476,6 +5708,7 @@ def _layout_catalytic_cycle(
                         lt_xml, _ = _build_text_element(split_lines, lx_c, by_l, ids, justification="Center", use_formatting=True)
                         xml_parts.append(lt_xml)
                         placed_boxes.append(tb_l)
+                        non_ring_obs.append(tb_l)
                         lowest_y = max(lowest_y, tb_l[3])
                 continue
 
@@ -5488,7 +5721,7 @@ def _layout_catalytic_cycle(
                 # Stagger along the arc AND fan the outward ray when multiple species share one
                 # step so species 2's connector never cuts through species 1 or a wide step name.
                 if n_kind == 1:
-                    frac_list = [0.28, 0.36, 0.20] if kind == "in" else [0.56, 0.48, 0.66]
+                    frac_list = [0.46, 0.36, 0.56, 0.28] if kind == "in" else [0.50, 0.40, 0.60, 0.68]
                     fan_rad = 0.0
                 else:
                     if kind == "in":
@@ -5521,24 +5754,25 @@ def _layout_catalytic_cycle(
                     ax0_t, ay0_t = _along(arrow_paths[k], frac_list[0])
                     _orient_side_fragment_toward_anchor(frag, int(eff_anchor), (cx - ax0_t, cy - ay0_t))
                 ring = _overlay_box(frag.atoms, getattr(struct, "overlays", ()), frag.bonds)
-                blockers = name_boxes + side_boxes + [tuple(b) for b in final_boxes]
+                blockers = name_boxes + side_sub_boxes + ring_sub_boxes
+                all_obs = ring_sub_boxes + non_ring_obs
                 other_arc_pts = [pt for m_i, ap in enumerate(arrow_paths) if m_i != k for pt in ap]
                 chosen: Optional[Tuple[float, float, float, float, float, float, bool, Optional[float]]] = None
                 chosen_cost = float("inf")
                 fallback_choice = None
-                angle_trials = (0.0, 0.22, -0.22, 0.44, -0.44) if n_kind > 1 else (0.0, 0.22, -0.22, 0.45, -0.45, 0.68, -0.68)
+                angle_trials = (0.0, 0.22, -0.22, 0.44, -0.44) if n_kind > 1 else (0.0, 0.18, -0.18, 0.36, -0.36, 0.56, -0.56)
                 for frac_idx, frac in enumerate(frac_list):
                     ax, ay = _along(arrow_paths[k], frac)
                     sx0, sy0 = ax - cx, ay - cy
                     s_norm = math.hypot(sx0, sy0) or 1.0
                     sx0, sy0 = sx0 / s_norm, sy0 / s_norm
                     arc_tan_k = (-dir_sign * sy0, dir_sign * sx0)  # unit tangent along cycle travel direction (y-down)
-                    # Shallow tangential entry/exit ray (~42 deg off cycle tangent instead of abrupt 90 deg normal):
-                    # entering species approach from upstream-outward; leaving species peel downstream-outward.
+                    # Shallow tangential entry/exit ray (~38 deg off cycle tangent) so the G1-tangent
+                    # circular arc stays short (20-38 pt) and glides into/out of the cycle with 0 deg kink.
                     if connector_style == "curved" and n_kind == 1:
                         t_sign = -1.0 if kind == "in" else 1.0
-                        bx_s = 0.70 * sx0 + t_sign * 0.71 * arc_tan_k[0]
-                        by_s = 0.70 * sy0 + t_sign * 0.71 * arc_tan_k[1]
+                        bx_s = 0.64 * sx0 + t_sign * 0.77 * arc_tan_k[0]
+                        by_s = 0.64 * sy0 + t_sign * 0.77 * arc_tan_k[1]
                         b_norm = math.hypot(bx_s, by_s) or 1.0
                         sx, sy = bx_s / b_norm, by_s / b_norm
                     else:
@@ -5546,44 +5780,76 @@ def _layout_catalytic_cycle(
                         sx, sy = sx0 * cf - sy0 * sf, sx0 * sf + sy0 * cf
                     f_hw = _bbox_width(frag.bbox) / 2.0
                     f_hh = _bbox_height(frag.bbox) / 2.0
-                    dist = max(18.0, min(radius * 0.16, 14.0) + max(f_hw, f_hh) * 0.45 + 10.0) + 12.0 * j
-                    # Uniformly place compound numbers below their structure (Nature/JACS convention)
+                    # Uniformly place compound numbers snugly below their structure (Nature/JACS convention)
                     label_above = False
                     if not frag.ref.label:
                         label_dy = None
+                        lbl_base_box = None
                     else:
-                        label_dy = max(frag.bbox[3], ring[3] if ring else frag.bbox[3]) + 14.0 - frag.cy
+                        lx_s, ly_s = _snug_label_pos(frag, ring)
+                        label_dy = ly_s - frag.cy
+                        lw_s = max(_estimate_text_width([frag.ref.label]), 8.0)
+                        lbl_base_box = (lx_s - lw_s / 2.0 - 2.0, ly_s - _CAP_HEIGHT, lx_s + lw_s / 2.0 + 2.0, ly_s + _DESCENT)
                     top = frag.bbox[1]
                     bottom = (frag.cy + label_dy + _DESCENT) if label_dy is not None else frag.bbox[3]
                     base_box = _union_box((frag.bbox[0] - 2.0, top - 2.0, frag.bbox[2] + 2.0, bottom + 2.0), ring)
+                    base_subs = _frag_sub_boxes(frag, 0.0, 0.0, ring, lbl_base_box) or [base_box]
                     far_arc_k = [op for op in arrow_paths[k] if math.dist(op, (ax, ay)) > 11.0]
                     for ang_off in angle_trials:
                         ca, sa = math.cos(ang_off), math.sin(ang_off)
                         rx_t, ry_t = sx * ca - sy * sa, sx * sa + sy * ca
-                        for trial in [float(e) for e in range(0, 241, 4)]:
-                            cand_cost = (dist + trial) + 18.0 * abs(ang_off) + 6.0 * frac_idx
-                            if cand_cost >= chosen_cost:
-                                break
+                        dist = max(12.0, min(f_hw, f_hh) * 0.50 + 8.0) + 10.0 * j
+                        for trial in [float(e) for e in range(0, 211, 3)]:
                             ox = (ax + rx_t * (dist + trial)) - frag.cx
                             oy = (ay + ry_t * (dist + trial)) - frag.cy
-                            fbox = (base_box[0] + ox, base_box[1] + oy, base_box[2] + ox, base_box[3] + oy)
-                            grown = (fbox[0] - _SIDE_GAP, fbox[1] - _SIDE_GAP, fbox[2] + _SIDE_GAP, fbox[3] + _SIDE_GAP)
-                            if any(_boxes_overlap(grown, ob) for ob in placed_boxes):
+                            cand_subs = [
+                                (sb[0] + ox - _SIDE_GAP - 1.5, sb[1] + oy - _SIDE_GAP - 1.5,
+                                 sb[2] + ox + _SIDE_GAP + 1.5, sb[3] + oy + _SIDE_GAP + 1.5)
+                                for sb in base_subs
+                            ]
+                            if any(_boxes_overlap(cs, ob) for cs in cand_subs for ob in all_obs):
                                 continue
                             if fallback_choice is None:
                                 fallback_choice = (ox, oy, ax, ay, sx0, sy0, label_above, label_dy)
                             ex, ey = _connector_near_end(frag.atoms, (ax, ay), ox, oy, anchor_idx=eff_anchor)
-                            min_conn = 17.0 if connector_style == "curved" else CYCLE_CONNECTOR_MIN
-                            if math.dist((ex, ey), (ax, ay)) < min_conn:
+                            conn_len = math.dist((ex, ey), (ax, ay))
+                            min_conn = 15.0 if connector_style == "curved" else CYCLE_CONNECTOR_MIN
+                            if conn_len < min_conn:
                                 continue
+                            g1_pen = 0.0
+                            if connector_style == "curved":
+                                d_dir = (-arc_tan_k[0], -arc_tan_k[1]) if kind == "in" else arc_tan_k
+                                u_g1 = (ex - ax) * d_dir[0] + (ey - ay) * d_dir[1]
+                                v_g1 = (ex - ax) * sx0 + (ey - ay) * sy0
+                                if u_g1 <= 0.25 * conn_len or v_g1 <= 0.14 * conn_len:
+                                    g1_pen = 55.0
+                                else:
+                                    th_g1 = math.degrees(2.0 * math.atan2(v_g1, u_g1))
+                                    if th_g1 > 105.0:
+                                        g1_pen = 45.0 + (th_g1 - 105.0)
+                                    elif th_g1 < 18.0:
+                                        g1_pen = 18.0 - th_g1
+                            cand_cost = 1.6 * conn_len + 10.0 * abs(ang_off) + 3.0 * frac_idx + g1_pen
+                            if cand_cost >= chosen_cost:
+                                break
                             if connector_style == "curved":
                                 c_pts = (
-                                    _sample_connector_arc((ex, ey), (ax, ay), arc_tan_k, True, steps=10)
+                                    _sample_connector_arc((ex, ey), (ax, ay), arc_tan_k, True, steps=10, outward_normal=(sx0, sy0))
                                     if kind == "in"
-                                    else _sample_connector_arc((ax, ay), (ex, ey), arc_tan_k, False, steps=10)
+                                    else _sample_connector_arc((ax, ay), (ex, ey), arc_tan_k, False, steps=10, outward_normal=(sx0, sy0))
                                 )
                                 mid_c = c_pts[1:-2] if kind == "in" else c_pts[2:-1]
-                                hit = any(
+                                own_lbl_hit = False
+                                if lbl_base_box is not None:
+                                    own_lb = (
+                                        lbl_base_box[0] + ox - 2.0, lbl_base_box[1] + oy - 2.0,
+                                        lbl_base_box[2] + ox + 2.0, lbl_base_box[3] + oy + 2.0,
+                                    )
+                                    own_lbl_hit = any(
+                                        _segment_hits_box(c_pts[p_i], c_pts[p_i + 1], own_lb)
+                                        for p_i in range(len(c_pts) - 1)
+                                    )
+                                hit = own_lbl_hit or any(
                                     _segment_hits_box(c_pts[p_i], c_pts[p_i + 1], ob)
                                     for p_i in range(len(c_pts) - 1)
                                     for ob in blockers
@@ -5597,7 +5863,14 @@ def _layout_catalytic_cycle(
                                     for op in far_arc_k
                                 )
                             else:
-                                hit = any(_segment_hits_box((ex, ey), (ax, ay), ob) for ob in blockers)
+                                own_lbl_hit = False
+                                if lbl_base_box is not None:
+                                    own_lb = (
+                                        lbl_base_box[0] + ox - 2.0, lbl_base_box[1] + oy - 2.0,
+                                        lbl_base_box[2] + ox + 2.0, lbl_base_box[3] + oy + 2.0,
+                                    )
+                                    own_lbl_hit = _segment_hits_box((ex, ey), (ax, ay), own_lb)
+                                hit = own_lbl_hit or any(_segment_hits_box((ex, ey), (ax, ay), ob) for ob in blockers)
                             if hit:
                                 continue
                             chosen = (ox, oy, ax, ay, sx0, sy0, label_above, label_dy)
@@ -5626,8 +5899,9 @@ def _layout_catalytic_cycle(
 
                 box_y1, box_y2 = frag.bbox[1], frag.bbox[3]
                 if frag.ref.label:
-                    lbl_y = frag.cy + label_dy if label_dy is not None else (frag.bbox[3] + 14.0)
-                    lbl_xml, _ = _build_label_element(frag.ref.label, frag.cx, lbl_y, ids)
+                    lbl_x, lbl_y_snug = _snug_label_pos(frag, ring)
+                    lbl_y = frag.cy + label_dy if label_dy is not None else lbl_y_snug
+                    lbl_xml, _ = _build_label_element(frag.ref.label, lbl_x, lbl_y, ids)
                     xml_parts.append(lbl_xml)
                     if label_above:
                         box_y1 = lbl_y - _CAP_HEIGHT
@@ -5637,6 +5911,13 @@ def _layout_catalytic_cycle(
                 fbox = _union_box((frag.bbox[0] - 2.0, box_y1 - 2.0, frag.bbox[2] + 2.0, box_y2 + 2.0), ring)
                 placed_boxes.append(fbox)
                 side_boxes.append(fbox)
+                lbl_box_s = None
+                if frag.ref.label:
+                    lw_s2 = max(_estimate_text_width([frag.ref.label]), 8.0)
+                    lbl_box_s = (lbl_x - lw_s2 / 2.0 - 2.0, lbl_y - _CAP_HEIGHT, lbl_x + lw_s2 / 2.0 + 2.0, lbl_y + _DESCENT)
+                s_subs = _frag_sub_boxes(frag, 0.0, 0.0, ring, lbl_box_s) or [fbox]
+                side_sub_boxes.extend(s_subs)
+                non_ring_obs.extend(s_subs)
                 lowest_y = max(lowest_y, box_y2)
 
                 # connector arrow between the species and its arc, from anchor_atom (or nearest atom)
@@ -5644,15 +5925,17 @@ def _layout_catalytic_cycle(
                 if connector_style == "curved":
                     arc_tan = (-dir_sign * sy0, dir_sign * sx0)  # unit tangent along cycle travel direction (y-down)
                     if kind == "in":
-                        conn_xml, conn_id = _build_cycle_connector_arc((ex, ey), (ax, ay), arc_tan, True, ids)
-                        arc_pts = _sample_connector_arc((ex, ey), (ax, ay), arc_tan, True, steps=6)
+                        conn_xml, conn_id = _build_cycle_connector_arc((ex, ey), (ax, ay), arc_tan, True, ids, outward_normal=(sx0, sy0))
+                        arc_pts = _sample_connector_arc((ex, ey), (ax, ay), arc_tan, True, steps=6, outward_normal=(sx0, sy0))
                     else:
-                        conn_xml, conn_id = _build_cycle_connector_arc((ax, ay), (ex, ey), arc_tan, False, ids)
-                        arc_pts = _sample_connector_arc((ax, ay), (ex, ey), arc_tan, False, steps=6)
-                    placed_boxes.append((
+                        conn_xml, conn_id = _build_cycle_connector_arc((ax, ay), (ex, ey), arc_tan, False, ids, outward_normal=(sx0, sy0))
+                        arc_pts = _sample_connector_arc((ax, ay), (ex, ey), arc_tan, False, steps=6, outward_normal=(sx0, sy0))
+                    conn_box = (
                         min(p[0] for p in arc_pts) - 2.0, min(p[1] for p in arc_pts) - 2.0,
                         max(p[0] for p in arc_pts) + 2.0, max(p[1] for p in arc_pts) + 2.0,
-                    ))
+                    )
+                    placed_boxes.append(conn_box)
+                    non_ring_obs.append(conn_box)
                 elif kind == "in":
                     conn_xml, conn_id = _build_arrow(ex, ey, ax, ay, ids)
                     placed_boxes.append((min(ex, ax) - 1.5, min(ey, ay) - 3.0, max(ex, ax) + 1.5, max(ey, ay) + 3.0))
