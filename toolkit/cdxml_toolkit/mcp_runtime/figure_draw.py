@@ -728,6 +728,108 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                         f'MinorAxisEnd3D="{ax:.2f} {ay + r:.2f} 0"/>'
                     )
 
+        # 2a. Pre-resolve colliding bridge ligands (e.g. Br or -CH2NHC(=O)Et on Ni) for horizontal atom_labels
+        # BEFORE emitting atom_dots so foreground tracking dots follow any rotated ligand cleanly.
+        atom_labels_cfg = sp_cfg.get("atom_labels")
+        if isinstance(atom_labels_cfg, Mapping) and atom_labels_cfg and src_mol is not None:
+            mapped_nodes_pre = figure_house._atom_nodes(frag_el, frag_mol, src_mol)
+            node_pos_pre = {n.get("id", ""): figure_house._point(n) for n in frag_el.findall("n") if n.get("p")}
+            adj_pre: dict[str, list[str]] = {}
+            for b_el in frag_el.findall("b"):
+                b_id, e_id = b_el.get("B", ""), b_el.get("E", "")
+                if b_id and e_id:
+                    adj_pre.setdefault(b_id, []).append(e_id)
+                    adj_pre.setdefault(e_id, []).append(b_id)
+            page_t_boxes_pre = []
+            for pt_el in page.findall("t"):
+                tbb = pt_el.get("BoundingBox")
+                if tbb:
+                    tv = [float(v) for v in tbb.split()[:4]]
+                    if len(tv) == 4:
+                        page_t_boxes_pre.append((min(tv[0], tv[2]), min(tv[1], tv[3]), max(tv[0], tv[2]), max(tv[1], tv[3])))
+            if mapped_nodes_pre:
+                nid_to_atom_idx = {n.get("id", ""): idx_m for idx_m, n in enumerate(mapped_nodes_pre)}
+                for raw_idx, spec_lbl in atom_labels_cfg.items():
+                    if not str(raw_idx).isdigit():
+                        continue
+                    a_i = int(str(raw_idx))
+                    if not (0 <= a_i < len(mapped_nodes_pre)):
+                        continue
+                    n_el = mapped_nodes_pre[a_i]
+                    nid_str = n_el.get("id")
+                    if not nid_str or nid_str not in node_pos_pre:
+                        continue
+                    ltxt = str(spec_lbl.get("text") or "") if isinstance(spec_lbl, Mapping) else str(spec_lbl)
+                    if not ltxt.strip():
+                        continue
+                    plain_l, _ = renderer._parse_formula_node_runs(ltxt)
+                    px, py = node_pos_pre[nid_str]
+                    nb_dxs = [node_pos_pre[nb][0] - px for nb in adj_pre.get(nid_str, []) if nb in node_pos_pre]
+                    align = "Right" if (nb_dxs and min(nb_dxs) > 1.5 and max(nb_dxs) > 3.0) else "Left"
+                    tw = max(len(plain_l) * 5.6, 12.0)
+                    bb_vals = (px + 3.6 - tw, py - 4.8, px + 3.6, py + 4.4) if align == "Right" else (px - 3.6, py - 4.8, px - 3.6 + tw, py + 4.4)
+                    for nb_id in adj_pre.get(nid_str, []):
+                        if nb_id not in node_pos_pre or nb_id in node_pos_shifts:
+                            continue
+                        nx0, ny0 = node_pos_pre[nb_id]
+                        if not (bb_vals[0] - 5.5 <= nx0 <= bb_vals[2] + 5.5 and bb_vals[1] - 5.5 <= ny0 <= bb_vals[3] + 5.5):
+                            continue
+                        # Collect acyclic bridge subtree rooted at nb_id (stop if cycle reaches back to nid_str)
+                        sub_ids: set[str] = {nb_id}
+                        stack = [nb_id]
+                        is_ring_bond = False
+                        while stack:
+                            cur = stack.pop()
+                            for nxt in adj_pre.get(cur, []):
+                                if nxt == nid_str:
+                                    if cur != nb_id:
+                                        is_ring_bond = True
+                                    continue
+                                if nxt not in sub_ids:
+                                    sub_ids.add(nxt)
+                                    stack.append(nxt)
+                        if is_ring_bond:
+                            continue
+                        rest_pts = [node_pos_pre[oid] for oid in node_pos_pre if oid not in sub_ids and oid != nid_str]
+                        best_rot_shifts = None
+                        best_rot_sc = -1e9
+                        for rank_r, deg_r in enumerate((60.0, -60.0, 75.0, -75.0, 90.0, -90.0, 45.0, -45.0, 120.0, -120.0)):
+                            rad_r = math.radians(deg_r)
+                            ca_r, sa_r = math.cos(rad_r), math.sin(rad_r)
+                            cand_pos = {}
+                            hits_any = False
+                            for sid_sub in sub_ids:
+                                ox_s, oy_s = node_pos_pre[sid_sub]
+                                dx_s, dy_s = ox_s - px, oy_s - py
+                                rx_s, ry_s = px + dx_s * ca_r - dy_s * sa_r, py + dx_s * sa_r + dy_s * ca_r
+                                cand_pos[sid_sub] = (rx_s, ry_s)
+                                if bb_vals[0] - 5.5 <= rx_s <= bb_vals[2] + 5.5 and bb_vals[1] - 5.0 <= ry_s <= bb_vals[3] + 5.0:
+                                    hits_any = True
+                                    break
+                                if any(tx1 - 9.0 <= rx_s <= tx2 + 9.0 and ty1 - 10.0 <= ry_s <= ty2 + 10.0 for tx1, ty1, tx2, ty2 in page_t_boxes_pre):
+                                    hits_any = True
+                                    break
+                            if hits_any:
+                                continue
+                            min_clr = min(
+                                (math.hypot(cx_s - ox, cy_s - oy) for cx_s, cy_s in cand_pos.values() for ox, oy in rest_pts),
+                                default=30.0,
+                            )
+                            if min_clr < 10.0:
+                                continue
+                            sc_r = min(min_clr, 24.0) - rank_r * 0.5
+                            if sc_r > best_rot_sc:
+                                best_rot_sc = sc_r
+                                best_rot_shifts = {sid_sub: (cand_pos[sid_sub][0] - node_pos_pre[sid_sub][0], cand_pos[sid_sub][1] - node_pos_pre[sid_sub][1]) for sid_sub in sub_ids}
+                        if best_rot_shifts:
+                            for sid_sub, (dsx, dsy) in best_rot_shifts.items():
+                                node_pos_shifts[sid_sub] = (dsx, dsy)
+                                ox_s, oy_s = node_pos_pre[sid_sub]
+                                node_pos_pre[sid_sub] = (ox_s + dsx, oy_s + dsy)
+                                if sid_sub in nid_to_atom_idx and nid_to_atom_idx[sid_sub] < len(node_pts):
+                                    ai_sub = nid_to_atom_idx[sid_sub]
+                                    node_pts[ai_sub] = (node_pts[ai_sub][0] + dsx, node_pts[ai_sub][1] + dsy)
+
         # 2b. Foreground atom tracking dots (Nature/JACS reacting-carbon color dots on top of vertices)
         atom_dots = sp_cfg.get("atom_dots") or []
         for dot in atom_dots:
@@ -1059,7 +1161,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                             if len(tv) == 4:
                                 page_t_boxes.append((min(tv[0], tv[2]), min(tv[1], tv[3]), max(tv[0], tv[2]), max(tv[1], tv[3])))
                     for nb_id in nbs_of_nid:
-                        if deg_count.get(nb_id, 0) != 1 or nb_id not in node_pos_map:
+                        if deg_count.get(nb_id, 0) != 1 or nb_id not in node_pos_map or nb_id in node_pos_shifts:
                             continue
                         nx0, ny0 = node_pos_map[nb_id]
                         if not (bb_vals[0] - 6.0 <= nx0 <= bb_vals[2] + 6.0 and bb_vals[1] - 5.5 <= ny0 <= bb_vals[3] + 5.5):

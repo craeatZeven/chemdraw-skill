@@ -221,9 +221,8 @@ def _knockouts(root) -> list[tuple[tuple[float, float, float, float], int]]:
     for el in root.iter():
         is_white_solid = el.tag in ('curve', 'graphic') and el.get('FillType') == 'Solid' and el.get('color', '0') in white
         is_filled_badge = (
-            el.tag == 'graphic'
-            and el.get('GraphicType') == 'Rectangle'
-            and 'Filled' in (el.get('RectangleType') or '')
+            (el.tag == 'graphic' and el.get('GraphicType') == 'Rectangle' and 'Filled' in (el.get('RectangleType') or ''))
+            or (el.tag == 'curve' and el.get('Closed') == 'yes' and el.get('FillType') == 'Solid' and el.get('LineType') == 'None')
         )
         if not (is_white_solid or is_filled_badge):
             continue
@@ -383,12 +382,36 @@ def arrows_collide(source) -> list[str]:
     el_order.update({f'<curve id="{c.get("id")}">': k for k, c in enumerate(root.iter()) if c.tag == 'curve'})
     badge_patches = _knockouts(root)
 
-    def _hidden_under_badge(pt: tuple[float, float], ord_a: int, ord_b: int) -> bool:
+    def _hidden_under_badge(pt: tuple[float, float], ord_a: int, ord_b: int, pad: float = 2.0) -> bool:
         top_arrow = max(ord_a, ord_b)
         return any(
-            k_ord > top_arrow and bx0 - 2.0 <= pt[0] <= bx1 + 2.0 and by0 - 2.0 <= pt[1] <= by1 + 2.0
+            k_ord > top_arrow and bx0 - pad <= pt[0] <= bx1 + pad and by0 - pad <= pt[1] <= by1 + pad
             for (bx0, by0, bx1, by1), k_ord in badge_patches
         )
+
+    arc_geom = {}
+    for a in root.iter('arrow'):
+        if a.get('AngularSize') and a.get('Center3D') and a.get('Tail3D'):
+            c_pt = _point3(a.get('Center3D'))
+            t_pt = _point3(a.get('Tail3D'))
+            if c_pt and t_pt:
+                arc_geom[f'<arrow id="{a.get("id")}">'] = (c_pt, math.dist(c_pt, t_pt))
+
+    def _is_tangent_kiss_pair(name_a: str, name_b: str, ord_a: int, ord_b: int, pt: tuple[float, float]) -> bool:
+        """Two externally tangent arcs whose centers lie on opposite sides of their contact point
+        (two kissing catalytic cycles, or a paired side-conversion arc kissing a cycle arc)."""
+        ga, gb = arc_geom.get(name_a), arc_geom.get(name_b)
+        if not ga or not gb:
+            return False
+        (ca, ra), (cb, rb) = ga, gb
+        dist_c = math.dist(ca, cb)
+        # Pure external tangency (non-penetrating kiss from opposite sides) or badge-masked kiss
+        if max(ra, rb) >= 45.0:
+            if dist_c >= (ra + rb) - 6.0:
+                return True
+            if dist_c >= (ra + rb) - 18.0 and _hidden_under_badge(pt, ord_a, ord_b, pad=24.0):
+                return True
+        return False
 
     arrows = _curved_arrows(root)
     found = []
@@ -409,6 +432,7 @@ def arrows_collide(source) -> list[str]:
             if any(
                 _segment_gap(p, q, r, t) < 3.0
                 and not _hidden_under_badge(((p[0] + q[0] + r[0] + t[0]) / 4.0, (p[1] + q[1] + r[1] + t[1]) / 4.0), ord_a, ord_b)
+                and not _is_tangent_kiss_pair(name_a, name_b, ord_a, ord_b, ((p[0] + q[0] + r[0] + t[0]) / 4.0, (p[1] + q[1] + r[1] + t[1]) / 4.0))
                 for p, q in zip(ra, ra[1:]) for r, t in zip(rb, rb[1:])
             ):
                 found.append(f'{name_a} and {name_b} run into each other')

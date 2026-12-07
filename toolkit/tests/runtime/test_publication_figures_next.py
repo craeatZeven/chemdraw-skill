@@ -848,8 +848,28 @@ def test_dual_cycle_v6_reversible_hv_on_arc_set_node_angles_and_matched_density(
     ring_radii = sorted(r for c, r in radii_by_center.items() if counts_by_center.get(c, 0) >= 2)
     assert len(ring_radii) == 2, f"Expected 2 cycle circles, got {radii_by_center} / {counts_by_center}"
     r_small, r_large = ring_radii[0], ring_radii[-1]
-    assert r_large <= 145.0, f"Nickel cycle radius too large/empty: {r_large:.1f} pt"
+    assert r_large <= 120.0, f"Nickel cycle radius too large/empty: {r_large:.1f} pt"
     assert r_small / r_large >= 0.78, f"Rings not matched in size: {r_small:.1f} vs {r_large:.1f} pt"
+    # 3. Rotated tangent SET badge emitted on the A->B arc (non-zero RotationAngle)
+    rot_texts = [t for t in root.iter("t") if t.get("RotationAngle") and "SET" in "".join(t.itertext())]
+    assert rot_texts, "Expected tangent-rotated SET text on A->B arc"
+    # 4. Upright benzene snapping: aromatic ring bonds on product 3 sit on standard vertical/30-deg grid (within 3 deg)
+    from pathlib import Path
+    from rdkit import Chem
+    import math
+    from cdxml_toolkit.chemistry_semantics import read_fragments
+    frags_out = read_fragments(Path(rep["output_path"]).read_text(encoding="utf-8"))
+    arom_tilts = []
+    for _fid, fm in frags_out:
+        if fm.GetNumAtoms() >= 10 and fm.GetNumConformers() > 0:
+            conf = fm.GetConformer()
+            for b in fm.GetBonds():
+                if b.GetIsAromatic():
+                    p1 = conf.GetAtomPosition(b.GetBeginAtomIdx())
+                    p2 = conf.GetAtomPosition(b.GetEndAtomIdx())
+                    ang = math.degrees(math.atan2(p2.y - p1.y, p2.x - p1.x)) % 60.0
+                    arom_tilts.append(abs(ang - 30.0))
+    assert arom_tilts and max(arom_tilts) < 4.0, f"Benzene rings are still crooked (max tilt {max(arom_tilts):.1f} deg)"
 
 
 

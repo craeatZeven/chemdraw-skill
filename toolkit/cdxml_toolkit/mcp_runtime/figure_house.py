@@ -1955,7 +1955,31 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
             "MinorAxisEnd3D": f"{cx:.2f} {y2:.2f} 0",
         }
         on_arc = bool(pill.get("on_arc"))
+        rot_deg: float | None = None
         if on_arc:
+            # Find the underlying cycle arc passing nearest (cx, cy) and align pill along its tangent
+            best_d_arc = 1e9
+            for a_el in page.findall("arrow"):
+                if not (a_el.get("AngularSize") and a_el.get("Center3D") and a_el.get("MajorAxisEnd3D")):
+                    continue
+                c_vals = [float(v) for v in a_el.get("Center3D").split()[:2]]
+                m_vals = [float(v) for v in a_el.get("MajorAxisEnd3D").split()[:2]]
+                r_a = abs(m_vals[0] - c_vals[0])
+                if r_a < 40.0:
+                    continue
+                d_to_ring = abs(math.hypot(cx - c_vals[0], cy - c_vals[1]) - r_a)
+                if d_to_ring < best_d_arc:
+                    best_d_arc = d_to_ring
+                    # Tangent of circle at (cx, cy) is perpendicular to radial vector (cx - c0, cy - c1)
+                    rx_a, ry_a = cx - c_vals[0], cy - c_vals[1]
+                    tx_a, ty_a = -ry_a, rx_a
+                    ang = math.degrees(math.atan2(ty_a, tx_a))
+                    # Keep text always upright and left-to-right readable in (-80, +80] deg
+                    while ang > 80.0:
+                        ang -= 180.0
+                    while ang <= -80.0:
+                        ang += 180.0
+                    rot_deg = ang
             max_z = max(
                 (int(float(el.get("Z"))) for el in page.iter() if el.get("Z") and re.fullmatch(r"-?\d+(?:\.\d+)?", el.get("Z"))),
                 default=1000,
@@ -1964,16 +1988,59 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
             target_t.set("Z", str(max_z + 11))
         else:
             pill_z = "1"
-        pill_el = ET.Element("graphic", {
-            "id": str(ids.next()),
-            "Z": pill_z,
-            "color": colors.index(fill_hex),
-            "GraphicType": "Rectangle",
-            "RectangleType": "RoundEdge Filled" if rounded else "Filled",
-            "FillType": "Solid",
-            "BoundingBox": bbox,
-            **geom,
-        })
+
+        if on_arc and rot_deg is not None and abs(rot_deg) >= 8.0:
+            # Build ChemDraw-verified rotated rounded-rectangle <curve> + exact RotationAngle (deg * 65536)
+            hw_p, hh_p = pill_w / 2.0, (y2 - y1) / 2.0
+            rc_p = min(2.4, hw_p * 0.45, hh_p * 0.45) if rounded else 0.4
+            k_p = rc_p * 0.5523
+            rad_p = math.radians(rot_deg)
+            ca_p, sa_p = math.cos(rad_p), math.sin(rad_p)
+
+            def _xf_p(lx: float, ly: float) -> tuple[float, float]:
+                return (cx + lx * ca_p - ly * sa_p, cy + lx * sa_p + ly * ca_p)
+
+            pts_loc = [
+                ((-hw_p + rc_p - k_p, -hh_p), (-hw_p + rc_p, -hh_p), (-hw_p + rc_p + 1.0, -hh_p)),
+                ((hw_p - rc_p - 1.0, -hh_p), (hw_p - rc_p, -hh_p), (hw_p - rc_p + k_p, -hh_p)),
+                ((hw_p, -hh_p + rc_p - k_p), (hw_p, -hh_p + rc_p), (hw_p, -hh_p + rc_p + 1.0)),
+                ((hw_p, hh_p - rc_p - 1.0), (hw_p, hh_p - rc_p), (hw_p, hh_p - rc_p + k_p)),
+                ((hw_p - rc_p + k_p, hh_p), (hw_p - rc_p, hh_p), (hw_p - rc_p - 1.0, hh_p)),
+                ((-hw_p + rc_p + 1.0, hh_p), (-hw_p + rc_p, hh_p), (-hw_p + rc_p - k_p, hh_p)),
+                ((-hw_p, hh_p - rc_p + k_p), (-hw_p, hh_p - rc_p), (-hw_p, hh_p - rc_p - 1.0)),
+                ((-hw_p, -hh_p + rc_p + 1.0), (-hw_p, -hh_p + rc_p), (-hw_p, -hh_p + rc_p - k_p)),
+            ]
+            flat_p = [_xf_p(x, y) for trip in pts_loc for (x, y) in trip]
+            xs_p, ys_p = [q[0] for q in flat_p], [q[1] for q in flat_p]
+            pill_el = ET.Element("curve", {
+                "id": str(ids.next()),
+                "Closed": "yes",
+                "FillType": "Solid",
+                "LineType": "None",
+                "CurveType": "129",
+                "color": colors.index(fill_hex),
+                "Z": pill_z,
+                "BoundingBox": f"{min(xs_p):.2f} {min(ys_p):.2f} {max(xs_p):.2f} {max(ys_p):.2f}",
+                "CurvePoints": " ".join(f"{x:.2f} {y:.2f}" for x, y in flat_p),
+            })
+            # Anchor rotated text via Left-aligned rotated baseline offset (verified pixel-centered in ChemDraw 16)
+            tx_r, ty_r = _xf_p(-est_w / 2.0, 3.5)
+            target_t.set("p", f"{tx_r:.2f} {ty_r:.2f}")
+            target_t.set("Justification", "Left")
+            target_t.set("CaptionJustification", "Left")
+            target_t.set("RotationAngle", str(int(round((rot_deg % 360.0) * 65536))))
+            target_t.set("BoundingBox", f"{min(xs_p):.2f} {min(ys_p):.2f} {max(xs_p):.2f} {max(ys_p):.2f}")
+        else:
+            pill_el = ET.Element("graphic", {
+                "id": str(ids.next()),
+                "Z": pill_z,
+                "color": colors.index(fill_hex),
+                "GraphicType": "Rectangle",
+                "RectangleType": "RoundEdge Filled" if rounded else "Filled",
+                "FillType": "Solid",
+                "BoundingBox": bbox,
+                **geom,
+            })
         if on_arc:
             # Place pill AFTER all cycle arcs so it masks the arc behind white bold text, with target_t on top.
             page.append(pill_el)

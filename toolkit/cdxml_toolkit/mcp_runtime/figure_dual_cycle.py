@@ -449,7 +449,7 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
     elif variant == "stacked_vertical":
         bridge_gap = 46.0
     elif variant == "tangent_badge":
-        bridge_gap = 2.8  # tight tangent kiss: arcs touch inside the solid SET badge and emerge >= 3 pt clear
+        bridge_gap = 0.0  # true zero-gap figure-8 kiss right behind the solid center SET badge
     elif coupling == "tangent":
         bridge_gap = max(16.0, max_lbl_w + 10.0)
     else:
@@ -483,33 +483,36 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
             cycle_sizes.append((bx2 - bx1, by2 - by1))
 
         (w0, h0), (w1, h1) = cycle_sizes
-        # In tangent mode, align cycles by their ring circles (Center3D / AngularSize arcs) so peripheral
-        # substrates don't force an oversized gap, while still guaranteeing zero fragment/text collision.
+        # In tangent mode, read each cycle's EXACT circle geometry (cx, cy, r) from its main ring
+        # arcs' Center3D/MajorAxisEnd3D so both circles align center-to-center and kiss at the
+        # mathematical tangency point right behind the solid center SET badge.
         def _ring_x_and_y(cpath: Path) -> tuple[float, float, float, float, list[tuple[float, float, float, float]]]:
             root_c = parse_cdxml(str(cpath))
             page_c = root_c.find("page")
             bx1, by1, bx2, by2 = content_box(list(page_c))
-            arc_boxes = []
             el_boxes = []
+            by_center: dict[tuple[float, float], list[float]] = {}
             for el in page_c:
                 bb = el.get("BoundingBox")
-                if not bb:
-                    continue
-                vals = [float(v) for v in bb.split()]
-                if len(vals) != 4:
-                    continue
-                rx1, ry1, rx2, ry2 = min(vals[0], vals[2]) - bx1, min(vals[1], vals[3]) - by1, max(vals[0], vals[2]) - bx1, max(vals[1], vals[3]) - by1
-                if el.tag != "arrow":
-                    el_boxes.append((rx1, ry1, rx2, ry2))
-                if el.tag == "arrow" and el.get("AngularSize") and el.get("Center3D"):
+                if bb:
+                    vals = [float(v) for v in bb.split()]
+                    if len(vals) == 4 and el.tag != "arrow":
+                        rx1, ry1 = min(vals[0], vals[2]) - bx1, min(vals[1], vals[3]) - by1
+                        rx2, ry2 = max(vals[0], vals[2]) - bx1, max(vals[1], vals[3]) - by1
+                        el_boxes.append((rx1, ry1, rx2, ry2))
+                if el.tag == "arrow" and el.get("AngularSize") and el.get("Center3D") and el.get("MajorAxisEnd3D"):
                     if el.get("ArrowheadHead") in ("Full", "HalfLeft") or el.get("ArrowheadTail") in ("Full", "HalfLeft"):
-                        arc_boxes.append((rx1, ry1, rx2, ry2))
-            if arc_boxes:
-                ax1 = min(b[0] for b in arc_boxes)
-                ay1 = min(b[1] for b in arc_boxes)
-                ax2 = max(b[2] for b in arc_boxes)
-                ay2 = max(b[3] for b in arc_boxes)
-                return ax1, ay1, ax2, ay2, el_boxes
+                        c_pt = [float(v) for v in el.get("Center3D").split()[:2]]
+                        m_pt = [float(v) for v in el.get("MajorAxisEnd3D").split()[:2]]
+                        r_val = abs(m_pt[0] - c_pt[0])
+                        if r_val >= 45.0:
+                            key = (round(c_pt[0] - bx1, 1), round(c_pt[1] - by1, 1))
+                            by_center.setdefault(key, []).append(r_val)
+            if by_center:
+                # Pick the true main cycle circle (most ring arcs, tie-break largest radius)
+                (cx_l, cy_l), rs_l = max(by_center.items(), key=lambda kv: (len(kv[1]), max(kv[1])))
+                r_l = max(rs_l)
+                return cx_l - r_l, cy_l - r_l, cx_l + r_l, cy_l + r_l, el_boxes
             return 0.0, 0.0, bx2 - bx1, by2 - by1, el_boxes
 
         def _cycle_true_radius(cpath: Path) -> float:
@@ -526,14 +529,14 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
             return max(radii_c) if radii_c else 0.0
 
         # In tangent coupling, match a smaller redox cycle's radius up to ~88% of the compact partner
-        # cycle (capped at 106 pt) so both rings have balanced visual weight and high information density.
+        # cycle (capped at 96 pt) so both rings stay compact, balanced, and high-density.
         if coupling == "tangent":
             r0_m = _cycle_true_radius(cycle_paths[0])
             r1_m = _cycle_true_radius(cycle_paths[1])
             for idx_m, (r_me, r_other) in ((0, (r0_m, r1_m)), (1, (r1_m, r0_m))):
                 if cycle_inners[idx_m].get("min_radius") is None and r_other > 0 and r_me < r_other * 0.84:
                     inner_m = dict(cycle_inners[idx_m])
-                    inner_m["min_radius"] = round(min(r_other * 0.88, 106.0), 1)
+                    inner_m["min_radius"] = round(min(r_other * 0.88, 96.0), 1)
                     cpath_m = work / f"cycle-{idx_m}-matched.cdxml"
                     rep_m = draw_figure(inner_m, output_path=str(cpath_m), render=False)
                     if rep_m.get("ok") and rep_m.get("checks_passed"):
