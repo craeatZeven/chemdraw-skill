@@ -32,13 +32,31 @@ Set `"layout": "catalytic-cycle"` on a `kind: "scheme"` brief (also auto-detecte
 }
 ```
 
+### Publication rules for catalytic cycles
+
+Apply these four deterministic rules when authoring any single or dual catalytic cycle:
+
+1. **Upright scaffold & benzene alignment**: always snap primary 6-membered aromatic rings upright (vertical left/right C–C bonds, `0°` tilt) and lock the conserved aryl/fused scaffold on the left from substrate through intermediates to product via `orientation_ref` (catalytic cycles default to the largest organic leaving product; rigid 180° rotation preserves stereochemistry). Never leave tilted benzene rings or flip the scaffold mid-cycle.
+2. **Side-arrow merge-in, peel-out & paired-conversion geometry**:
+   - *Single entering reagent*: draw a **headless** curved arc merging tangentially into the cycle along its travel direction, starting cleanly off `anchor_atom` (oriented on the ACS 60° grid, cleared past `OH`/`NH`/`Br`).
+   - *Single leaving product*: draw a **full-headed** curved arc peeling tangentially off the middle of the cycle arc toward the product without touching heteroatom labels.
+   - *Paired 1-in + 1-out conversion on one step* (e.g., photoredox decarboxylation `2 -> C` across `SET`): draw **one continuous full-headed curved arrow** running from the entering reagent through the cycle-arc midpoint (behind any rotated `on_arc` badge) to the leaving product, with expelled small-molecule byproducts (`leave_text`, e.g., `−H⁺`, `−CO₂`) stacked neatly beside that arc rather than adding a third stub arrow.
+3. **Ring density, tangent coupling & rotated step badges**:
+   - Use `node_angles` (degrees CW from 12 o'clock, e.g. `[0, 180, 265]` for a 3-node photoredox ring and `[320, 220, 165, 95, 25]` CCW for a 5-node metal ring) so coupled redox arcs face each other symmetrically and kiss with zero gap behind the solid center `SET` badge (`variant: "tangent_badge"`).
+   - Keep both rings compact and closely matched in radius (~0.85–1.0x) with per-atom arc clipping and slight outward rim placement for bulky organometallic intermediates, eliminating wasted interior whitespace.
+   - Set `steps[].pill.on_arc: true` for in-line step badges (`SET`): the engine automatically rotates the solid rounded badge and bold white label along the underlying arc's tangent.
+4. **Atom color-tracking (`atom_dots`) & metal color coding**:
+   - Add `atom_dots` **only** when tracing bond-forming carbons across cyclizations, difunctionalizations, cascades, or rearrangements (omit them for trivial single-bond couplings).
+   - Assign one distinct colorblind-safe hue per tracked carbon (typically 2–3 hues, e.g., `#FF8C00`, `#0088FF`, `#B5179E`) and preserve that exact color on that exact atom from starting material through every intermediate to product, except where a `radical_lobe` already occupies the carbon vertex.
+   - Assign one consistent catalyst color per cycle across both formula nodes (`Ir^{II}` / `Ni^{0}L_{n}`) and custom horizontal `atom_labels` (`Ni^{II}L_{n}` / `Ni^{III}L_{n}`).
+
 ### Publication workflow (skeleton first, accents second)
 
-Build complex catalytic cycles in three disciplined passes instead of adding every visual flourish at once:
+Build complex catalytic cycles in three passes:
 
-1. **Chemical narrative & scaffold plan**: list each ring intermediate, its clock position (`node_angles`, e.g., `[0, 180, 265]` for a photoredox ring whose right semicircle kisses the metal ring, and `[320, 220, 165, 95, 25]` for a counter-clockwise 5-step metal ring), its conserved scaffold (`orientation_ref`, e.g., `"prod3"` so aryl rings lock on the left from substrate through product), every entering/leaving side species with its reacting atom (`anchor_atom`), reversible photoexcitation steps (`"arrow": "reversible"`), and small expelled byproducts (`leave_text`, e.g., `["−H⁺, −CO₂"]`, kept outside the ring rather than inside `below`).
-2. **Zero-warning skeleton**: draw with `connector_style: "curved"`, `compact: true`, and `variant: "tangent_badge" | "bridge_corridor" | "stacked_vertical"`, checking that the returned `check` report has zero errors and zero `arrows_collide` / `text_size` / `arc_angle_range` warnings. In `tangent_badge`, the solver automatically sizes the metal ring tightly around per-atom geometry and matches the redox ring radius (~0.85–0.90x) so both cycles kiss squarely behind the solid center `SET` badge with balanced high information density.
-3. **Publication accents & zoomed visual audit**: layer `atom_dots`, horizontal `atom_labels`, `radical_lobe`, `steps[].pill` (with `"on_arc": true` to seat an in-line step badge directly on top of the cycle arc), and `label_face: "bold"`; then render via native ChemDraw and inspect both the full figure and zoomed left/right crops so no label, radical orbital, or arrowhead touches neighboring text.
+1. **Chemical narrative & scaffold plan**: list ring intermediates with `node_angles`, conserved scaffold (`orientation_ref`), side species with `anchor_atom`, reversible steps (`"arrow": "reversible"`), and expelled byproducts (`leave_text`).
+2. **Zero-warning skeleton**: draw with `connector_style: "curved"`, `compact: true`, and `variant: "tangent_badge" | "bridge_corridor" | "stacked_vertical"`, confirming the `check` report has zero errors and zero `arrows_collide` / `text_size` / `arc_angle_range` / `text_over_ink` warnings.
+3. **Publication accents & zoomed visual audit**: layer `atom_dots`, horizontal `atom_labels` (auto-rotating colliding ligands like `Br` or acyl/amide arms cleanly clear of metal labels), `radical_lobe`, `steps[].pill` (`on_arc: true`), and `label_face: "bold"`; render natively via ChemDraw and inspect zoomed left/right crops.
 
 ### Single-cycle features
 
