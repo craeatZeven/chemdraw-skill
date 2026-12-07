@@ -1499,7 +1499,7 @@ def apply_species_styling(cdxml: Any, brief: Mapping, grounded: list[dict],
 BOX_KEYS = {"color", "fill", "style", "rounded", "line_width", "shape"}
 BOX_STYLES = ("solid", "dashed")
 BOX_SHAPES = ("rect", "circle")
-PILL_KEYS = {"fill", "text_color", "border", "rounded", "min_width", "target"}
+PILL_KEYS = {"fill", "text_color", "border", "rounded", "min_width", "target", "on_arc"}
 ECELL_KEYS = {"anode", "cathode", "legend", "wire_color", "divided", "source_label", "electron_flow"}
 ECELL_ELECTRODE_KEYS = {"label", "from", "to", "color", "full_height", "join_first", "events"}
 ECELL_EVENT_KEYS = {"from", "to", "join_first", "y_frac"}
@@ -1650,6 +1650,8 @@ def condition_pill_errors(brief: Mapping) -> list[str]:
             errors.append(f"{where}.rounded must be a boolean.")
         if "target" in pill and pill["target"] not in ("above", "below", "both"):
             errors.append(f"{where}.target must be 'above', 'below', or 'both'.")
+        if "on_arc" in pill and not isinstance(pill["on_arc"], bool):
+            errors.append(f"{where}.on_arc must be a boolean.")
         if pill.get("min_width") is not None and not (
             isinstance(pill["min_width"], (int, float)) and not isinstance(pill["min_width"], bool)
             and pill["min_width"] > 0
@@ -1952,9 +1954,19 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
             "MajorAxisEnd3D": f"{x2:.2f} {cy:.2f} 0",
             "MinorAxisEnd3D": f"{cx:.2f} {y2:.2f} 0",
         }
+        on_arc = bool(pill.get("on_arc"))
+        if on_arc:
+            max_z = max(
+                (int(float(el.get("Z"))) for el in page.iter() if el.get("Z") and re.fullmatch(r"-?\d+(?:\.\d+)?", el.get("Z"))),
+                default=1000,
+            )
+            pill_z = str(max_z + 10)
+            target_t.set("Z", str(max_z + 11))
+        else:
+            pill_z = "1"
         pill_el = ET.Element("graphic", {
             "id": str(ids.next()),
-            "Z": "1",
+            "Z": pill_z,
             "color": colors.index(fill_hex),
             "GraphicType": "Rectangle",
             "RectangleType": "RoundEdge Filled" if rounded else "Filled",
@@ -1962,7 +1974,13 @@ def apply_condition_pills(cdxml: Any, brief: Mapping) -> tuple[Any, list[str]]:
             "BoundingBox": bbox,
             **geom,
         })
-        page.insert(0, pill_el)
+        if on_arc:
+            # Place pill AFTER all cycle arcs so it masks the arc behind white bold text, with target_t on top.
+            page.append(pill_el)
+            page.remove(target_t)
+            page.append(target_t)
+        else:
+            page.insert(0, pill_el)
         if pill.get("border"):
             b_el = ET.Element("graphic", {
                 "id": str(ids.next()),

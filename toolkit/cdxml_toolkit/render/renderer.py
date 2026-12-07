@@ -4127,20 +4127,49 @@ def _union_box(a: Tuple[float, float, float, float], b: Optional[Tuple[float, fl
 
 def _cycle_arc_span(cx: float, cy: float, radius: float, a0: float, a1: float,
                     box0: Tuple[float, float, float, float], box1: Tuple[float, float, float, float],
-                    pad: float, min_length: float) -> Optional[Tuple[float, float]]:
+                    pad: float, min_length: float,
+                    sub_boxes0: Optional[List[Tuple[float, float, float, float]]] = None,
+                    sub_boxes1: Optional[List[Tuple[float, float, float, float]]] = None,
+                    ) -> Optional[Tuple[float, float]]:
     """Angles of the arc from the species at a0 to the next at a1 (a1 > a0, both on the circle),
-    clipped where the circle leaves each species' box and ``pad`` beyond; None if too short."""
-    def inside(box, t):
+    clipped where the circle leaves each species' geometry (per-atom boxes when provided, else its
+    bounding box) and ``pad`` beyond; None if too short."""
+    def inside(box, subs, t):
+        x, y = cx + radius * math.cos(t), cy + radius * math.sin(t)
+        if not (box[0] - pad < x < box[2] + pad and box[1] - pad < y < box[3] + pad):
+            return False
+        if subs:
+            return any(sb[0] - pad < x < sb[2] + pad and sb[1] - pad < y < sb[3] + pad for sb in subs)
+        return True
+
+    step = math.radians(0.25)
+    # Scan across the full angular span of each species' bounding box so L-shaped or ring-hollow
+    # fragments (whose center a0/a1 lies in empty space) still clip cleanly outside EVERY atom/bond.
+    def _in_outer(box, t):
         x, y = cx + radius * math.cos(t), cy + radius * math.sin(t)
         return box[0] - pad < x < box[2] + pad and box[1] - pad < y < box[3] + pad
 
-    step = math.radians(0.25)
-    start, end = a0, a1
-    while start < a1 and inside(box0, start):
-        start += step
-    while end > start and inside(box1, end):
-        end -= step
-    if (end - start) * radius < min_length:
+    t_last0 = None
+    t_cur = a0
+    while t_cur < a1:
+        if inside(box0, sub_boxes0, t_cur):
+            t_last0 = t_cur
+        elif t_last0 is not None and not _in_outer(box0, t_cur):
+            break
+        t_cur += step
+    start = (t_last0 + step) if t_last0 is not None else a0
+
+    t_first1 = None
+    t_cur = a1
+    while t_cur > start:
+        if inside(box1, sub_boxes1, t_cur):
+            t_first1 = t_cur
+        elif t_first1 is not None and not _in_outer(box1, t_cur):
+            break
+        t_cur -= step
+    end = (t_first1 - step) if t_first1 is not None else a1
+
+    if end <= start or (end - start) * radius < min_length:
         return None
     return start, end
 
@@ -4584,15 +4613,52 @@ def _layout_catalytic_cycle(
     inter_overlays = [scheme.structures[sid].overlays if getattr(scheme.structures[sid], "overlays", ()) else () for sid in ring_ids]
     inter_rel = [_overlay_box(frag.atoms, ov, frag.bonds) for frag, ov in zip(inter_frags, inter_overlays)]
 
-    pad = 8.0 * gap_scale
-    min_arrow_len = 28.0
+    pad = 5.5 * gap_scale
+    min_arrow_len = 22.0
     is_ccw = getattr(scheme, "cycle_direction", "cw") == "ccw"
     start_deg = getattr(scheme, "cycle_start_angle", None)
+    explicit_angles = getattr(scheme, "cycle_node_angles", None)
     base_angle = -math.pi / 2.0 + (math.radians(float(start_deg)) if start_deg is not None else 0.0)
     dir_sign = -1.0 if is_ccw else 1.0
     step_ang = 2.0 * math.pi / n_steps
 
-    # Ensure radius is large enough that structures do not overlap AND every step arc meets angular clearance
+    if explicit_angles is not None and len(explicit_angles) == n_steps:
+        # Clock angles in degrees CW from 12 o'clock -> screen radians (y-down, 0 = 3 o'clock, -pi/2 = 12 o'clock)
+        angles = [math.radians(float(deg) - 90.0) for deg in explicit_angles]
+    else:
+        angles = [base_angle + dir_sign * step_ang * k for k in range(n_steps)]
+
+    def _step_arc_bounds(k_idx: int) -> Tuple[float, float]:
+        nk_idx = (k_idx + 1) % n_steps
+        if is_ccw:
+            span_k = (angles[k_idx] - angles[nk_idx]) % (2.0 * math.pi)
+            if span_k < 1e-6:
+                span_k = 2.0 * math.pi / n_steps
+            return angles[k_idx] - span_k, angles[k_idx]
+        span_k = (angles[nk_idx] - angles[k_idx]) % (2.0 * math.pi)
+        if span_k < 1e-6:
+            span_k = 2.0 * math.pi / n_steps
+        return angles[k_idx], angles[k_idx] + span_k
+
+    def _frag_sub_boxes(frag: _ResolvedFragment, dx_f: float, dy_f: float, rel: Optional[Tuple[float, float, float, float]], lbl_box: Optional[Tuple[float, float, float, float]]) -> Optional[List[Tuple[float, float, float, float]]]:
+        if len(frag.atoms) < 5:
+            return None
+        subs = [_atom_label_box(a, dx_f, dy_f) for a in frag.atoms]
+        # Also include bond midpoints so an arc never slices a long bond between two carbons
+        by_idx = {a.get("index"): a for a in frag.atoms if a.get("index") is not None}
+        for b in frag.bonds:
+            a1, a2 = by_idx.get(b.get("atom1")), by_idx.get(b.get("atom2"))
+            if a1 and a2:
+                mx_b = (a1["x"] + a2["x"]) / 2.0 + dx_f
+                my_b = (a1["y"] + a2["y"]) / 2.0 + dy_f
+                subs.append((mx_b - 3.0, my_b - 3.0, mx_b + 3.0, my_b + 3.0))
+        if rel is not None:
+            subs.append((rel[0] + dx_f, rel[1] + dy_f, rel[2] + dx_f, rel[3] + dy_f))
+        if lbl_box is not None:
+            subs.append(lbl_box)
+        return subs
+
+    # Ensure radius is large enough that structures do not overlap AND every step arc meets clearance
     step_has_side = [
         bool(
             [s for s in steps[k].substrates if s != ring_ids[k]]
@@ -4603,20 +4669,26 @@ def _layout_catalytic_cycle(
         for k in range(n_steps)
     ]
     for _ in range(36):
-        angles = [base_angle + dir_sign * step_ang * k for k in range(n_steps)]
         centers = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
         boxes: List[Tuple[float, float, float, float]] = []
+        sub_lists: List[Optional[List[Tuple[float, float, float, float]]]] = []
         for (ix, iy), frag, rel in zip(centers, inter_frags, inter_rel):
+            dx_, dy_ = ix - frag.cx, iy - frag.cy
             hw = _bbox_width(frag.bbox) / 2.0
             hh = _bbox_height(frag.bbox) / 2.0
             lbl_extra = (14.0 + _DESCENT) if frag.ref.label else 0.0
+            lbl_box = None
+            if frag.ref.label:
+                lw = max(_estimate_text_width([frag.ref.label]), 8.0)
+                ly_b = iy + hh + 14.0
+                lbl_box = (ix - lw / 2.0 - 2.0, ly_b - _CAP_HEIGHT, ix + lw / 2.0 + 2.0, ly_b + _DESCENT)
             if rel is not None:
-                dx_, dy_ = ix - frag.cx, iy - frag.cy
                 rel_box = (rel[0] + dx_, rel[1] + dy_, rel[2] + dx_, rel[3] + dy_)
                 lbl_extra += max(0.0, rel_box[3] - (iy + hh))
                 boxes.append(_union_box((ix - hw, iy - hh, ix + hw, iy + hh + lbl_extra), rel_box))
             else:
                 boxes.append((ix - hw, iy - hh, ix + hw, iy + hh + lbl_extra))
+            sub_lists.append(_frag_sub_boxes(frag, dx_, dy_, rel, lbl_box))
 
         any_struct_overlap = any(
             _boxes_overlap(
@@ -4629,13 +4701,12 @@ def _layout_catalytic_cycle(
         arrows_ok = True
         for k in range(n_steps):
             nk = (k + 1) % n_steps
-            a_lo = (angles[k] - step_ang) if is_ccw else angles[k]
-            a_hi = angles[k] if is_ccw else (angles[k] + step_ang)
-            b_lo = boxes[nk] if is_ccw else boxes[k]
-            b_hi = boxes[k] if is_ccw else boxes[nk]
-            req_len = 36.0 if step_has_side[k] else min_arrow_len
-            req_deg = 28.0 if step_has_side[k] else 22.0
-            sp = _cycle_arc_span(cx, cy, radius, a_lo, a_hi, b_lo, b_hi, pad, req_len)
+            a_lo, a_hi = _step_arc_bounds(k)
+            b_lo, b_hi = (boxes[nk], boxes[k]) if is_ccw else (boxes[k], boxes[nk])
+            s_lo, s_hi = (sub_lists[nk], sub_lists[k]) if is_ccw else (sub_lists[k], sub_lists[nk])
+            req_len = 30.0 if step_has_side[k] else min_arrow_len
+            req_deg = 20.0 if step_has_side[k] else 14.0
+            sp = _cycle_arc_span(cx, cy, radius, a_lo, a_hi, b_lo, b_hi, pad, req_len, s_lo, s_hi)
             if sp is None or math.degrees(sp[1] - sp[0]) < req_deg:
                 arrows_ok = False
                 break
@@ -4655,7 +4726,7 @@ def _layout_catalytic_cycle(
     placed_boxes: List[Tuple[float, float, float, float]] = []
     frag_ids: List[int] = []
     final_boxes: List[Tuple[float, float, float, float]] = []
-    angles = [base_angle + dir_sign * step_ang * k for k in range(n_steps)]
+    final_subs: List[Optional[List[Tuple[float, float, float, float]]]] = []
     centers = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
     lowest_y = cy + radius
 
@@ -4670,15 +4741,19 @@ def _layout_catalytic_cycle(
 
         ring = _overlay_box(frag.atoms, inter_overlays[k], frag.bonds)
         box_y2 = frag.bbox[3]
+        lbl_box_f = None
         if frag.ref.label:
             # The number goes under the overlay when the outline reaches below the structure.
             lbl_y = max(frag.bbox[3], ring[3] if ring else frag.bbox[3]) + 14.0
             lbl_xml, _ = _build_label_element(frag.ref.label, frag.cx, lbl_y, ids)
             xml_parts.append(lbl_xml)
             box_y2 = lbl_y + _DESCENT
+            lw = max(_estimate_text_width([frag.ref.label]), 8.0)
+            lbl_box_f = (frag.cx - lw / 2.0 - 2.0, lbl_y - _CAP_HEIGHT, frag.cx + lw / 2.0 + 2.0, box_y2)
 
         fbox = _union_box((frag.bbox[0] - 2.0, frag.bbox[1] - 2.0, frag.bbox[2] + 2.0, box_y2 + 2.0), ring)
         final_boxes.append(fbox)
+        final_subs.append(_frag_sub_boxes(frag, 0.0, 0.0, ring, lbl_box_f))
         placed_boxes.append(fbox)
         lowest_y = max(lowest_y, box_y2)
 
@@ -4689,15 +4764,16 @@ def _layout_catalytic_cycle(
     arrow_paths: List[List[Tuple[float, float]]] = []
     for k, step in enumerate(steps):
         nk = (k + 1) % n_steps
-        a_lo, a_hi = (angles[k] - step_ang, angles[k]) if is_ccw else (angles[k], angles[k] + step_ang)
+        a_lo, a_hi = _step_arc_bounds(k)
         box_lo, box_hi = (final_boxes[nk], final_boxes[k]) if is_ccw else (final_boxes[k], final_boxes[nk])
+        sub_lo, sub_hi = (final_subs[nk], final_subs[k]) if is_ccw else (final_subs[k], final_subs[nk])
         span = None
         if n_steps >= 2 and step.arrow_style in (None, "solid", "dashed"):
-            span = _cycle_arc_span(cx, cy, radius, a_lo, a_hi, box_lo, box_hi, pad, min_arrow_len)
+            span = _cycle_arc_span(cx, cy, radius, a_lo, a_hi, box_lo, box_hi, pad, min_arrow_len, sub_lo, sub_hi)
         if n_steps >= 2 and step.arrow_style == "reversible":
             # Both arcs of the pair cover the span either radius leaves clear.
             half = CYCLE_EQUILIBRIUM_GAP / 2.0
-            spans = [_cycle_arc_span(cx, cy, r, a_lo, a_hi, box_lo, box_hi, pad, min_arrow_len)
+            spans = [_cycle_arc_span(cx, cy, r, a_lo, a_hi, box_lo, box_hi, pad, min_arrow_len, sub_lo, sub_hi)
                      for r in (radius - half, radius + half)]
             if all(spans) and min(e for _, e in spans) - max(b for b, _ in spans) > min_arrow_len / radius:
                 start, end = max(b for b, _ in spans), min(e for _, e in spans)
@@ -4808,19 +4884,35 @@ def _layout_catalytic_cycle(
         below_ids: List[int] = []
 
         if above_lines:
-            placed = _place_near_arc(above_lines, mx, my, rx, ry, placed_boxes, (cx, cy))
-            if placed is None:
-                placed = _place_radial_text(above_lines, mx, my, rx, ry, placed_boxes)
-            if placed is not None:
-                px_t, py_t, tbox = placed
-                placed_boxes.append((tbox[0] - 2.0, tbox[1] - 2.0, tbox[2] + 2.0, tbox[3] + 2.0))
-                name_boxes.append(tbox)
+            if getattr(step, "on_arc_above", False):
+                block_h = max(0, len(above_lines) - 1) * _LINE_ADVANCE + _CAP_HEIGHT + _DESCENT
+                py_t = my - block_h / 2.0 + _CAP_HEIGHT
+                tbox = _text_box_at(above_lines, mx, py_t)
+                # Reserve pill footprint directly on the arc midpoint so side species route cleanly around it
+                pill_pad_x, pill_pad_y = 6.0, 4.0
+                pbox = (tbox[0] - pill_pad_x, tbox[1] - pill_pad_y, tbox[2] + pill_pad_x, tbox[3] + pill_pad_y)
+                placed_boxes.append(pbox)
+                name_boxes.append(pbox)
                 txt_xml, txt_id = _build_text_element(
-                    above_lines, px_t, py_t, ids, use_formatting=True
+                    above_lines, mx, py_t, ids, use_formatting=True
                 )
                 xml_parts.append(txt_xml)
                 above_ids.append(txt_id)
-                lowest_y = max(lowest_y, tbox[3])
+                lowest_y = max(lowest_y, pbox[3])
+            else:
+                placed = _place_near_arc(above_lines, mx, my, rx, ry, placed_boxes, (cx, cy))
+                if placed is None:
+                    placed = _place_radial_text(above_lines, mx, my, rx, ry, placed_boxes)
+                if placed is not None:
+                    px_t, py_t, tbox = placed
+                    placed_boxes.append((tbox[0] - 2.0, tbox[1] - 2.0, tbox[2] + 2.0, tbox[3] + 2.0))
+                    name_boxes.append(tbox)
+                    txt_xml, txt_id = _build_text_element(
+                        above_lines, px_t, py_t, ids, use_formatting=True
+                    )
+                    xml_parts.append(txt_xml)
+                    above_ids.append(txt_id)
+                    lowest_y = max(lowest_y, tbox[3])
 
         if below_lines:
             # Try radially inside first; fall back to beside the arc outside if interior is tight
@@ -5238,16 +5330,31 @@ def _layout_catalytic_cycle(
                 tw = max(_estimate_text_width([txt]), 14.0)
                 th = _CAP_HEIGHT + _DESCENT
                 t_chosen = None
+                arc_tan = (-dir_sign * sy0, dir_sign * sx0)
                 for ang_off in (0.0, 0.22, -0.22, 0.42, -0.42):
                     ca, sa = math.cos(ang_off), math.sin(ang_off)
                     rx_t, ry_t = sx * ca - sy * sa, sx * sa + sy * ca
-                    for dist_t in range(30, 145, 5):
+                    edge_pad_t = max(tw / 2.0 * abs(rx_t), (th / 2.0) * abs(ry_t)) + 4.0
+                    for dist_t in range(32, 145, 5):
                         lx = ax + rx_t * dist_t
                         ly = ay + ry_t * dist_t
                         tbox = (lx - tw / 2.0 - 3.0, ly - _CAP_HEIGHT - 2.0, lx + tw / 2.0 + 3.0, ly + _DESCENT + 2.0)
-                        if not any(_boxes_overlap(tbox, ob) for ob in placed_boxes):
-                            t_chosen = (lx, ly, tbox, rx_t, ry_t)
-                            break
+                        if any(_boxes_overlap(tbox, ob) for ob in placed_boxes):
+                            continue
+                        ex_t, ey_t = lx - rx_t * edge_pad_t, ly - ry_t * edge_pad_t
+                        if math.dist((ex_t, ey_t), (ax, ay)) < 16.0:
+                            continue
+                        if connector_style == "curved":
+                            c_pts_t = (
+                                _sample_connector_arc((ex_t, ey_t), (ax, ay), arc_tan, True, steps=10)
+                                if kind == "in"
+                                else _sample_connector_arc((ax, ay), (ex_t, ey_t), arc_tan, False, steps=10)
+                            )
+                            mid_ct = c_pts_t[2:-2] if kind == "in" else c_pts_t[2:]
+                            if any(math.dist(cp, op) < 3.4 for cp in mid_ct for op in arrow_paths[k]):
+                                continue
+                        t_chosen = (lx, ly, tbox, rx_t, ry_t)
+                        break
                     if t_chosen is not None:
                         break
                 if t_chosen is None:

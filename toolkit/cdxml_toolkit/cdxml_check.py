@@ -214,12 +214,18 @@ def _strokes(root) -> list[tuple[tuple[float, float], tuple[float, float], int]]
 
 
 def _knockouts(root) -> list[tuple[tuple[float, float, float, float], int]]:
-    """White filled patches (box, drawing order): they hide whatever was drawn before them."""
+    """Opaque filled patches (white knockouts or solid filled rectangle badges) and their drawing order."""
     order = {id(el): k for k, el in enumerate(root.iter())}
     white = _white_indices(root)
     patches = []
     for el in root.iter():
-        if el.tag not in ('curve', 'graphic') or el.get('FillType') != 'Solid' or el.get('color', '0') not in white:
+        is_white_solid = el.tag in ('curve', 'graphic') and el.get('FillType') == 'Solid' and el.get('color', '0') in white
+        is_filled_badge = (
+            el.tag == 'graphic'
+            and el.get('GraphicType') == 'Rectangle'
+            and 'Filled' in (el.get('RectangleType') or '')
+        )
+        if not (is_white_solid or is_filled_badge):
             continue
         if el.tag == 'curve':
             v = _curve_floats(el)
@@ -367,18 +373,44 @@ def arrows_collide(source) -> list[str]:
         for a in root.iter('arrow')
         if a.get('ArrowheadHead', 'None') == 'None' and a.get('ArrowheadTail', 'None') == 'None'
     }
+    half_centers = {
+        f'<arrow id="{a.get("id")}">': _point3(a.get('Center3D'))
+        for a in root.iter('arrow')
+        if a.get('AngularSize') and a.get('Center3D')
+        and (a.get('ArrowheadHead') in ('HalfLeft', 'HalfRight') or a.get('ArrowheadTail') in ('HalfLeft', 'HalfRight'))
+    }
+    el_order = {f'<arrow id="{a.get("id")}">': k for k, a in enumerate(root.iter()) if a.tag == 'arrow'}
+    el_order.update({f'<curve id="{c.get("id")}">': k for k, c in enumerate(root.iter()) if c.tag == 'curve'})
+    badge_patches = _knockouts(root)
+
+    def _hidden_under_badge(pt: tuple[float, float], ord_a: int, ord_b: int) -> bool:
+        top_arrow = max(ord_a, ord_b)
+        return any(
+            k_ord > top_arrow and bx0 - 2.0 <= pt[0] <= bx1 + 2.0 and by0 - 2.0 <= pt[1] <= by1 + 2.0
+            for (bx0, by0, bx1, by1), k_ord in badge_patches
+        )
+
     arrows = _curved_arrows(root)
     found = []
     for i, (name_a, a) in enumerate(arrows):
         a_headless = name_a in headless_names
+        ord_a = el_order.get(name_a, -1)
         for name_b, b in arrows[i + 1:]:
             b_headless = name_b in headless_names
+            ord_b = el_order.get(name_b, -1)
+            # Concentric reversible equilibrium cycle-arc pairs intentionally run 3 pt apart around one center.
+            if name_a in half_centers and name_b in half_centers and math.dist(half_centers[name_a], half_centers[name_b]) < 1.0:
+                continue
             if not a_headless and not b_headless and math.dist(a[-1], b[-1]) < 6.0:
                 found.append(f'{name_a} and {name_b} point at the same spot')
                 continue
             ra = a[len(a) // 5: len(a) - len(a) // 5] if a_headless else a[len(a) // 5:]
             rb = b[len(b) // 5: len(b) - len(b) // 5] if b_headless else b[len(b) // 5:]
-            if any(_segment_gap(p, q, r, t) < 3.0 for p, q in zip(ra, ra[1:]) for r, t in zip(rb, rb[1:])):
+            if any(
+                _segment_gap(p, q, r, t) < 3.0
+                and not _hidden_under_badge(((p[0] + q[0] + r[0] + t[0]) / 4.0, (p[1] + q[1] + r[1] + t[1]) / 4.0), ord_a, ord_b)
+                for p, q in zip(ra, ra[1:]) for r, t in zip(rb, rb[1:])
+            ):
                 found.append(f'{name_a} and {name_b} run into each other')
     return found
 
@@ -1165,10 +1197,13 @@ def _check_native_graphics_and_marks(root, errors: list[dict], warnings: list[di
                 h_pt = tuple(float(v) for v in arrow.get('Head3D').split()[:2])
                 t_pt = tuple(float(v) for v in arrow.get('Tail3D').split()[:2])
                 chord = math.dist(h_pt, t_pt)
+                c_raw = arrow.get('Center3D')
+                arc_radius = math.dist(tuple(float(v) for v in c_raw.split()[:2]), t_pt) if c_raw else 0.0
             except ValueError:
                 chord = 999.0
+                arc_radius = 999.0
             # Only apply electron-pushing arc sweep guidance to short molecular-scale arcs (not large catalytic-cycle ring arcs)
-            if chord <= 70.0 and (ang > 155.0 or ang < 35.0):
+            if chord <= 70.0 and arc_radius <= 50.0 and (ang > 155.0 or ang < 35.0):
                 _issue(
                     warnings,
                     'arc_angle_range',

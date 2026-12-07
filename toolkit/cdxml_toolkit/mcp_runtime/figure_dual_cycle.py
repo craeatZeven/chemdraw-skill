@@ -270,7 +270,7 @@ def _build_bridges_cdxml(
                 # In ChemDraw RoundEdge Filled, `color` sets the fill colour; put pill at lower Z behind text.
                 elements.append(
                     f'<graphic id="{_id()}" BoundingBox="{px2:.2f} {py2:.2f} {px1:.2f} {py1:.2f}" '
-                    f'Z="{_id()}" color="{f_idx}" GraphicType="Rectangle" '
+                    f'Z="{_id()}" color="{f_idx}" GraphicType="Rectangle" FillType="Solid" '
                     f'RectangleType="RoundEdge Filled" CornerRadius="350" LineWidth="0.60" '
                     f'Center3D="{(px1 + px2) / 2:.2f} {(py1 + py2) / 2:.2f} 0" '
                     f'MajorAxisEnd3D="{px2:.2f} {(py1 + py2) / 2:.2f} 0" '
@@ -399,7 +399,7 @@ def _build_vertical_bridges_cdxml(
                 py2 = ly + 3.2
                 elements.append(
                     f'<graphic id="{_id()}" BoundingBox="{px2:.2f} {py2:.2f} {px1:.2f} {py1:.2f}" '
-                    f'Z="{_id()}" color="{f_idx}" GraphicType="Rectangle" '
+                    f'Z="{_id()}" color="{f_idx}" GraphicType="Rectangle" FillType="Solid" '
                     f'RectangleType="RoundEdge Filled" CornerRadius="350" LineWidth="0.60" '
                     f'Center3D="{(px1 + px2) / 2:.2f} {(py1 + py2) / 2:.2f} 0" '
                     f'MajorAxisEnd3D="{px2:.2f} {(py1 + py2) / 2:.2f} 0" '
@@ -449,7 +449,7 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
     elif variant == "stacked_vertical":
         bridge_gap = 46.0
     elif variant == "tangent_badge":
-        bridge_gap = 2.0  # true tangent kiss: facing cycle arcs meet right at the solid badge edges
+        bridge_gap = 2.8  # tight tangent kiss: arcs touch inside the solid SET badge and emerge >= 3 pt clear
     elif coupling == "tangent":
         bridge_gap = max(16.0, max_lbl_w + 10.0)
     else:
@@ -484,7 +484,7 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
 
         (w0, h0), (w1, h1) = cycle_sizes
         # In tangent mode, align cycles by their ring circles (Center3D / AngularSize arcs) so peripheral
-        # substrates don't force an oversized gap, while still guaranteeing zero bounding-box collision.
+        # substrates don't force an oversized gap, while still guaranteeing zero fragment/text collision.
         def _ring_x_and_y(cpath: Path) -> tuple[float, float, float, float, list[tuple[float, float, float, float]]]:
             root_c = parse_cdxml(str(cpath))
             page_c = root_c.find("page")
@@ -499,9 +499,10 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
                 if len(vals) != 4:
                     continue
                 rx1, ry1, rx2, ry2 = min(vals[0], vals[2]) - bx1, min(vals[1], vals[3]) - by1, max(vals[0], vals[2]) - bx1, max(vals[1], vals[3]) - by1
-                el_boxes.append((rx1, ry1, rx2, ry2))
+                if el.tag != "arrow":
+                    el_boxes.append((rx1, ry1, rx2, ry2))
                 if el.tag == "arrow" and el.get("AngularSize") and el.get("Center3D"):
-                    if el.get("ArrowheadHead") == "Full" or el.get("ArrowheadTail") == "Full":
+                    if el.get("ArrowheadHead") in ("Full", "HalfLeft") or el.get("ArrowheadTail") in ("Full", "HalfLeft"):
                         arc_boxes.append((rx1, ry1, rx2, ry2))
             if arc_boxes:
                 ax1 = min(b[0] for b in arc_boxes)
@@ -510,6 +511,37 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
                 ay2 = max(b[3] for b in arc_boxes)
                 return ax1, ay1, ax2, ay2, el_boxes
             return 0.0, 0.0, bx2 - bx1, by2 - by1, el_boxes
+
+        def _cycle_true_radius(cpath: Path) -> float:
+            root_c = parse_cdxml(str(cpath))
+            radii_c = []
+            for el in root_c.iter("arrow"):
+                if el.get("AngularSize") and el.get("Center3D") and el.get("MajorAxisEnd3D"):
+                    if el.get("ArrowheadHead") in ("Full", "HalfLeft") or el.get("ArrowheadTail") in ("Full", "HalfLeft"):
+                        c_pt = [float(v) for v in el.get("Center3D").split()[:2]]
+                        m_pt = [float(v) for v in el.get("MajorAxisEnd3D").split()[:2]]
+                        r_val = abs(m_pt[0] - c_pt[0])
+                        if r_val >= 45.0:
+                            radii_c.append(r_val)
+            return max(radii_c) if radii_c else 0.0
+
+        # In tangent coupling, match a smaller redox cycle's radius up to ~88% of the compact partner
+        # cycle (capped at 106 pt) so both rings have balanced visual weight and high information density.
+        if coupling == "tangent":
+            r0_m = _cycle_true_radius(cycle_paths[0])
+            r1_m = _cycle_true_radius(cycle_paths[1])
+            for idx_m, (r_me, r_other) in ((0, (r0_m, r1_m)), (1, (r1_m, r0_m))):
+                if cycle_inners[idx_m].get("min_radius") is None and r_other > 0 and r_me < r_other * 0.84:
+                    inner_m = dict(cycle_inners[idx_m])
+                    inner_m["min_radius"] = round(min(r_other * 0.88, 106.0), 1)
+                    cpath_m = work / f"cycle-{idx_m}-matched.cdxml"
+                    rep_m = draw_figure(inner_m, output_path=str(cpath_m), render=False)
+                    if rep_m.get("ok") and rep_m.get("checks_passed"):
+                        cycle_reports[idx_m] = rep_m
+                        cycle_paths[idx_m] = cpath_m
+                        bx1_m, by1_m, bx2_m, by2_m = content_box(list(parse_cdxml(str(cpath_m)).find("page")))
+                        cycle_sizes[idx_m] = (bx2_m - bx1_m, by2_m - by1_m)
+                        (w0, h0), (w1, h1) = cycle_sizes
 
         if variant == "stacked_vertical":
             total_w = max(w0, w1)

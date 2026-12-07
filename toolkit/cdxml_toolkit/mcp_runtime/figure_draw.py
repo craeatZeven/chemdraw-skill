@@ -55,7 +55,7 @@ SPECIES_KEYS = {
 
 BRIEF_KEYS = {"kind", "species", "steps", "max_width", "title", "panel_label", "style", "layout", "overlays",
               "wrap", "charges", "label_face", "connector_style", "cycle_center_text", "condition_pill",
-              "abbreviate", "condition_key", "direction", "start_angle", "compact", "min_radius", "orientation_ref"}
+              "abbreviate", "condition_key", "direction", "start_angle", "node_angles", "compact", "min_radius", "orientation_ref"}
 WRAPS = ("continue", "repeat", "serpentine")
 CONNECTOR_STYLES = ("straight", "curved")
 CYCLE_DIRECTIONS = ("cw", "ccw")
@@ -144,6 +144,13 @@ def _validate(brief: dict) -> list[str]:
     sa = brief.get("start_angle")
     if sa is not None and (isinstance(sa, bool) or not isinstance(sa, (int, float)) or not math.isfinite(float(sa))):
         errors.append("start_angle must be a finite number of degrees.")
+    na = brief.get("node_angles")
+    if na is not None and (
+        not isinstance(na, list)
+        or not na
+        or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)) for v in na)
+    ):
+        errors.append("node_angles must be a non-empty list of finite degree numbers.")
     if brief.get("cycle_center_text") is not None:
         cct = brief["cycle_center_text"]
         if not (isinstance(cct, str) or (isinstance(cct, list) and all(isinstance(x, str) for x in cct))):
@@ -383,6 +390,7 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
         cycle_center_text=center_text,
         cycle_direction=str(brief.get("direction", "cw")),
         cycle_start_angle=(float(brief["start_angle"]) if brief.get("start_angle") is not None else None),
+        cycle_node_angles=([float(v) for v in brief["node_angles"]] if brief.get("node_angles") is not None else None),
         cycle_min_radius=(float(brief["min_radius"]) if brief.get("min_radius") is not None else None),
         orientation_ref=(str(brief["orientation_ref"]) if brief.get("orientation_ref") else None),
         abbreviate_map=abbrev_map,
@@ -437,6 +445,7 @@ def _step_descriptors(brief: dict, line_chars: int | None = None,
             off_cycle=bool(step.get("off_cycle", False)),
             enter_text=[str(t) for t in _as_list(step.get("enter_text")) if str(t).strip()],
             leave_text=[str(t) for t in _as_list(step.get("leave_text")) if str(t).strip()],
+            on_arc_above=bool(isinstance(step.get("pill"), Mapping) and step["pill"].get("on_arc")),
         ))
     return steps
 

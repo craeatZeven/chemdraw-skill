@@ -53,6 +53,7 @@ class StepDescriptor:
     off_cycle: bool = False          # True for an off-cycle resting-state / deactivation branch on a cycle
     enter_text: list[str] = field(default_factory=list)  # text-only species peeling into a catalytic cycle arc
     leave_text: list[str] = field(default_factory=list)  # text-only species peeling off a catalytic cycle arc
+    on_arc_above: bool = False       # True when a solid step pill sits directly on top of the cycle arc midpoint
 
 
 @dataclass
@@ -108,6 +109,7 @@ class SchemeDescriptor:
     cycle_center_text: list[str] = field(default_factory=list)  # centered annotation inside a catalytic cycle
     cycle_direction: str = "cw"                     # "cw" (clockwise) or "ccw" (counter-clockwise) catalytic cycle
     cycle_start_angle: Optional[float] = None       # degrees clockwise from 12 o'clock for first cycle intermediate
+    cycle_node_angles: Optional[list[float]] = None # optional explicit clock angles (deg CW from 12 o'clock) per ring intermediate
     cycle_min_radius: Optional[float] = None        # optional minimum circle radius (pt) for visual balance in dual cycles
     orientation_ref: Optional[str] = None           # species id whose 2D scaffold orientation locks MCS alignment
     abbreviate_map: dict[str, list[str]] = field(default_factory=dict)  # species id -> abbreviate groups for pre-abbrev layout

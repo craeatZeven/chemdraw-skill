@@ -732,6 +732,126 @@ def test_cycle_v5_geometry_scaffold_lock_radical_lobe_and_typography(tmp_path):
     assert not any(ch in all_s_txt for ch in "⁺⁻⁰¹²³₄₂"), f"Found raw Unicode sub/sup chars in runs: {all_s_txt}"
 
 
+def test_dual_cycle_v6_reversible_hv_on_arc_set_node_angles_and_matched_density(tmp_path):
+    """TDD gate: reversible hν equilibrium arc, on_arc SET badge, explicit node_angles, and compact matched rings."""
+    brief = {
+        "kind": "dual_cycle",
+        "variant": "tangent_badge",
+        "style": "acs1996",
+        "label_face": "bold",
+        "cycles": [
+            {
+                "cycle_center_text": ["Photoredox", "cycle"],
+                "connector_style": "curved",
+                "node_angles": [0, 180, 265],
+                "species": [
+                    {"id": "ir2", "text": "Ir^{II}", "color": "#0072B2", "label": "B"},
+                    {"id": "ir3", "text": "Ir^{III}", "color": "#0072B2"},
+                    {"id": "ir3s", "text": "Ir^{III*}", "color": "#0072B2", "label": "A"},
+                    {
+                        "id": "acid2", "smiles": "CCC(=O)NCC(=O)O", "label": "2",
+                        "atom_dots": [{"atom": 5, "color": "#B5179E"}],
+                        "anchor_atom": 5,
+                    },
+                    {
+                        "id": "radC", "smiles": "CCC(=O)N[CH2]", "label": "C",
+                        "radical_lobe": {"atom": 5},
+                        "anchor_atom": 5,
+                    },
+                ],
+                "steps": [
+                    {"substrates": ["ir2"], "products": ["ir3"]},
+                    {"substrates": ["ir3"], "products": ["ir3s"], "above": ["hν"], "arrow": "reversible"},
+                    {
+                        "substrates": ["ir3s", "acid2"], "products": ["ir2", "radC"],
+                        "above": ["SET"], "leave_text": ["−H⁺, −CO₂"],
+                        "pill": {"fill": "#1A1A1A", "text_color": "#FFFFFF", "target": "above", "min_width": 26, "on_arc": True},
+                    },
+                ],
+            },
+            {
+                "cycle_center_text": ["Nickel", "catalytic cycle"],
+                "connector_style": "curved",
+                "direction": "ccw",
+                "node_angles": [320, 220, 165, 95, 25],
+                "orientation_ref": "prod3",
+                "species": [
+                    {"id": "ni1", "text": "Ni^{I}L_{n}Br", "color": "#D55E00", "label": "H"},
+                    {"id": "ni0", "text": "Ni^{0}L_{n}", "color": "#D55E00", "label": "D"},
+                    {
+                        "id": "intE", "smiles": "C=CCCc1ccccc1[Ni]Br", "label": "E",
+                        "atom_dots": [{"atom": 0, "color": "#0088FF"}, {"atom": 1, "color": "#FF8C00"}],
+                        "atom_labels": {"10": {"text": "Ni^{II}L_{n}", "color": "#D55E00", "bold": True}},
+                    },
+                    {
+                        "id": "intF", "smiles": "Br[Ni]CC1CCc2ccccc21", "label": "F",
+                        "atom_dots": [{"atom": 2, "color": "#0088FF"}, {"atom": 3, "color": "#FF8C00"}],
+                        "atom_labels": {"1": {"text": "Ni^{II}L_{n}", "color": "#D55E00", "bold": True}},
+                    },
+                    {
+                        "id": "intG", "smiles": "CCC(=O)NC[Ni](Br)CC1CCc2ccccc21", "label": "G",
+                        "atom_dots": [{"atom": 5, "color": "#B5179E"}, {"atom": 8, "color": "#0088FF"}, {"atom": 9, "color": "#FF8C00"}],
+                        "atom_labels": {"6": {"text": "Ni^{III}L_{n}", "color": "#D55E00", "bold": True}},
+                    },
+                    {
+                        "id": "alk1", "smiles": "C=CCCc1ccccc1Br", "label": "1",
+                        "atom_dots": [{"atom": 0, "color": "#0088FF"}, {"atom": 1, "color": "#FF8C00"}],
+                    },
+                    {
+                        "id": "radC2", "smiles": "CCC(=O)N[CH2]", "label": "C",
+                        "radical_lobe": {"atom": 5},
+                        "anchor_atom": 5,
+                    },
+                    {
+                        "id": "prod3", "smiles": "CCC(=O)NCCC1CCc2ccccc21", "label": "3",
+                        "atom_dots": [{"atom": 5, "color": "#B5179E"}, {"atom": 6, "color": "#0088FF"}, {"atom": 7, "color": "#FF8C00"}],
+                    },
+                ],
+                "steps": [
+                    {"substrates": ["ni1"], "products": ["ni0"]},
+                    {"substrates": ["ni0", "alk1"], "products": ["intE"]},
+                    {"substrates": ["intE"], "products": ["intF"]},
+                    {"substrates": ["intF", "radC2"], "products": ["intG"]},
+                    {"substrates": ["intG"], "products": ["ni1", "prod3"]},
+                ],
+            },
+        ],
+        "bridges": [{"label": "SET", "pill": "#1A1A1A", "pill_style": "solid"}],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "fig8_v6_gate.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("check")
+    chk = rep.get("check") or {}
+    assert not chk.get("errors"), chk.get("errors")
+    warn_codes = [w.get("code") for w in chk.get("warnings") or []]
+    assert "arrows_collide" not in warn_codes, chk.get("warnings")
+    assert "text_over_ink" not in warn_codes, chk.get("warnings")
+    root = _root(rep)
+    # 1. Reversible equilibrium pair emitted for hν step (2 HalfLeft curved arcs)
+    half_arcs = [
+        a for a in root.iter("arrow")
+        if a.get("AngularSize") and (a.get("ArrowheadHead") == "HalfLeft" or a.get("ArrowheadTail") == "HalfLeft")
+    ]
+    assert len(half_arcs) >= 2, f"Expected reversible equilibrium arc pair for hν, got {len(half_arcs)}"
+    # 2. Both rings are compact and closely matched in radius (ratio >= 0.78, Nickel radius <= 145 pt)
+    radii_by_center = {}
+    counts_by_center = {}
+    for a in root.iter("arrow"):
+        if a.get("AngularSize") and a.get("Center3D") and a.get("MajorAxisEnd3D"):
+            if a.get("ArrowheadHead") in ("Full", "HalfLeft") or a.get("ArrowheadTail") in ("Full", "HalfLeft"):
+                c = tuple(round(float(v), 1) for v in a.get("Center3D").split()[:2])
+                m = tuple(float(v) for v in a.get("MajorAxisEnd3D").split()[:2])
+                r = abs(m[0] - c[0])
+                if r >= 45.0:
+                    radii_by_center[c] = max(radii_by_center.get(c, 0.0), r)
+                    counts_by_center[c] = counts_by_center.get(c, 0) + 1
+    ring_radii = sorted(r for c, r in radii_by_center.items() if counts_by_center.get(c, 0) >= 2)
+    assert len(ring_radii) == 2, f"Expected 2 cycle circles, got {radii_by_center} / {counts_by_center}"
+    r_small, r_large = ring_radii[0], ring_radii[-1]
+    assert r_large <= 145.0, f"Nickel cycle radius too large/empty: {r_large:.1f} pt"
+    assert r_small / r_large >= 0.78, f"Rings not matched in size: {r_small:.1f} vs {r_large:.1f} pt"
+
+
 
 
 
