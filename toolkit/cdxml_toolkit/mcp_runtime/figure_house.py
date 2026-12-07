@@ -1078,6 +1078,13 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
         for g in root.iter("graphic")
         if g.get("GraphicType") == "Symbol" and g.get("SymbolType") == "Electron" and g.get("BoundingBox")
     ]
+    # Also skip radical atoms that already carry a native 2-lobe p-orbital graphic (radical_lobe)
+    lobe_boxes = []
+    for c_el in page.findall("curve"):
+        if c_el.get("Closed") == "yes" and c_el.get("BoundingBox"):
+            parts = [float(v) for v in c_el.get("BoundingBox").split()[:4]]
+            if len(parts) == 4:
+                lobe_boxes.append((min(parts[0], parts[2]), min(parts[1], parts[3]), max(parts[0], parts[2]), max(parts[1], parts[3])))
     ids = _new_ids(root)
     added = 0
     charge_promoted = 0
@@ -1191,6 +1198,8 @@ def apply_radical_dots(cdxml: Any) -> tuple[Any, int]:
                 continue
             ax, ay = _point(n)
             if any(math.hypot(dx - ax, dy - ay) < 14.0 for dx, dy in existing_dots):
+                continue
+            if any(bx1 - 2.5 <= ax <= bx2 + 2.5 and by1 - 2.5 <= ay <= by2 + 2.5 for bx1, by1, bx2, by2 in lobe_boxes):
                 continue
             # ChemDraw scales SymbolType="Electron" visibly by the BoundingBox vector length;
             # 9.2 pt keeps the radical dot crisp and readable while closer to its radical atom.

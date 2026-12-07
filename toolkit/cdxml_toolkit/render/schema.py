@@ -28,6 +28,7 @@ class StructureRef:
     explicit_hydrogens: tuple = ()     # 0-based heavy-atom indices whose implicit H should be drawn explicitly
     text: Optional[str] = None         # formula-text catalyst/reagent node (e.g. "Ir^{III}", "Ni^{0}L_{n}")
     text_color: Optional[str] = None   # optional #RRGGBB color for a text node
+    anchor_atom: Optional[int] = None  # 0-based SMILES index of reacting atom facing a catalytic-cycle arc
 
 
 @dataclass
@@ -108,6 +109,7 @@ class SchemeDescriptor:
     cycle_direction: str = "cw"                     # "cw" (clockwise) or "ccw" (counter-clockwise) catalytic cycle
     cycle_start_angle: Optional[float] = None       # degrees clockwise from 12 o'clock for first cycle intermediate
     cycle_min_radius: Optional[float] = None        # optional minimum circle radius (pt) for visual balance in dual cycles
+    orientation_ref: Optional[str] = None           # species id whose 2D scaffold orientation locks MCS alignment
     abbreviate_map: dict[str, list[str]] = field(default_factory=dict)  # species id -> abbreviate groups for pre-abbrev layout
     hub_box_shape: Optional[str] = None             # "circle" or "rect" when a radial hub carries a backdrop box
     has_condition_pill: bool = False                # extra clearance between arrow shaft and reagent pill text

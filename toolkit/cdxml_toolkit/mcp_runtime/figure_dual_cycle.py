@@ -276,7 +276,7 @@ def _build_bridges_cdxml(
                     f'MajorAxisEnd3D="{px2:.2f} {(py1 + py2) / 2:.2f} 0" '
                     f'MinorAxisEnd3D="{(px1 + px2) / 2:.2f} {py2:.2f} 0" />'
                 )
-            runs_xml = build_formatted_s_xml(norm_lbl, font="3", size="9.5", color=str(text_color_idx))
+            runs_xml = build_formatted_s_xml(norm_lbl, font="3", size="10", color=str(text_color_idx))
             runs_xml = re.sub(
                 r'face="(\d+)"',
                 lambda m: f'face="{int(m.group(1)) | 1}"',
@@ -294,7 +294,7 @@ def _build_bridges_cdxml(
             norm_sub = normalize_condition_text(str(sub))
             sw = text_width(norm_sub, style)
             sy = by + (15.5 if arrow_kind == "none" else 12.5)
-            sub_xml = build_formatted_s_xml(norm_sub, font="3", size="9.0", color=str(c_idx))
+            sub_xml = build_formatted_s_xml(norm_sub, font="3", size="10", color=str(c_idx))
             elements.append(
                 f'<t id="{_id()}" p="{mid_x:.2f} {sy:.2f}" '
                 f'BoundingBox="{mid_x - sw / 2:.2f} {sy - 8.0:.2f} {mid_x + sw / 2:.2f} {sy + 1.8:.2f}" '
@@ -405,7 +405,7 @@ def _build_vertical_bridges_cdxml(
                     f'MajorAxisEnd3D="{px2:.2f} {(py1 + py2) / 2:.2f} 0" '
                     f'MinorAxisEnd3D="{(px1 + px2) / 2:.2f} {py2:.2f} 0" />'
                 )
-            runs_xml = build_formatted_s_xml(norm_lbl, font="3", size="9.5", color=str(text_color_idx))
+            runs_xml = build_formatted_s_xml(norm_lbl, font="3", size="10", color=str(text_color_idx))
             runs_xml = re.sub(r'face="(\d+)"', lambda m: f'face="{int(m.group(1)) | 1}"', runs_xml)
             elements.append(
                 f'<t id="{_id()}" p="{lx:.2f} {ly:.2f}" '
@@ -449,9 +449,9 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
     elif variant == "stacked_vertical":
         bridge_gap = 46.0
     elif variant == "tangent_badge":
-        bridge_gap = 10.0  # tight kiss so the solid badge sits cleanly across the facing tangent arcs
+        bridge_gap = 2.0  # true tangent kiss: facing cycle arcs meet right at the solid badge edges
     elif coupling == "tangent":
-        bridge_gap = max(18.0, max_lbl_w + 12.0)
+        bridge_gap = max(16.0, max_lbl_w + 10.0)
     else:
         bridge_gap = max(56.0, max_lbl_w + 26.0)
 
@@ -481,37 +481,6 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
             cycle_paths.append(cpath)
             bx1, by1, bx2, by2 = content_box(list(parse_cdxml(str(cpath)).find("page")))
             cycle_sizes.append((bx2 - bx1, by2 - by1))
-
-        # In tangent_badge mode, gently harmonize a much smaller cycle (e.g. 3-step Photoredox next to 5-step Ni)
-        # so both rings share a balanced visual height like Nature/MacMillan dual-cycle figures.
-        if variant == "tangent_badge" and len(cycle_paths) == 2:
-            def _ring_diam(cp: Path) -> float:
-                pg = parse_cdxml(str(cp)).find("page")
-                ys_arc = []
-                for el in pg:
-                    if el.tag == "arrow" and el.get("AngularSize") and el.get("Center3D") and (
-                        el.get("ArrowheadHead") == "Full" or el.get("ArrowheadTail") == "Full"
-                    ):
-                        bb = el.get("BoundingBox")
-                        if bb:
-                            v = [float(x) for x in bb.split()]
-                            if len(v) == 4:
-                                ys_arc.extend([v[1], v[3]])
-                return (max(ys_arc) - min(ys_arc)) if len(ys_arc) >= 2 else 0.0
-
-            d0, d1 = _ring_diam(cycle_paths[0]), _ring_diam(cycle_paths[1])
-            if d0 > 20.0 and d1 > 20.0 and min(d0, d1) < 0.72 * max(d0, d1):
-                small_i = 0 if d0 < d1 else 1
-                target_r = round(0.39 * max(d0, d1), 1)
-                if cycle_inners[small_i].get("min_radius") is None:
-                    re_inner = dict(cycle_inners[small_i], min_radius=target_r)
-                    re_path = work / f"cycle-{small_i}-bal.cdxml"
-                    re_rep = draw_figure(re_inner, output_path=str(re_path), render=False)
-                    if re_rep.get("ok"):
-                        cycle_reports[small_i] = re_rep
-                        cycle_paths[small_i] = re_path
-                        rbx1, rby1, rbx2, rby2 = content_box(list(parse_cdxml(str(re_path)).find("page")))
-                        cycle_sizes[small_i] = (rbx2 - rbx1, rby2 - rby1)
 
         (w0, h0), (w1, h1) = cycle_sizes
         # In tangent mode, align cycles by their ring circles (Center3D / AngularSize arcs) so peripheral

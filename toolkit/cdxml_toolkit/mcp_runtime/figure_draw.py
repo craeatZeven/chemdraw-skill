@@ -45,8 +45,8 @@ ARROWS = ("solid", "dashed", "failed", "reversible", "resonance", "retro")
 # outside this set used to be dropped in silence, so a typo ("annotation", "yields", "zzz") lost
 # data without a word; they are refused now.
 SPECIES_KEYS = {
-    "id", "smiles", "name", "conformer", "text", "label", "orientation", "generic_rings", "clashes",
-    "ring_fills", "atom_halos", "atom_dots", "atom_labels", "highlight_atoms", "highlight_bonds", "ts_bracket",
+    "id", "smiles", "name", "conformer", "text", "label", "orientation", "anchor_atom", "generic_rings", "clashes",
+    "ring_fills", "atom_halos", "atom_dots", "atom_labels", "radical_lobe", "highlight_atoms", "highlight_bonds", "ts_bracket",
     "multi_attachments", "bond_displays", "cip_labels", "atom_numbers",
     "annotation_offsets", "coordinates", "rotation", "bond_length",
     "preserve_coordinates", "align_to", "alignment_mode", "fragment_index", "file",
@@ -55,7 +55,7 @@ SPECIES_KEYS = {
 
 BRIEF_KEYS = {"kind", "species", "steps", "max_width", "title", "panel_label", "style", "layout", "overlays",
               "wrap", "charges", "label_face", "connector_style", "cycle_center_text", "condition_pill",
-              "abbreviate", "condition_key", "direction", "start_angle", "compact", "min_radius"}
+              "abbreviate", "condition_key", "direction", "start_angle", "compact", "min_radius", "orientation_ref"}
 WRAPS = ("continue", "repeat", "serpentine")
 CONNECTOR_STYLES = ("straight", "curved")
 CYCLE_DIRECTIONS = ("cw", "ccw")
@@ -328,6 +328,8 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
             line_chars: int | None = None, house: HouseStyle | None = None) -> SchemeDescriptor:
     orientation = {str(sp.get("id")): sp.get("orientation") for sp in brief.get("species") or []
                    if isinstance(sp, dict) and sp.get("orientation")}
+    anchor_atoms = {str(sp.get("id")): int(sp["anchor_atom"]) for sp in brief.get("species") or []
+                    if isinstance(sp, dict) and sp.get("anchor_atom") is not None and not isinstance(sp.get("anchor_atom"), bool)}
     # The atoms each overlay will mark, so the layout keeps arrows and captions off them.
     marks = figure_house.overlay_matches(brief, grounded)[0] if brief.get("overlays") else {}
     # A generic ring's arc is kept clear the same way.
@@ -340,6 +342,7 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
                               text=g.get("text"), text_color=g.get("text_color"),
                               label=(str(g["label"]) if g["label"] else None),
                               orientation=orientation.get(g["id"]),
+                              anchor_atom=anchor_atoms.get(g["id"]),
                               overlays=tuple({k: m[k] for k in ("atoms", "shape", "away", "members") if k in m}
                                              for m in marks.get(g["id"], ())))
         for g in grounded
@@ -381,6 +384,7 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
         cycle_direction=str(brief.get("direction", "cw")),
         cycle_start_angle=(float(brief["start_angle"]) if brief.get("start_angle") is not None else None),
         cycle_min_radius=(float(brief["min_radius"]) if brief.get("min_radius") is not None else None),
+        orientation_ref=(str(brief["orientation_ref"]) if brief.get("orientation_ref") else None),
         abbreviate_map=abbrev_map,
         hub_box_shape=hub_box_shape,
         has_condition_pill=has_pill,
@@ -549,7 +553,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
 
     has_any = bool(step_ts_ids) or any(
         sp.get("ring_fills") or sp.get("atom_halos") or sp.get("atom_dots")
-        or sp.get("atom_labels") or sp.get("ts_bracket") or sp.get("multi_attachments")
+        or sp.get("atom_labels") or sp.get("radical_lobe") or sp.get("ts_bracket") or sp.get("multi_attachments")
         for sp in raw_species.values()
     )
     if not has_any:
@@ -615,7 +619,8 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
     bg_xml: list[str] = []
     fg_xml: list[str] = []
     frag_inject: dict[str, list[str]] = {}
-    node_label_replacements: dict[str, str] = {}
+    node_label_replacements: dict[str, tuple[str, str]] = {}
+    node_pos_shifts: dict[str, tuple[float, float]] = {}
 
     for frag_id_str, frag_mol in parsed_frags:
         frag_el = frag_elem_by_id.get(str(frag_id_str))
@@ -649,7 +654,10 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
         if not top_pts:
             continue
 
-        needs_atoms = bool(sp_cfg.get("ring_fills") or sp_cfg.get("atom_halos") or sp_cfg.get("atom_dots"))
+        needs_atoms = bool(
+            sp_cfg.get("ring_fills") or sp_cfg.get("atom_halos")
+            or sp_cfg.get("atom_dots") or sp_cfg.get("radical_lobe")
+        )
         node_pts: list[tuple[float, float]] = []
         if needs_atoms:
             node_pts = _species_atom_points(frag_mol, src_mol, top_pts, sp_id)
@@ -737,6 +745,124 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                         f'MajorAxisEnd3D="{ax + r:.2f} {ay:.2f} 0" '
                         f'MinorAxisEnd3D="{ax:.2f} {ay + r:.2f} 0"/>'
                     )
+
+        # 2c. Native 2-lobe p-orbital radical graphic (hollow upper lobe with radical dot + solid lower lobe)
+        rad_lobe_raw = sp_cfg.get("radical_lobe")
+        if rad_lobe_raw is not None and src_mol is not None:
+            lobe_specs = (
+                [rad_lobe_raw]
+                if isinstance(rad_lobe_raw, (Mapping, int))
+                else list(rad_lobe_raw)
+            )
+            mapped_nodes_rl = figure_house._atom_nodes(frag_el, frag_mol, src_mol)
+            node_pos_by_id = {n.get("id", ""): figure_house._point(n) for n in frag_el.findall("n") if n.get("p")}
+            for rl in lobe_specs:
+                if isinstance(rl, int):
+                    a_idx, lobe_len, lcol = rl, 8.6, None
+                elif isinstance(rl, Mapping) and rl.get("atom") is not None:
+                    a_idx = int(rl["atom"])
+                    lobe_len = float(rl.get("size", 8.6))
+                    lcol = rl.get("color")
+                else:
+                    continue
+                if not (0 <= a_idx < len(node_pts)):
+                    continue
+                ax, ay = node_pts[a_idx]
+                c_idx = resolve_color(lcol) if lcol else "0"
+                # Determine p-orbital axis perpendicular to single bond (upright for horizontal bonds)
+                # or along the outward bisector for degree >= 2 radical centers.
+                nbs_pts: list[tuple[float, float]] = []
+                rl_node = None
+                if mapped_nodes_rl and a_idx < len(mapped_nodes_rl):
+                    rl_node = mapped_nodes_rl[a_idx]
+                    rl_nid = rl_node.get("id")
+                    for b_el in frag_el.findall("b"):
+                        if b_el.get("B") == rl_nid and b_el.get("E") in node_pos_by_id:
+                            nbs_pts.append(node_pos_by_id[b_el.get("E")])
+                        elif b_el.get("E") == rl_nid and b_el.get("B") in node_pos_by_id:
+                            nbs_pts.append(node_pos_by_id[b_el.get("B")])
+                    # Suppress ChemDraw's auto-generated "CH2•" / "H2C•" text on skeletal carbon radical nodes
+                    # while keeping Element/NumHydrogens/Radical intact on <n> for 100% RDKit readback fidelity.
+                    if rl_nid and rl_node.get("Element") in (None, "6") and rl_nid not in node_label_replacements:
+                        next_id += 1
+                        silent_t = (
+                            f'<t id="{next_id}" p="{ax:.2f} {ay:.2f}" InterpretChemically="no">'
+                            f'<s font="3" size="10" color="0" face="0"></s></t>'
+                        )
+                        node_label_replacements[rl_nid] = (silent_t, "Left")
+                if len(nbs_pts) == 1:
+                    bdx, bdy = nbs_pts[0][0] - ax, nbs_pts[0][1] - ay
+                    if abs(bdy) > abs(bdx) * 2.5:
+                        ux, uy = (-1.0, 0.0) if bdx >= 0 else (1.0, 0.0)
+                    else:
+                        ux, uy = (0.0, -1.0)
+                elif len(nbs_pts) >= 2:
+                    sx_nb = sum((nx - ax) / (math.hypot(nx - ax, ny - ay) or 1.0) for nx, ny in nbs_pts)
+                    sy_nb = sum((ny - ay) / (math.hypot(nx - ax, ny - ay) or 1.0) for nx, ny in nbs_pts)
+                    sn = math.hypot(sx_nb, sy_nb)
+                    if sn > 0.25:
+                        ux, uy = -sx_nb / sn, -sy_nb / sn
+                    else:
+                        ux, uy = (0.0, -1.0)
+                else:
+                    ux, uy = (0.0, -1.0)
+                # Prefer open lobe pointing upward when axis is near vertical
+                if abs(uy) > 0.45 and uy > 0:
+                    ux, uy = -ux, -uy
+
+                def _teardrop_pts(ox: float, oy: float, dx_l: float, dy_l: float, length: float, half_w: float) -> tuple[str, tuple[float, float, float, float]]:
+                    px_l, py_l = -dy_l, dx_l
+                    p0 = (ox, oy)
+                    p1 = (ox + dx_l * 0.68 * length + px_l * half_w, oy + dy_l * 0.68 * length + py_l * half_w)
+                    p2 = (ox + dx_l * length, oy + dy_l * length)
+                    p3 = (ox + dx_l * 0.68 * length - px_l * half_w, oy + dy_l * 0.68 * length - py_l * half_w)
+                    in0 = (p0[0] + dx_l * 1.4 - px_l * 0.6, p0[1] + dy_l * 1.4 - py_l * 0.6)
+                    out0 = (p0[0] + dx_l * 1.4 + px_l * 0.6, p0[1] + dy_l * 1.4 + py_l * 0.6)
+                    in1 = (p1[0] - dx_l * 0.28 * length, p1[1] - dy_l * 0.28 * length)
+                    out1 = (p1[0] + dx_l * 0.24 * length, p1[1] + dy_l * 0.24 * length)
+                    in2 = (p2[0] + px_l * 0.56 * half_w, p2[1] + py_l * 0.56 * half_w)
+                    out2 = (p2[0] - px_l * 0.56 * half_w, p2[1] - py_l * 0.56 * half_w)
+                    in3 = (p3[0] + dx_l * 0.24 * length, p3[1] + dy_l * 0.24 * length)
+                    out3 = (p3[0] - dx_l * 0.28 * length, p3[1] - dy_l * 0.28 * length)
+                    ctrl = [in0, p0, out0, in1, p1, out1, in2, p2, out2, in3, p3, out3]
+                    xs_l = [q[0] for q in ctrl]
+                    ys_l = [q[1] for q in ctrl]
+                    return (
+                        " ".join(f"{x:.2f} {y:.2f}" for x, y in ctrl),
+                        (min(xs_l), min(ys_l), max(xs_l), max(ys_l)),
+                    )
+
+                half_w = lobe_len * 0.36
+                # Solid filled lower/shaded lobe opposite (ux, uy)
+                pts_bot, bb_bot = _teardrop_pts(ax, ay, -ux, -uy, lobe_len, half_w)
+                next_id += 1
+                fg_xml.append(
+                    f'<curve id="{next_id}" Closed="yes" FillType="Solid" LineWidth="0.60" CurveType="129" '
+                    f'color="{c_idx}" Z="{next_id + 520}" '
+                    f'BoundingBox="{bb_bot[0]:.2f} {bb_bot[1]:.2f} {bb_bot[2]:.2f} {bb_bot[3]:.2f}" '
+                    f'CurvePoints="{pts_bot}"/>'
+                )
+                # Hollow white-outline upper lobe along (ux, uy)
+                pts_top, bb_top = _teardrop_pts(ax, ay, ux, uy, lobe_len, half_w)
+                next_id += 1
+                fg_xml.append(
+                    f'<curve id="{next_id}" Closed="yes" FillType="None" LineWidth="0.60" CurveType="1" '
+                    f'color="{c_idx}" Z="{next_id + 521}" '
+                    f'BoundingBox="{bb_top[0]:.2f} {bb_top[1]:.2f} {bb_top[2]:.2f} {bb_top[3]:.2f}" '
+                    f'CurvePoints="{pts_top}"/>'
+                )
+                # Prominent single-electron radical dot centered inside the open lobe
+                dot_x, dot_y = ax + ux * (lobe_len * 0.58), ay + uy * (lobe_len * 0.58)
+                dot_r = 1.15
+                next_id += 1
+                fg_xml.append(
+                    f'<graphic id="{next_id}" GraphicType="Oval" OvalType="Circle Filled" '
+                    f'color="{c_idx}" Z="{next_id + 522}" '
+                    f'BoundingBox="{dot_x - dot_r:.2f} {dot_y - dot_r:.2f} {dot_x + dot_r:.2f} {dot_y + dot_r:.2f}" '
+                    f'Center3D="{dot_x:.2f} {dot_y:.2f} 0" '
+                    f'MajorAxisEnd3D="{dot_x + dot_r:.2f} {dot_y:.2f} 0" '
+                    f'MinorAxisEnd3D="{dot_x:.2f} {dot_y + dot_r:.2f} 0"/>'
+                )
 
         # 3. Transition-state bracket
         ts_spec = sp_cfg.get("ts_bracket") or (sp_id in step_ts_ids)
@@ -845,6 +971,7 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
         atom_labels_cfg = sp_cfg.get("atom_labels")
         if isinstance(atom_labels_cfg, Mapping) and atom_labels_cfg and src_mol is not None:
             mapped_nodes = figure_house._atom_nodes(frag_el, frag_mol, src_mol)
+            node_pos_map = {n.get("id", ""): figure_house._point(n) for n in frag_el.findall("n") if n.get("p")}
             if mapped_nodes:
                 for raw_idx, spec_lbl in atom_labels_cfg.items():
                     if not str(raw_idx).isdigit():
@@ -872,6 +999,15 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                     if not lbold:
                         runs_l = [(seg, face & ~1) for seg, face in runs_l]
                     px, py = figure_house._point(n_el)
+                    # Determine explicit Left/Right alignment so ChemDraw keeps multi-run labels strictly horizontal
+                    # with ALL bonds anchored on the primary atom (e.g. Ni in Ni^{II}L_{n}).
+                    nb_dxs = []
+                    for b_el in frag_el.findall("b"):
+                        if b_el.get("B") == nid_str and b_el.get("E") in node_pos_map:
+                            nb_dxs.append(node_pos_map[b_el.get("E")][0] - px)
+                        elif b_el.get("E") == nid_str and b_el.get("B") in node_pos_map:
+                            nb_dxs.append(node_pos_map[b_el.get("B")][0] - px)
+                    align = "Right" if (nb_dxs and min(nb_dxs) > 1.5 and max(nb_dxs) > 3.0) else "Left"
                     tw = max(len(plain_l) * 5.6, 12.0)
                     next_id += 1
                     tid_l = next_id
@@ -880,33 +1016,115 @@ def _apply_decorations(cdxml: str, brief: dict, grounded: list[dict]) -> str:
                         f'<s font="3" size="10" color="{c_idx}" face="{face}">{_xml_escape(seg)}</s>'
                         for seg, face in runs_l
                     )
+                    if align == "Right":
+                        tx_p = px + 3.2
+                        bb_vals = (px + 3.6 - tw, py - 4.8, px + 3.6, py + 4.4)
+                    else:
+                        tx_p = px - 3.2
+                        bb_vals = (px - 3.6, py - 4.8, px - 3.6 + tw, py + 4.4)
+                    bb_t = f"{bb_vals[0]:.2f} {bb_vals[1]:.2f} {bb_vals[2]:.2f} {bb_vals[3]:.2f}"
                     new_t_xml = (
-                        f'<t id="{tid_l}" p="{px - 3.2:.2f} {py + 3.5:.2f}" '
-                        f'BoundingBox="{px - 3.6:.2f} {py - 4.8:.2f} {px - 3.6 + tw:.2f} {py + 4.4:.2f}" '
-                        f'LabelJustification="Left" InterpretChemically="no">{s_runs}</t>'
+                        f'<t id="{tid_l}" p="{tx_p:.2f} {py + 3.5:.2f}" '
+                        f'BoundingBox="{bb_t}" '
+                        f'LabelJustification="{align}" LabelAlignment="{align}" InterpretChemically="no">{s_runs}</t>'
                     )
-                    node_label_replacements[nid_str] = new_t_xml
+                    node_label_replacements[nid_str] = (new_t_xml, align)
+                    # If a degree-1 terminal ligand (e.g. Br on Ni) sits inside the extended custom label box,
+                    # rotate that single terminal ligand around (px, py) to the clearest open direction (up preferred).
+                    deg_count: dict[str, int] = {}
+                    nbs_of_nid: list[str] = []
+                    for b_el in frag_el.findall("b"):
+                        b_id, e_id = b_el.get("B", ""), b_el.get("E", "")
+                        deg_count[b_id] = deg_count.get(b_id, 0) + 1
+                        deg_count[e_id] = deg_count.get(e_id, 0) + 1
+                        if b_id == nid_str and e_id:
+                            nbs_of_nid.append(e_id)
+                        elif e_id == nid_str and b_id:
+                            nbs_of_nid.append(b_id)
+                    other_pts = [node_pos_map[oid] for oid in node_pos_map if oid != nid_str]
+                    page_t_boxes = []
+                    for pt_el in page.findall("t"):
+                        tbb = pt_el.get("BoundingBox")
+                        if tbb:
+                            tv = [float(v) for v in tbb.split()[:4]]
+                            if len(tv) == 4:
+                                page_t_boxes.append((min(tv[0], tv[2]), min(tv[1], tv[3]), max(tv[0], tv[2]), max(tv[1], tv[3])))
+                    for nb_id in nbs_of_nid:
+                        if deg_count.get(nb_id, 0) != 1 or nb_id not in node_pos_map:
+                            continue
+                        nx0, ny0 = node_pos_map[nb_id]
+                        if not (bb_vals[0] - 6.0 <= nx0 <= bb_vals[2] + 6.0 and bb_vals[1] - 5.5 <= ny0 <= bb_vals[3] + 5.5):
+                            continue
+                        blen = max(math.hypot(nx0 - px, ny0 - py), 12.0)
+                        cand_dirs = [
+                            (0.0, -1.0),
+                            (-0.5, -0.866),
+                            (0.0, 1.0),
+                            (-0.5, 0.866),
+                            (-1.0, 0.0),
+                            (0.5, -0.866),
+                            (0.5, 0.866),
+                        ]
+                        best_d = None
+                        best_sc = -1e9
+                        for rank_d, (ux_d, uy_d) in enumerate(cand_dirs):
+                            cx_n, cy_n = px + ux_d * blen, py + uy_d * blen
+                            if bb_vals[0] - 5.5 <= cx_n <= bb_vals[2] + 5.5 and bb_vals[1] - 5.0 <= cy_n <= bb_vals[3] + 5.0:
+                                continue
+                            hits_text = any(
+                                tx1 - 10.0 <= cx_n <= tx2 + 10.0 and ty1 - 11.0 <= cy_n <= ty2 + 11.0
+                                for tx1, ty1, tx2, ty2 in page_t_boxes
+                            )
+                            if hits_text:
+                                continue
+                            clr = min(
+                                (math.hypot(cx_n - ox, cy_n - oy) for ox, oy in other_pts if (ox, oy) != (nx0, ny0)),
+                                default=30.0,
+                            )
+                            sc = min(clr, 22.0) - rank_d * 0.4
+                            if sc > best_sc:
+                                best_sc = sc
+                                best_d = (cx_n - nx0, cy_n - ny0)
+                        if best_d is not None:
+                            node_pos_shifts[nb_id] = best_d
 
-    if not bg_xml and not fg_xml and not frag_inject and not node_label_replacements:
+    if not bg_xml and not fg_xml and not frag_inject and not node_label_replacements and not node_pos_shifts:
         return cdxml
 
     text_out = str(cdxml)
+    if node_pos_shifts:
+        import re as _re
+        def _shift_node_block(block: str, dx_s: float, dy_s: float) -> str:
+            def _shift_p(m: Any) -> str:
+                x_v, y_v = float(m.group(1)) + dx_s, float(m.group(2)) + dy_s
+                return f'p="{x_v:.2f} {y_v:.2f}"'
+            def _shift_bb(m: Any) -> str:
+                vs = [float(v) for v in m.group(1).split()[:4]]
+                return f'BoundingBox="{vs[0] + dx_s:.2f} {vs[1] + dy_s:.2f} {vs[2] + dx_s:.2f} {vs[3] + dy_s:.2f}"'
+            block = _re.sub(r'p="(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)"', _shift_p, block)
+            block = _re.sub(r'BoundingBox="([^"]+)"', _shift_bb, block)
+            return block
+        for nb_id, (dx_s, dy_s) in node_pos_shifts.items():
+            pat_nb = _re.compile(rf'<n\b[^>]*\bid="{_re.escape(nb_id)}"[^>]*(?:/>|(?<!/)>.*?</n>)', _re.S)
+            text_out = pat_nb.sub(lambda m: _shift_node_block(m.group(0), dx_s, dy_s), text_out, count=1)
     if node_label_replacements:
         import re as _re
-        for nid_str, new_t_xml in node_label_replacements.items():
-            # Replace existing <t ...>...</t> inside <n id="nid_str" ...>...</n>, or expand self-closing <n .../>
-            pat_open = _re.compile(rf'(<n\b[^>]*\bid="{_re.escape(nid_str)}"[^>]*>)(.*?)(</n>)', _re.S)
-            m_open = pat_open.search(text_out)
-            if m_open:
-                open_tag = _re.sub(r'\s+NeedsClean="[^"]*"', '', m_open.group(1))
-                inner_n = _re.sub(r'<t\b[^>]*>.*?</t>', '', m_open.group(2), flags=_re.S)
-                text_out = text_out[:m_open.start()] + open_tag + inner_n + new_t_xml + m_open.group(3) + text_out[m_open.end():]
+        for nid_str, (new_t_xml, align) in node_label_replacements.items():
+            # Expand self-closing <n .../> first, else replace existing <t ...>...</t> inside <n ...>...</n>
+            pat_sc = _re.compile(rf'(<n\b[^>]*\bid="{_re.escape(nid_str)}"[^>]*)/>')
+            m_sc = pat_sc.search(text_out)
+            if m_sc:
+                open_tag = _re.sub(r'\s+(?:NeedsClean|LabelAlignment|LabelDisplay)="[^"]*"', '', m_sc.group(1)).rstrip()
+                open_tag = open_tag + f' LabelAlignment="{align}" LabelDisplay="{align}"'
+                text_out = text_out[:m_sc.start()] + open_tag + ">" + new_t_xml + "</n>" + text_out[m_sc.end():]
             else:
-                pat_sc = _re.compile(rf'(<n\b[^>]*\bid="{_re.escape(nid_str)}"[^>]*)/>')
-                m_sc = pat_sc.search(text_out)
-                if m_sc:
-                    open_tag = _re.sub(r'\s+NeedsClean="[^"]*"', '', m_sc.group(1))
-                    text_out = text_out[:m_sc.start()] + open_tag + ">" + new_t_xml + "</n>" + text_out[m_sc.end():]
+                pat_open = _re.compile(rf'(<n\b[^>]*\bid="{_re.escape(nid_str)}"[^>]*(?<!/)>)(.*?)(</n>)', _re.S)
+                m_open = pat_open.search(text_out)
+                if m_open:
+                    open_tag = _re.sub(r'\s+(?:NeedsClean|LabelAlignment|LabelDisplay)="[^"]*"', '', m_open.group(1))
+                    open_tag = open_tag[:-1] + f' LabelAlignment="{align}" LabelDisplay="{align}">'
+                    inner_n = _re.sub(r'<t\b[^>]*>.*?</t>', '', m_open.group(2), flags=_re.S)
+                    text_out = text_out[:m_open.start()] + open_tag + inner_n + new_t_xml + m_open.group(3) + text_out[m_open.end():]
     if frag_inject:
         for fid_str, extra_lines in frag_inject.items():
             marker = f'<fragment id="{fid_str}"'

@@ -1009,9 +1009,9 @@ def _build_formula_node_xml(frag: ResolvedFragment, ids: _IDGen) -> Tuple[str, D
     plain_txt, runs = _parse_formula_node_runs(frag.ref.text or "")
     tid, zid = ids.next(), ids.next()
     color_attr = frag.ref.text_color if (frag.ref.text_color and str(frag.ref.text_color).startswith("#")) else "0"
-    size = 10.5
+    size = 10.0
     s_xml = "".join(
-        f'<s font="3" size="{size:.1f}" color="{color_attr}" face="{face}">{_xml_escape(seg)}</s>'
+        f'<s font="3" size="{int(size)}" color="{color_attr}" face="{face}">{_xml_escape(seg)}</s>'
         for seg, face in runs
     )
     x1, y1, x2, y2 = frag.bbox
@@ -1042,6 +1042,65 @@ def _build_resolved_fragment(frag: ResolvedFragment, ids: _IDGen) -> Tuple[str, 
 # Text builder
 # ---------------------------------------------------------------------------
 
+_UNI_SUP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+_UNI_SUB = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+
+
+def _upgrade_runs_typography(run_xml: str, size: float, base_face: int = 0) -> str:
+    """Convert raw Unicode sub/superscripts into native CDXML face runs, format hν with Symbol font,
+    and OR any requested ``base_face`` (e.g. face=3 bold-italic for cycle center titles)."""
+    import re as _re
+    size_str = f"{size:g}"
+
+    def _rewrite_s(m: Any) -> str:
+        font_id, sz, col, face_s, body = m.group(1), m.group(2), m.group(3), (m.group(4) or "0"), m.group(5)
+        raw_f = int(face_s)
+        f_int = ((raw_f & ~96) if (base_face and (raw_f & 96) == 96) else raw_f) | base_face
+        # Replace standalone hν / hv token with italic Arial h + Symbol Greek n
+        if body.strip() in ("hν", "hv") and base_face == 0:
+            lead = body[: len(body) - len(body.lstrip())]
+            trail = body[len(body.rstrip()) :]
+            out = ""
+            if lead:
+                out += f'<s font="{font_id}" size="{size_str}" color="{col}" face="{f_int}">{lead}</s>'
+            out += f'<s font="3" size="{size_str}" color="{col}" face="{f_int | 2}">h</s>'
+            out += f'<s font="4" size="{size_str}" color="{col}" face="{f_int & ~2}">n</s>'
+            if trail:
+                out += f'<s font="{font_id}" size="{size_str}" color="{col}" face="{f_int}">{trail}</s>'
+            return out
+        # Split Unicode superscript/subscript characters into native CDXML face="64" / face="32" runs
+        chunks = _re.split(r'([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+|[₀₁₂₃₄₅₆₇₈₉]+)', body)
+        if len(chunks) == 1 and not _re.search(r'\bhν\b', body):
+            return f'<s font="{font_id}" size="{size_str}" color="{col}" face="{f_int}">{body}</s>'
+        built = []
+        for ch in chunks:
+            if not ch:
+                continue
+            if ch[0] in "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻":
+                built.append(f'<s font="{font_id}" size="{size_str}" color="{col}" face="{(f_int & ~32) | 64}">{ch.translate(_UNI_SUP)}</s>')
+            elif ch[0] in "₀₁₂₃₄₅₆₇₈₉":
+                built.append(f'<s font="{font_id}" size="{size_str}" color="{col}" face="{(f_int & ~64) | 32}">{ch.translate(_UNI_SUB)}</s>')
+            elif "hν" in ch:
+                for sub_tok in _re.split(r'(hν)', ch):
+                    if not sub_tok:
+                        continue
+                    if sub_tok == "hν":
+                        built.append(f'<s font="3" size="{size_str}" color="{col}" face="{f_int | 2}">h</s>')
+                        built.append(f'<s font="4" size="{size_str}" color="{col}" face="{f_int & ~2}">n</s>')
+                    else:
+                        built.append(f'<s font="{font_id}" size="{size_str}" color="{col}" face="{f_int}">{sub_tok}</s>')
+            else:
+                built.append(f'<s font="{font_id}" size="{size_str}" color="{col}" face="{f_int}">{ch}</s>')
+        return "".join(built)
+
+    return _re.sub(
+        r'<s font="([^"]+)" size="([^"]+)" color="([^"]+)"(?:\s+face="(\d+)")?>(.*?)</s>',
+        _rewrite_s,
+        run_xml,
+        flags=_re.S,
+    )
+
+
 def _build_text_element(
     text_lines: List[str],
     x: float,
@@ -1050,6 +1109,7 @@ def _build_text_element(
     justification: str = "Center",
     use_formatting: bool = True,
     font_size: Optional[float] = None,
+    base_face: int = 0,
 ) -> Tuple[str, int]:
     """
     Build a standalone <t> element for condition text.
@@ -1106,6 +1166,7 @@ def _build_text_element(
                 size=size,
                 color="0",
             )
+            run = _upgrade_runs_typography(run, size, base_face=base_face)
             if i < len(text_lines) - 1:
                 # Inject \n before the closing </s> of this line's last run
                 # so ChemDraw renders a line break
@@ -1116,9 +1177,10 @@ def _build_text_element(
         parts.append("".join(formatted_runs))
     else:
         text = "\n".join(xml_escape(ln) for ln in text_lines)
+        face_v = (int(ACS_CAPTION_FACE) | base_face) if base_face else ACS_CAPTION_FACE
         parts.append(
-            f'<s font="{ACS_LABEL_FONT}" size="{size}" '
-            f'color="0" face="{ACS_CAPTION_FACE}">{text}</s>'
+            f'<s font="{ACS_LABEL_FONT}" size="{size:g}" '
+            f'color="0" face="{face_v}">{text}</s>'
         )
 
     parts.append("</t>")
@@ -3837,6 +3899,32 @@ def _product_mol_for_steps(
     return mol
 
 
+def _orient_ref_mol_aryl_left(mol: Any) -> Any:
+    """For catalytic-cycle/orientation_ref references, rigidly rotate 180 deg if aromatic rings sit on the right."""
+    try:
+        from rdkit.Geometry import Point3D
+        if mol is None or mol.GetNumConformers() == 0:
+            return mol
+        conf = mol.GetConformer()
+        n = mol.GetNumAtoms()
+        if n < 6:
+            return mol
+        all_xs = [conf.GetAtomPosition(i).x for i in range(n)]
+        arom_xs = [conf.GetAtomPosition(i).x for i in range(n) if mol.GetAtomWithIdx(i).GetIsAromatic()]
+        if not arom_xs:
+            return mol
+        mol_cx = (min(all_xs) + max(all_xs)) / 2.0
+        arom_cx = sum(arom_xs) / len(arom_xs)
+        if arom_cx > mol_cx + 0.15:
+            # Rigid 180-deg rotation in 2D preserves all stereochemistry (R/S wedges unchanged)
+            for i in range(n):
+                p = conf.GetAtomPosition(i)
+                conf.SetAtomPosition(i, Point3D(-p.x, -p.y, 0.0))
+    except Exception:
+        pass
+    return mol
+
+
 def _identify_product_mol(
     scheme: SchemeDescriptor,
     source_data: Optional[Dict[str, Dict]] = None,
@@ -3849,6 +3937,8 @@ def _identify_product_mol(
     the product's layout, producing visually consistent schemes.
 
     Reference product selection:
+      - explicit ``scheme.orientation_ref`` species id (if valid with SMILES)
+      - catalytic-cycle / cycle: largest heavy-atom leaving product with SMILES
       - linear / sequential: product of the LAST step
       - divergent: product of the FIRST (horizontal) step
       - stacked-rows: product of the first section's last step
@@ -3856,6 +3946,42 @@ def _identify_product_mol(
     Returns an RDKit Mol with 2D conformer, or None if RDKit is
     unavailable or no product SMILES can be resolved.
     """
+    try:
+        from rdkit import Chem
+        from rdkit.Chem import AllChem
+    except ImportError:
+        Chem = None
+        AllChem = None
+
+    orient_ref_id = getattr(scheme, "orientation_ref", None)
+    if orient_ref_id and Chem is not None and orient_ref_id in scheme.structures:
+        ref = scheme.structures[orient_ref_id]
+        if ref.smiles:
+            mol = Chem.MolFromSmiles(ref.smiles)
+            if mol is not None:
+                AllChem.Compute2DCoords(mol)
+                return _orient_ref_mol_aryl_left(mol)
+
+    if scheme.layout in ("catalytic-cycle", "cycle") and Chem is not None:
+        # Pick the largest heavy-atom leaving organic product (skipping text catalyst nodes with smiles=None)
+        all_subs = {s for st in scheme.steps for s in st.substrates}
+        leaving_pids = [p for st in scheme.steps for p in st.products if p not in all_subs]
+        cand_pids = leaving_pids or [p for st in scheme.steps for p in st.products]
+        best_mol = None
+        best_heavy = -1
+        for pid in cand_pids:
+            ref = scheme.structures.get(pid)
+            if not ref or not ref.smiles:
+                continue
+            m = Chem.MolFromSmiles(ref.smiles)
+            if m is not None and m.GetNumHeavyAtoms() > best_heavy:
+                best_heavy = m.GetNumHeavyAtoms()
+                best_mol = m
+        if best_mol is not None:
+            AllChem.Compute2DCoords(best_mol)
+            return _orient_ref_mol_aryl_left(best_mol)
+        return None
+
     if scheme.layout == "divergent":
         return _product_mol_for_steps(
             scheme.steps, scheme.structures, source_data, pick="first",
@@ -4156,17 +4282,123 @@ def _place_near_arc(
     return None
 
 
-def _connector_near_end(atoms: List[Dict], target: Tuple[float, float],
-                        dx: float = 0.0, dy: float = 0.0) -> Tuple[float, float]:
-    """Where a connector leaves (or reaches) a side species: just off the atom nearest the
-    point on the arc, toward that point (P43: from the species' box edge, a connector could
-    start 50 pt from any atom). ``dx, dy`` shift the atoms, for trial placements."""
-    best = min(atoms, key=lambda a: math.dist((a["x"] + dx, a["y"] + dy), target))
+def _atom_label_box(atom: Dict, dx: float = 0.0, dy: float = 0.0) -> Tuple[float, float, float, float]:
+    """Conservative visual bounding box around a single atom (including OH/NH/CO2H/Br overhang)."""
+    ax, ay = atom["x"] + dx, atom["y"] + dy
+    labelled = atom.get("symbol", "C") != "C" or atom.get("charge") or atom.get("is_abbreviation") or atom.get("isotope")
+    if not labelled:
+        return (ax - 3.5, ay - 3.5, ax + 3.5, ay + 3.5)
+    over = _label_overhang(atom)
+    hw = 4.5 + over
+    # ChemDraw stacks "NH" vertically (N on top, H underneath) on secondary amides/amines;
+    # reserve extra vertical height so entering/leaving connector arrowheads never touch the H.
+    hh = 11.5 if (atom.get("symbol") == "N" and (atom.get("num_hydrogens") or 0) >= 1) else 5.2
+    return (ax - hw, ay - hh, ax + hw, ay + hh)
+
+
+def _ray_box_exit_dist(
+    ox: float, oy: float, ux: float, uy: float, box: Tuple[float, float, float, float]
+) -> Optional[float]:
+    """Distance along unit ray (ox, oy) + t*(ux, uy) where it exits ``box``, or None if no hit for t >= 0."""
+    x1, y1, x2, y2 = box
+    tmin, tmax = -1e9, 1e9
+    for o, u, lo, hi in ((ox, ux, x1, x2), (oy, uy, y1, y2)):
+        if abs(u) < 1e-9:
+            if o < lo or o > hi:
+                return None
+        else:
+            t1 = (lo - o) / u
+            t2 = (hi - o) / u
+            if t1 > t2:
+                t1, t2 = t2, t1
+            tmin = max(tmin, t1)
+            tmax = min(tmax, t2)
+            if tmin > tmax:
+                return None
+    return tmax if tmax >= 0.0 else None
+
+
+def _connector_near_end(
+    atoms: List[Dict],
+    target: Tuple[float, float],
+    dx: float = 0.0,
+    dy: float = 0.0,
+    anchor_idx: Optional[int] = None,
+) -> Tuple[float, float]:
+    """Where a connector leaves (or reaches) a side species: starts off ``anchor_idx`` (or the atom
+    nearest the arc), clipped cleanly outside both its own and any intervening heteroatom label box
+    (e.g. OH, NH, CO2H, Br) + 2.5 pt so the connector never slices through atom text."""
+    if anchor_idx is not None and 0 <= int(anchor_idx) < len(atoms):
+        best = atoms[int(anchor_idx)]
+    else:
+        best = min(atoms, key=lambda a: math.dist((a["x"] + dx, a["y"] + dy), target))
     bx, by = best["x"] + dx, best["y"] + dy
-    labelled = best.get("symbol", "C") != "C" or best.get("charge") or best.get("is_abbreviation")
-    reach = (6.0 if labelled else 3.0) + 1.5
     length = math.dist((bx, by), target) or 1.0
-    return bx + (target[0] - bx) / length * reach, by + (target[1] - by) / length * reach
+    ux, uy = (target[0] - bx) / length, (target[1] - by) / length
+    own_exit = _ray_box_exit_dist(bx, by, ux, uy, _atom_label_box(best, dx, dy))
+    reach = (own_exit if own_exit is not None else 4.0) + 2.5
+    # Advance past any other heteroatom label box that lies directly along the exit ray (e.g. OH beside alpha-C)
+    for atom in atoms:
+        if atom is best:
+            continue
+        is_het = atom.get("symbol", "C") != "C" or atom.get("charge") or atom.get("is_abbreviation")
+        if not is_het:
+            continue
+        t_out = _ray_box_exit_dist(bx, by, ux, uy, _atom_label_box(atom, dx, dy))
+        if t_out is not None and 0.0 < t_out < length - 8.0:
+            reach = max(reach, t_out + 2.5)
+    reach = min(reach, max(length - 4.0, 4.0))
+    return bx + ux * reach, by + uy * reach
+
+
+def _orient_side_fragment_toward_anchor(
+    frag: _ResolvedFragment,
+    anchor_idx: int,
+    toward_dir: Tuple[float, float],
+) -> None:
+    """Rotate (and mirror if achiral) a side reagent so ``anchor_idx`` faces ``toward_dir``."""
+    if not frag.atoms or not (0 <= anchor_idx < len(frag.atoms)) or len(frag.atoms) < 3:
+        return
+    # Never mirror a species with wedged/hashed stereo bonds (rigid 2D rotation preserves stereochemistry)
+    has_stereo = any(
+        b.get("display") in ("WedgeBegin", "WedgedHashBegin", "WedgeEnd", "WedgedHashEnd")
+        for b in frag.bonds
+    )
+    tx, ty = toward_dir
+    tnorm = math.hypot(tx, ty) or 1.0
+    tx, ty = tx / tnorm, ty / tnorm
+    orig_pts = [(a["x"], a["y"]) for a in frag.atoms]
+    cx_m = sum(p[0] for p in orig_pts) / len(orig_pts)
+    cy_m = sum(p[1] for p in orig_pts) / len(orig_pts)
+    mirrors = (1.0,) if has_stereo else (1.0, -1.0)
+    best_score = -1e9
+    best_pts = orig_pts
+    for mx in mirrors:
+        for deg in range(0, 360, 60):
+            rad = math.radians(deg)
+            ca, sa = math.cos(rad), math.sin(rad)
+            cand: List[Tuple[float, float]] = []
+            for px, py in orig_pts:
+                dx = (px - cx_m) * mx
+                dy = py - cy_m
+                cand.append((cx_m + dx * ca - dy * sa, cy_m + dx * sa + dy * ca))
+            ax_a, ay_a = cand[anchor_idx]
+            proj_a = (ax_a - cx_m) * tx + (ay_a - cy_m) * ty
+            # Penalize other atoms sitting further toward the arc than the anchor (e.g. OH/ethyl blocking anchor)
+            max_other = max(
+                ((p[0] - cx_m) * tx + (p[1] - cy_m) * ty for idx_o, p in enumerate(cand) if idx_o != anchor_idx),
+                default=proj_a,
+            )
+            overshoot = max(0.0, max_other - proj_a)
+            # Slight preference for horizontal upright carbonyls / clean 0-deg alignment
+            score = proj_a - 1.4 * overshoot - (0.05 if mx < 0 else 0.0)
+            if score > best_score:
+                best_score = score
+                best_pts = cand
+    for a, (nx, ny) in zip(frag.atoms, best_pts):
+        a["x"], a["y"] = nx, ny
+    frag.bbox = _fragment_bbox(frag.atoms)
+    frag.cx, frag.cy = _bbox_center(frag.bbox)
 
 
 def _segment_hits_box(a: Tuple[float, float], b: Tuple[float, float],
@@ -4206,7 +4438,7 @@ def _build_cycle_connector_arc(
         side = -1.0 if dot_nt >= 0.0 else 1.0
     else:
         side = 1.0 if dot_nt >= 0.0 else -1.0
-    height = min(max(0.28 * chord, 4.5), 16.0)
+    height = min(max(0.18 * chord, 2.8), 11.0)
     radius = chord * chord / (8.0 * height) + height / 2.0
     mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
     cx = mx - nx * side * (radius - height)
@@ -4264,7 +4496,7 @@ def _sample_connector_arc(
     tx, ty = arc_tangent
     dot_nt = nx * tx + ny * ty
     side = (-1.0 if dot_nt >= 0.0 else 1.0) if is_entering else (1.0 if dot_nt >= 0.0 else -1.0)
-    height = min(max(0.28 * chord, 4.5), 16.0)
+    height = min(max(0.18 * chord, 2.8), 11.0)
     radius = chord * chord / (8.0 * height) + height / 2.0
     mx, my = (sx + ex) / 2.0, (sy + ey) / 2.0
     cx = mx - nx * side * (radius - height)
@@ -4360,8 +4592,17 @@ def _layout_catalytic_cycle(
     dir_sign = -1.0 if is_ccw else 1.0
     step_ang = 2.0 * math.pi / n_steps
 
-    # Ensure radius is large enough that structures do not overlap and chord arrows fit cleanly
-    for _ in range(32):
+    # Ensure radius is large enough that structures do not overlap AND every step arc meets angular clearance
+    step_has_side = [
+        bool(
+            [s for s in steps[k].substrates if s != ring_ids[k]]
+            or [p for p in steps[k].products if p != ring_ids[(k + 1) % n_steps]]
+            or getattr(steps[k], "enter_text", None)
+            or getattr(steps[k], "leave_text", None)
+        )
+        for k in range(n_steps)
+    ]
+    for _ in range(36):
         angles = [base_angle + dir_sign * step_ang * k for k in range(n_steps)]
         centers = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
         boxes: List[Tuple[float, float, float, float]] = []
@@ -4388,13 +4629,14 @@ def _layout_catalytic_cycle(
         arrows_ok = True
         for k in range(n_steps):
             nk = (k + 1) % n_steps
-            x0, y0 = centers[k]
-            x1, y1 = centers[nk]
-            dx, dy = x1 - x0, y1 - y0
-            chord = math.hypot(dx, dy)
-            t0 = _ray_box_exit_t(x0, y0, dx, dy, boxes[k], pad)
-            t1 = 1.0 - _ray_box_exit_t(x1, y1, -dx, -dy, boxes[nk], pad)
-            if chord * (t1 - t0) < min_arrow_len:
+            a_lo = (angles[k] - step_ang) if is_ccw else angles[k]
+            a_hi = angles[k] if is_ccw else (angles[k] + step_ang)
+            b_lo = boxes[nk] if is_ccw else boxes[k]
+            b_hi = boxes[k] if is_ccw else boxes[nk]
+            req_len = 36.0 if step_has_side[k] else min_arrow_len
+            req_deg = 28.0 if step_has_side[k] else 22.0
+            sp = _cycle_arc_span(cx, cy, radius, a_lo, a_hi, b_lo, b_hi, pad, req_len)
+            if sp is None or math.degrees(sp[1] - sp[0]) < req_deg:
                 arrows_ok = False
                 break
         if not any_struct_overlap and arrows_ok:
@@ -4528,7 +4770,7 @@ def _layout_catalytic_cycle(
             c_y0 + block_h + _DESCENT + 4.0,
         )
         placed_boxes.append(c_box)
-        c_xml, _ = _build_text_element(center_lines, cx, c_y0, ids, use_formatting=True)
+        c_xml, _ = _build_text_element(center_lines, cx, c_y0, ids, use_formatting=True, base_face=3)
         xml_parts.append(c_xml)
 
     # 2a. Each step's name and conditions go against the middle of its own arc, outside the
@@ -4810,7 +5052,7 @@ def _layout_catalytic_cycle(
                 # Stagger along the arc AND fan the outward ray when multiple species share one
                 # step so species 2's connector never cuts through species 1 or a wide step name.
                 if n_kind == 1:
-                    frac_list = [0.16, 0.26, 0.34] if kind == "in" else [0.84, 0.74, 0.66]
+                    frac_list = [0.24, 0.34, 0.16] if kind == "in" else [0.62, 0.52, 0.72]
                     fan_rad = 0.0
                 else:
                     if kind == "in":
@@ -4831,8 +5073,20 @@ def _layout_catalytic_cycle(
                 )
                 if frag is None:
                     continue
+                eff_anchor = getattr(struct, "anchor_atom", None)
+                if eff_anchor is None and not getattr(struct, "orientation", None):
+                    rad_atoms = [
+                        i_a for i_a, a_d in enumerate(frag.atoms)
+                        if a_d.get("radical") or a_d.get("num_radical_electrons")
+                    ]
+                    if len(rad_atoms) == 1:
+                        eff_anchor = rad_atoms[0]
+                if eff_anchor is not None and not getattr(struct, "orientation", None):
+                    ax0_t, ay0_t = _along(arrow_paths[k], frac_list[0])
+                    _orient_side_fragment_toward_anchor(frag, int(eff_anchor), (cx - ax0_t, cy - ay0_t))
                 ring = _overlay_box(frag.atoms, getattr(struct, "overlays", ()), frag.bonds)
                 blockers = name_boxes + side_boxes + [tuple(b) for b in final_boxes]
+                other_arc_pts = [pt for m_i, ap in enumerate(arrow_paths) if m_i != k for pt in ap]
                 chosen: Optional[Tuple[float, float, float, float, float, float, float, bool, Optional[float]]] = None
                 fallback_choice = None
                 angle_trials = (0.0, 0.25, -0.25, 0.45, -0.45) if n_kind > 1 else (0.0, 0.22, -0.22)
@@ -4846,17 +5100,15 @@ def _layout_catalytic_cycle(
                     f_hw = _bbox_width(frag.bbox) / 2.0
                     f_hh = _bbox_height(frag.bbox) / 2.0
                     dist = max(26.0, min(radius * 0.24, 22.0) + max(f_hw, f_hh) * 0.55 + 16.0) + 14.0 * j
-                    px_, py_ = ax + sx * dist, ay + sy * dist
                     arc_tan_k = (-dir_sign * sy0, dir_sign * sx0)  # unit tangent along cycle travel direction (y-down)
-                    label_above = ay > py_
+                    # Uniformly place compound numbers below their structure (Nature/JACS convention)
+                    label_above = False
                     if not frag.ref.label:
                         label_dy = None
-                    elif label_above:
-                        label_dy = min(frag.bbox[1], ring[1] if ring else frag.bbox[1]) - 6.0 - frag.cy
                     else:
                         label_dy = max(frag.bbox[3], ring[3] if ring else frag.bbox[3]) + 14.0 - frag.cy
-                    top = (frag.cy + label_dy - _CAP_HEIGHT) if label_above and label_dy is not None else frag.bbox[1]
-                    bottom = (frag.cy + label_dy + _DESCENT) if label_dy is not None and not label_above else frag.bbox[3]
+                    top = frag.bbox[1]
+                    bottom = (frag.cy + label_dy + _DESCENT) if label_dy is not None else frag.bbox[3]
                     base_box = _union_box((frag.bbox[0] - 2.0, top - 2.0, frag.bbox[2] + 2.0, bottom + 2.0), ring)
                     for ang_off in angle_trials:
                         ca, sa = math.cos(ang_off), math.sin(ang_off)
@@ -4870,19 +5122,29 @@ def _layout_catalytic_cycle(
                                 continue
                             if fallback_choice is None:
                                 fallback_choice = (ox, oy, ax, ay, sx0, sy0, label_above, label_dy)
-                            ex, ey = _connector_near_end(frag.atoms, (ax, ay), ox, oy)
-                            if math.dist((ex, ey), (ax, ay)) < CYCLE_CONNECTOR_MIN:
+                            ex, ey = _connector_near_end(frag.atoms, (ax, ay), ox, oy, anchor_idx=eff_anchor)
+                            min_conn = 22.0 if connector_style == "curved" else CYCLE_CONNECTOR_MIN
+                            if math.dist((ex, ey), (ax, ay)) < min_conn:
                                 continue
                             if connector_style == "curved":
                                 c_pts = (
-                                    _sample_connector_arc((ex, ey), (ax, ay), arc_tan_k, True, steps=6)
+                                    _sample_connector_arc((ex, ey), (ax, ay), arc_tan_k, True, steps=10)
                                     if kind == "in"
-                                    else _sample_connector_arc((ax, ay), (ex, ey), arc_tan_k, False, steps=6)
+                                    else _sample_connector_arc((ax, ay), (ex, ey), arc_tan_k, False, steps=10)
                                 )
+                                mid_c = c_pts[2:-2] if kind == "in" else c_pts[2:]
                                 hit = any(
                                     _segment_hits_box(c_pts[p_i], c_pts[p_i + 1], ob)
                                     for p_i in range(len(c_pts) - 1)
                                     for ob in blockers
+                                ) or any(
+                                    math.dist(cp, op) < 5.0
+                                    for cp in c_pts[1:-1]
+                                    for op in other_arc_pts
+                                ) or any(
+                                    math.dist(cp, op) < 3.4
+                                    for cp in mid_c
+                                    for op in arrow_paths[k]
                                 )
                             else:
                                 hit = any(_segment_hits_box((ex, ey), (ax, ay), ob) for ob in blockers)
@@ -4904,7 +5166,7 @@ def _layout_catalytic_cycle(
                         sx0, sy0 = sx0 / s_norm, sy0 / s_norm
                         chosen = ((ax + sx0 * (radius * 0.48 + 34.0)) - frag.cx,
                                   (ay + sy0 * (radius * 0.48 + 34.0)) - frag.cy,
-                                  ax, ay, sx0, sy0, ay > cy, None)
+                                  ax, ay, sx0, sy0, False, None)
                     cycle_warnings.append(f"the arrow of {sid} crosses a name or structure; "
                                           "there was no clear place for it near its step")
                 ox, oy, ax, ay, sx0, sy0, label_above, label_dy = chosen
@@ -4917,7 +5179,7 @@ def _layout_catalytic_cycle(
 
                 box_y1, box_y2 = frag.bbox[1], frag.bbox[3]
                 if frag.ref.label:
-                    lbl_y = frag.cy + label_dy
+                    lbl_y = frag.cy + label_dy if label_dy is not None else (frag.bbox[3] + 14.0)
                     lbl_xml, _ = _build_label_element(frag.ref.label, frag.cx, lbl_y, ids)
                     xml_parts.append(lbl_xml)
                     if label_above:
@@ -4930,8 +5192,8 @@ def _layout_catalytic_cycle(
                 side_boxes.append(fbox)
                 lowest_y = max(lowest_y, box_y2)
 
-                # connector arrow between the species and its arc, from its nearest atom
-                ex, ey = _connector_near_end(frag.atoms, (ax, ay))
+                # connector arrow between the species and its arc, from anchor_atom (or nearest atom)
+                ex, ey = _connector_near_end(frag.atoms, (ax, ay), anchor_idx=eff_anchor)
                 if connector_style == "curved":
                     arc_tan = (-dir_sign * sy0, dir_sign * sx0)  # unit tangent along cycle travel direction (y-down)
                     if kind == "in":
@@ -5135,6 +5397,12 @@ def _wrap_document(inner_xml: str, ids: _IDGen) -> str:
     from .conformer import palette_xml
 
     header = _format_header(bbox)
+    if 'font="4"' in inner_xml and 'id="4"' not in header:
+        header = header.replace(
+            "</fonttable>",
+            '\n  <font id="4" charset="iso-8859-1" name="Symbol"/>\n</fonttable>',
+            1,
+        )
     palette = palette_xml(inner_xml)
     if palette:
         header = header.replace("</colortable>", palette + "</colortable>", 1)

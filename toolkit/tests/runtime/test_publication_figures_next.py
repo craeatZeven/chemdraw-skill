@@ -153,7 +153,11 @@ def test_dual_catalytic_cycle_photoredox_and_nickel(tmp_path):
     text_blob = "".join("".join(t.itertext()) for t in root.iter("t"))
     assert "Photoredox" in text_blob and "Ni Cycle" in text_blob
     assert "e\u2212" in text_blob, f"Expected formatted e− in bridge text, got {text_blob!r}"
-    assert "h\u03bd" in text_blob, f"Expected Greek hv in photoredox cycle, got {text_blob!r}"
+    sym_ids = {f.get("id") for f in root.iter("font") if (f.get("name") or "").lower() == "symbol"}
+    has_hv = "h\u03bd" in text_blob or (
+        bool(sym_ids) and any(s.get("font") in sym_ids and s.text == "n" for s in root.iter("s"))
+    )
+    assert has_hv, f"Expected Greek hv (Unicode or Symbol font) in photoredox cycle, got {text_blob!r}"
     assert not any("overlap" in w for w in rep.get("warnings") or []), rep.get("warnings")
 
 
@@ -614,6 +618,119 @@ def test_dual_cycle_publication_accents_dots_metal_labels_and_bold_codes(tmp_pat
         matches = [t for t in root.iter("t") if "".join(t.itertext()).strip() == code]
         assert matches, f"Missing label {code}"
         assert any(int(s.get("face", "0")) & 1 for s in matches[0].findall("s")), f"Expected bold label {code}"
+
+
+def test_cycle_v5_geometry_scaffold_lock_radical_lobe_and_typography(tmp_path):
+    """Comprehensive TDD gate for all 5 Claude+Antigravity dual-cycle engine upgrades."""
+    brief = {
+        "kind": "dual_cycle",
+        "variant": "tangent_badge",
+        "style": "acs1996",
+        "label_face": "bold",
+        "cycles": [
+            {
+                "cycle_center_text": ["Photoredox", "cycle"],
+                "connector_style": "curved",
+                "start_angle": 0,
+                "species": [
+                    {"id": "ir2", "text": "Ir^{II}", "color": "#0072B2", "label": "B"},
+                    {"id": "ir3", "text": "Ir^{III}", "color": "#0072B2"},
+                    {"id": "ir3s", "text": "Ir^{III*}", "color": "#0072B2", "label": "A"},
+                    {
+                        "id": "acid2", "smiles": "CCC(=O)NCC(=O)O", "label": "2",
+                        "atom_dots": [{"atom": 5, "color": "#B5179E"}],
+                        "anchor_atom": 5,
+                    },
+                    {
+                        "id": "radC", "smiles": "CCC(=O)N[CH2]", "label": "C",
+                        "radical_lobe": {"atom": 5},
+                        "anchor_atom": 5,
+                    },
+                ],
+                "steps": [
+                    {"substrates": ["ir2"], "products": ["ir3"]},
+                    {"substrates": ["ir3"], "products": ["ir3s"], "above": ["hν"]},
+                    {
+                        "substrates": ["ir3s", "acid2"], "products": ["ir2", "radC"],
+                        "above": ["SET"], "leave_text": ["−H⁺, −CO₂"],
+                        "pill": {"fill": "#1A1A1A", "text_color": "#FFFFFF", "target": "above", "min_width": 26},
+                    },
+                ],
+            },
+            {
+                "cycle_center_text": ["Nickel", "catalytic cycle"],
+                "connector_style": "curved",
+                "direction": "ccw",
+                "start_angle": -36,
+                "orientation_ref": "prod3",
+                "species": [
+                    {"id": "ni1", "text": "Ni^{I}L_{n}Br", "color": "#D55E00", "label": "H"},
+                    {"id": "ni0", "text": "Ni^{0}L_{n}", "color": "#D55E00", "label": "D"},
+                    {
+                        "id": "intE", "smiles": "C=CCCc1ccccc1[Ni]Br", "label": "E",
+                        "atom_dots": [{"atom": 0, "color": "#0088FF"}, {"atom": 1, "color": "#FF8C00"}],
+                        "atom_labels": {"10": {"text": "Ni^{II}L_{n}", "color": "#D55E00", "bold": True}},
+                    },
+                    {
+                        "id": "intF", "smiles": "Br[Ni]CC1CCc2ccccc21", "label": "F",
+                        "atom_dots": [{"atom": 2, "color": "#0088FF"}, {"atom": 3, "color": "#FF8C00"}],
+                        "atom_labels": {"1": {"text": "Ni^{II}L_{n}", "color": "#D55E00", "bold": True}},
+                    },
+                    {
+                        "id": "intG", "smiles": "CCC(=O)NC[Ni](Br)CC1CCc2ccccc21", "label": "G",
+                        "atom_dots": [{"atom": 5, "color": "#B5179E"}, {"atom": 8, "color": "#0088FF"}, {"atom": 9, "color": "#FF8C00"}],
+                        "atom_labels": {"6": {"text": "Ni^{III}L_{n}", "color": "#D55E00", "bold": True}},
+                    },
+                    {
+                        "id": "alk1", "smiles": "C=CCCc1ccccc1Br", "label": "1",
+                        "atom_dots": [{"atom": 0, "color": "#0088FF"}, {"atom": 1, "color": "#FF8C00"}],
+                    },
+                    {
+                        "id": "radC2", "smiles": "CCC(=O)N[CH2]", "label": "C",
+                        "radical_lobe": {"atom": 5},
+                        "anchor_atom": 5,
+                    },
+                    {
+                        "id": "prod3", "smiles": "CCC(=O)NCCC1CCc2ccccc21", "label": "3",
+                        "atom_dots": [{"atom": 5, "color": "#B5179E"}, {"atom": 6, "color": "#0088FF"}, {"atom": 7, "color": "#FF8C00"}],
+                    },
+                ],
+                "steps": [
+                    {"substrates": ["ni1"], "products": ["ni0"]},
+                    {"substrates": ["ni0", "alk1"], "products": ["intE"]},
+                    {"substrates": ["intE"], "products": ["intF"]},
+                    {"substrates": ["intF", "radC2"], "products": ["intG"]},
+                    {"substrates": ["intG"], "products": ["ni1", "prod3"]},
+                ],
+            },
+        ],
+        "bridges": [{"label": "SET", "pill": "#1A1A1A", "pill_style": "solid"}],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "fig8_v5_gate.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("check")
+    chk = rep.get("check") or {}
+    warn_codes = [w.get("code") for w in chk.get("warnings") or []]
+    assert "arrows_collide" not in warn_codes, f"Curved arrows still collide: {chk.get('warnings')}"
+    assert "text_size" not in warn_codes, f"Non-10pt text sizes remain: {chk.get('warnings')}"
+    root = _root(rep)
+    # 1. Bold-italic cycle_center_text (face="3")
+    ct = [t for t in root.iter("t") if "Photoredox" in "".join(t.itertext())]
+    assert ct and any(int(s.get("face", "0")) == 3 for s in ct[0].findall("s")), "Expected bold-italic cycle_center_text"
+    # 2. Symbol font Greek nu in hν
+    sym_fonts = {f.get("id") for f in root.iter("font") if (f.get("name") or "").lower() == "symbol"}
+    assert sym_fonts, "Expected Symbol font in fonttable for Greek nu"
+    assert any(s.get("font") in sym_fonts and s.text == "n" for s in root.iter("s")), "Expected Symbol 'n' for Greek nu"
+    # 3. Horizontal LabelAlignment on custom Ni atom_labels (never Auto/missing)
+    ni_nodes = [n for n in root.iter("n") if n.get("Element") == "28"]
+    assert ni_nodes and all(n.get("LabelAlignment") in ("Left", "Right") for n in ni_nodes), "Expected explicit Left/Right LabelAlignment on Ni nodes"
+    # 4. Native p-orbital lobe curves emitted for radical_lobe
+    lobes = [el for el in root.iter("curve") if el.get("Closed") == "yes"]
+    assert len(lobes) >= 4, f"Expected p-orbital lobe curves (2 lobes x 2 radicals), got {len(lobes)}"
+    # 5. No Unicode superscript/subscript digits in <s> text (all converted to native CDXML face bits)
+    all_s_txt = "".join(s.text or "" for s in root.iter("s"))
+    assert not any(ch in all_s_txt for ch in "⁺⁻⁰¹²³₄₂"), f"Found raw Unicode sub/sup chars in runs: {all_s_txt}"
+
 
 
 

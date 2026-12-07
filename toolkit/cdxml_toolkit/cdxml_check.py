@@ -356,18 +356,28 @@ def arrows_collide(source) -> list[str]:
     """Pairs of curved arrows whose heads come within 6 pt or whose bodies within 3 pt.
 
     The first fifth of each arrow, from its tail, is left out: two arrows may leave one atom.
-    The same rule routes the arrows of a drawn mechanism.
+    Headless catalytic-cycle merge connectors (ArrowheadHead="None" and ArrowheadTail="None")
+    join their parent cycle arc at one endpoint by design; their merge tip (last fifth) is left
+    out when checking against the arc they meet, while true mid-body crossings still report.
     """
     root = source if hasattr(source, 'iter') else ET.fromstring(
         re.sub(r'<!DOCTYPE[^>]*>', '', re.sub(r'^\s*<\?xml[^>]*\?>', '', str(source), count=1), count=1).encode('utf-8'))
+    headless_names = {
+        f'<arrow id="{a.get("id")}">'
+        for a in root.iter('arrow')
+        if a.get('ArrowheadHead', 'None') == 'None' and a.get('ArrowheadTail', 'None') == 'None'
+    }
     arrows = _curved_arrows(root)
     found = []
     for i, (name_a, a) in enumerate(arrows):
+        a_headless = name_a in headless_names
         for name_b, b in arrows[i + 1:]:
-            if math.dist(a[-1], b[-1]) < 6.0:
+            b_headless = name_b in headless_names
+            if not a_headless and not b_headless and math.dist(a[-1], b[-1]) < 6.0:
                 found.append(f'{name_a} and {name_b} point at the same spot')
                 continue
-            ra, rb = a[len(a) // 5:], b[len(b) // 5:]
+            ra = a[len(a) // 5: len(a) - len(a) // 5] if a_headless else a[len(a) // 5:]
+            rb = b[len(b) // 5: len(b) - len(b) // 5] if b_headless else b[len(b) // 5:]
             if any(_segment_gap(p, q, r, t) < 3.0 for p, q in zip(ra, ra[1:]) for r, t in zip(rb, rb[1:])):
                 found.append(f'{name_a} and {name_b} run into each other')
     return found
@@ -501,7 +511,7 @@ def check_cdxml(source, *, profile: str = 'acs1996', palette: Iterable[str] | No
         elif latin and font in rules['cjk_fonts'] and not has_cjk:
             _issue(warnings, 'latin_in_cjk_font', f'"{content[:12]}" is set in {font}; Latin text belongs in '
                                                   f'{rules["latin_fonts"][0]}')
-        elif not has_cjk and font is not None and font not in rules['latin_fonts']:
+        elif not has_cjk and font is not None and font not in rules['latin_fonts'] and font != 'Symbol':
             _issue(errors, 'font', f'"{content[:12]}" is in {font}, expected {rules["latin_fonts"][0]}')
         elif font is None:
             _issue(errors, 'font_undefined', f'"{content[:12]}" uses a font id that is not in the font table')
