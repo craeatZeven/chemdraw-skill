@@ -423,8 +423,8 @@
 
 ## `mcp_runtime.figure_mechanism`
 
-- **function**, line 4259: `apply_step_moves(cdxml: Any, brief: dict, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Inject ChemDraw curved electron-pushing arrows for ``steps[].moves`` onto a laid-out scheme or catalytic cycle.
-- **function**, line 4021: `draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a mechanism; called by draw_figure for ``kind: mechanism``.
+- **function**, line 4279: `apply_step_moves(cdxml: Any, brief: dict, grounded: list[dict]) -> tuple[Any, list[str], list[str]]` - Inject ChemDraw curved electron-pushing arrows for ``steps[].moves`` onto a laid-out scheme or catalytic cycle.
+- **function**, line 4041: `draw_mechanism(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a mechanism; called by draw_figure for ``kind: mechanism``.
 
 ## `mcp_runtime.figure_panels`
 
