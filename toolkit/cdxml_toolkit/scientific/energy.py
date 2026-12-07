@@ -193,6 +193,143 @@ def from_species_spec(spec: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
     return out, sorted(set(ignored))
 
 
+def _visible_frag_box(frag_el) -> tuple[float, float, float, float]:
+    """Tight bounding box of a CDXML <fragment>, ignoring hidden internal atoms inside
+    collapsed NodeType='Fragment' abbreviation superatoms."""
+    xs: list[float] = []
+    ys: list[float] = []
+    for n in frag_el.findall("n"):
+        p = n.get("p")
+        if p:
+            parts = p.split()
+            if len(parts) >= 2:
+                xs.append(float(parts[0]))
+                ys.append(float(parts[1]))
+        t = n.find("t")
+        if t is not None and t.get("BoundingBox"):
+            b = [float(v) for v in t.get("BoundingBox").split()]
+            if len(b) == 4:
+                xs.extend((b[0], b[2]))
+                ys.extend((b[1], b[3]))
+    if not xs:
+        return (0.0, 0.0, 20.0, 20.0)
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _wrap_ts_bracket(cdxml_text: str) -> str:
+    """Wrap the first <fragment> in native ChemDraw square TS brackets with superscript ‡."""
+    from ..cdxml_compose import parse_cdxml
+
+    root = parse_cdxml(cdxml_text)
+    page = root.find("page")
+    frag = page.find("fragment") if page is not None else None
+    if page is None or frag is None:
+        return cdxml_text
+    x1, y1, x2, y2 = _visible_frag_box(frag)
+    pad_x, pad_y = 6.0, 5.0
+    bx1, by1, bx2, by2 = x1 - pad_x, y1 - pad_y, x2 + pad_x, y2 + pad_y
+    used_ids = {int(el.get("id")) for el in root.iter() if (el.get("id") or "").isdigit()}
+    nid = max(used_ids, default=1000)
+
+    def _nid() -> str:
+        nonlocal nid
+        nid += 1
+        return str(nid)
+
+    node_ids = [n.get("id") for n in frag.findall("n") if n.get("id")]
+    g_left, g_right, bg_id, ba1, ba2, t_id = _nid(), _nid(), _nid(), _nid(), _nid(), _nid()
+    bracket_xml = (
+        f'<graphic id="{g_left}" BoundingBox="{bx1:.2f} {by2:.2f} {bx1:.2f} {by1:.2f}" '
+        f'GraphicType="Bracket" BracketType="Square" LipSize="4.5" />'
+        f'<graphic id="{g_right}" BoundingBox="{bx2:.2f} {by1:.2f} {bx2:.2f} {by2:.2f}" '
+        f'GraphicType="Bracket" BracketType="Square" LipSize="4.5" />'
+        f'<bracketedgroup id="{bg_id}" BracketedObjectIDs="{" ".join(node_ids)}" BracketType="Square">'
+        f'<bracketattachment id="{ba1}" GraphicID="{g_left}" />'
+        f'<bracketattachment id="{ba2}" GraphicID="{g_right}" />'
+        f'</bracketedgroup>'
+        f'<t id="{t_id}" p="{bx2 + 2.0:.2f} {by1 - 1.0:.2f}" '
+        f'BoundingBox="{bx2 + 2.0:.2f} {by1 - 8.5:.2f} {bx2 + 7.5:.2f} {by1:.2f}" '
+        f'InterpretChemically="no"><s font="3" size="9.5" color="0" face="0">\u2021</s></t>'
+    )
+    close_page = cdxml_text.rfind("</page>")
+    if close_page != -1:
+        return cdxml_text[:close_page] + "\n" + bracket_xml + "\n" + cdxml_text[close_page:]
+    return cdxml_text
+
+
+def _build_profile_structure_cdxml(struct_spec: Mapping[str, Any]) -> str:
+    """Build a self-contained CDXML snippet for an inline energy-profile stationary-point structure.
+
+    Accepts either a conformer template dict (``template`` key) or an inline molecule dict
+    (``smiles`` or ``name`` key, with optional ``bond_scale``, ``abbreviate``, ``color``,
+    ``atom_colors``, ``bond_colors``, ``ts_bracket``).
+    """
+    import json
+    import re
+    import tempfile
+
+    from ..mcp_runtime import figure_house
+
+    spec_d = dict(struct_spec)
+    ts_bracket = spec_d.pop("ts_bracket", None)
+    spec_d.pop("side", None)
+    spec_d.pop("structure_side", None)
+
+    if spec_d.get("template"):
+        from ..templates.conformers import build_conformer_cdxml
+        cdxml_text = build_conformer_cdxml(spec_d)
+        # Keep the document BondLength at ACS 14.40 so merge_cdxml does not warn on setting mismatch.
+        cdxml_text = re.sub(r'BondLength="[^"]+"', 'BondLength="14.40"', cdxml_text, count=1)
+        if ts_bracket:
+            cdxml_text = _wrap_ts_bracket(cdxml_text)
+        return cdxml_text
+
+    if not spec_d.get("smiles") and not spec_d.get("name"):
+        raise ValueError("Inline structure requires 'template', 'smiles', or 'name'")
+
+    from rdkit import Chem
+    from ..mcp_runtime.figure_draw import _ground
+    from ..mcp_runtime.figure_tools import compose_chemical_figure
+    from ..publication.layout import molecule_coordinates, style_settings
+
+    entry = {"id": "sp", **{k: v for k, v in spec_d.items() if k in (
+        "smiles", "name", "abbreviate", "color", "atom_colors", "bond_colors", "ring_fills", "atom_halos"
+    )}}
+    grounded, errs = _ground([entry])
+    if errs:
+        raise ValueError("; ".join(errs))
+    smi = grounded[0]["smiles"]
+    bond_scale = float(spec_d.get("bond_scale", 1.0))
+    style = style_settings({})
+    blen = style["bond_length"] * max(0.55, min(bond_scale, 1.4))
+    _, xy, _ = molecule_coordinates(Chem.MolFromSmiles(smi), blen)
+    xs, ys = [p[0] for p in xy], [p[1] for p in xy]
+    dx, dy = 100.0 - min(xs), 100.0 - min(ys)
+    obj = {
+        "type": "molecule",
+        "id": "sp",
+        "smiles": smi,
+        "coordinates": [[px + dx, py + dy] for px, py in xy],
+    }
+    with tempfile.TemporaryDirectory(prefix="ep-struct-") as tmp:
+        manifest = Path(tmp) / "m.json"
+        out_cdx = Path(tmp) / "s.cdxml"
+        manifest.write_text(json.dumps({"objects": [obj]}), encoding="utf-8")
+        compose_chemical_figure(str(manifest), str(out_cdx))
+        cdxml_text = out_cdx.read_text(encoding="utf-8")
+
+    styled_entry = dict(entry)
+    styled_text, applied, _ = figure_house.apply_species_styling(
+        cdxml_text, {"species": [styled_entry]}, grounded, None
+    )
+    if applied:
+        cdxml_text = str(styled_text)
+
+    if ts_bracket:
+        cdxml_text = _wrap_ts_bracket(cdxml_text)
+    return cdxml_text
+
+
 def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
     """Reaction energy profile (potential energy against reaction coordinate).
 
@@ -274,17 +411,17 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
         paths.append({'name': name, 'label': raw.get('label'), 'points': points, 'dashed': bool(raw.get('dashed')),
                       'color': resolve_color(raw.get('color'), series_colors[p_idx % len(series_colors)])})
 
-    # ---- structures drawn at stationary points (separate CDXML files, merged in at the end)
+    # ---- structures drawn at stationary points (inline SMILES, conformer template, or CDXML file)
     structures = []
     for p in paths:
         for pt in p['points']:
             if pt['structure']:
                 from ..cdxml_compose import content_box, parse_cdxml
                 if isinstance(pt['structure'], Mapping):
-                    # A conformer template (chair, newman, haworth, fischer, norbornane, ...).
-                    from ..templates.conformers import build_conformer_cdxml
-                    pt['structure_text'] = build_conformer_cdxml(pt['structure'])
+                    pt['structure_side'] = pt['structure'].get('side') or pt['structure'].get('structure_side')
+                    pt['structure_text'] = _build_profile_structure_cdxml(pt['structure'])
                 else:
+                    pt['structure_side'] = None
                     pt['structure_text'] = Path(str(pt['structure'])).read_text(encoding='utf-8-sig')
                 root = parse_cdxml(pt['structure_text'])
                 box = content_box([child for page in root.findall('page') for child in page])
@@ -398,16 +535,20 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
 
     # ---- energy-difference arrows
     by_path = [{pt['id']: pt for pt in p['points']} for p in paths]
+    all_points = {pt['id']: pt for p in paths for pt in p['points']}
     arrow_report = []
     for a_idx, arrow in enumerate(spec.get('arrows') or []):
         p_idx = int(arrow.get('pathway', 0))
         if not 0 <= p_idx < len(paths):
             raise ValueError(f'arrow {a_idx + 1}: pathway {p_idx} does not exist')
         lookup = by_path[p_idx]
-        try:
-            src, dst = lookup[str(arrow['from'])], lookup[str(arrow['to'])]
-        except KeyError as exc:
-            raise ValueError(f'arrow {a_idx + 1}: no point {exc} in {paths[p_idx]["name"]}') from None
+        src_key, dst_key = str(arrow['from']), str(arrow['to'])
+        src = lookup.get(src_key) or all_points.get(src_key)
+        dst = lookup.get(dst_key) or all_points.get(dst_key)
+        if src is None:
+            raise ValueError(f'arrow {a_idx + 1}: no point {src_key!r} in {paths[p_idx]["name"]}')
+        if dst is None:
+            raise ValueError(f'arrow {a_idx + 1}: no point {dst_key!r} in {paths[p_idx]["name"]}')
         delta = dst['energy'] - src['energy']
         if abs(delta) < 1e-12:
             raise ValueError(f'arrow {a_idx + 1}: {src["id"]} and {dst["id"]} have the same energy')
@@ -455,6 +596,14 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
             for frac in (0.5, 0.7, 0.85, 0.3, 0.15):  # a hump is widest near its base
                 at = upper + (lower - upper) * frac
                 candidates += [((ax + 5.0, at), 'Left', 'middle'), ((ax - 5.0, at), 'Right', 'middle')]
+            # When two pathways share x (e.g. ΔΔG‡ between TS1 and TS1'), also allow clear
+            # positions just past the bar edges or above the upper bar so labels never hit connectors.
+            if abs(src['px'] - dst['px']) < 4.0:
+                mid_y = (upper + lower) / 2.0
+                for dx_off in (half + 8.0, -(half + 8.0), half + 18.0, -(half + 18.0)):
+                    align = 'Left' if dx_off > 0 else 'Right'
+                    candidates.append(((ax + dx_off, mid_y), align, 'middle'))
+                    candidates.append(((ax + dx_off, upper - 6.0), align, 'baseline'))
             _, clear = c.place(candidates, label, color=color)
             if not clear:
                 warnings.append(f'the label of arrow {a_idx + 1} ({plain(label)}) overlaps other ink')
@@ -513,18 +662,63 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
                                 'or move the point with "x"')
             pt['label_box'] = box
     for pt in structures:
-        # The structure continues away from the curve, beyond the species caption.
+        # Place each stationary-point structure cleanly away from curves, bars, arrows, and labels.
         width, height = pt['structure_size']
         box = pt.get('label_box') or (pt['px'], pt['py'] - 4.0, pt['px'], pt['py'] + 4.0)
-        above = (box[1] + box[3]) / 2 < pt['py']
-        cx = (box[0] + box[2]) / 2
-        if above:
-            target = (cx - width / 2, box[1] - 3.0 - height, cx + width / 2, box[1] - 3.0)
-            pt['structure_at'], pt['structure_anchor'] = (cx, box[1] - 6.0), 'bottom'
+        label_above = (box[1] + box[3]) / 2 < pt['py']
+        pref_side = pt.get('structure_side')
+        if pref_side == 'above':
+            side_order = ('above', 'below')
+        elif pref_side == 'below':
+            side_order = ('below', 'above')
         else:
-            target = (cx - width / 2, box[3] + 3.0, cx + width / 2, box[3] + 3.0 + height)
-            pt['structure_at'], pt['structure_anchor'] = (cx, box[3] + 6.0), 'top'
-        if any(a[0] < target[2] and target[0] < a[2] and a[1] < target[3] and target[1] < a[3] for a in c.obstacles):
+            side_order = ('above', 'below') if label_above else ('below', 'above')
+        cx0 = (box[0] + box[2]) / 2
+
+        def _cand(side_name: str, gap: float, dx: float = 0.0):
+            cx = cx0 + dx
+            if side_name == 'above':
+                ref_y = min(box[1], pt['py'] - 4.0) if label_above else (pt['py'] - 6.0)
+                tbox = (cx - width / 2, ref_y - gap - height, cx + width / 2, ref_y - gap)
+                return tbox, (cx, ref_y - gap - 3.0), 'bottom'
+            ref_y = max(box[3], pt['py'] + 4.0) if not label_above else (pt['py'] + 6.0)
+            tbox = (cx - width / 2, ref_y + gap, cx + width / 2, ref_y + gap + height)
+            return tbox, (cx, ref_y + gap + 3.0), 'top'
+
+        candidates = []
+        for s_name in side_order:
+            for gap in (4.0, 12.0, 22.0, 34.0):
+                candidates.append(_cand(s_name, gap, 0.0))
+        for s_name in side_order:
+            for dx in (-18.0, 18.0, -34.0, 34.0):
+                for gap in (6.0, 16.0):
+                    candidates.append(_cand(s_name, gap, dx))
+
+        def _overlap_area(tbox):
+            area = 0.0
+            for a in c.obstacles:
+                ox = min(a[2], tbox[2]) - max(a[0], tbox[0])
+                oy = min(a[3], tbox[3]) - max(a[1], tbox[1])
+                if ox > 0 and oy > 0:
+                    area += ox * oy
+            return area
+
+        chosen = None
+        best_score = (float('inf'), float('inf'))
+        for idx_c, cand in enumerate(candidates):
+            tbox = cand[0]
+            ov = _overlap_area(tbox)
+            # Prefer keeping structures inside the plot area (above the x-axis) unless forced.
+            below_axis = 1 if tbox[3] > plot_h - 2.0 else 0
+            score = (ov, below_axis, idx_c)
+            if score < best_score:
+                best_score = score
+                chosen = cand
+            if ov == 0.0 and below_axis == 0:
+                break
+
+        target, pt['structure_at'], pt['structure_anchor'] = chosen
+        if best_score[0] > 0.0:
             warnings.append(f'the structure of {pt["id"]} overlaps other ink; widen "step" or change "label_side"')
         c.block(target)
         c.see_box(target)

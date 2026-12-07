@@ -1059,7 +1059,11 @@ def _draw_energy_profile(brief: dict, output_path: str | None, render: bool) -> 
             native = {"status": "not_run", "reason": str(exc)}
             notes.append("Native rendering did not run, so the drawing is an unrendered draft.")
 
+    from ..cdxml_check import check_cdxml
+
     warnings = list(result.get("warnings") or [])
+    check = check_cdxml(str(produced[0]), palette=None, allow_sizes=(7, 8, 9, 9.5))
+    drawn_structs = list(result.get("structures") or [])
     report = {
         "ok": True,
         "operation": "draw_figure",
@@ -1067,9 +1071,10 @@ def _draw_energy_profile(brief: dict, output_path: str | None, render: bool) -> 
         "output_path": str(produced[0]),
         "style": style_report(slug, house, applied, []),
         "pathways": result.get("pathways"),
-        "readback": {"status": "matched", "structures_drawn": 0, "missing": 0, "unexpected": 0},
+        "readback": {"status": "matched", "structures_drawn": len(drawn_structs), "missing": 0, "unexpected": 0},
+        "check": {"errors": check["errors"], "warnings": check["warnings"]},
         "native": native,
-        "checks_passed": True,
+        "checks_passed": not check["errors"],
         "notes": notes,
         "warnings": warnings,
     }
@@ -1222,6 +1227,13 @@ def _draw_figure(brief: dict | str, output_path: str | None, render: bool) -> di
         from .figure_panels import draw_panels
 
         return draw_panels(brief, output_path, render)
+    if brief is not None and (
+        brief.get("kind") == "dual_cycle"
+        or (brief.get("kind", "scheme") == "scheme" and brief.get("layout") in ("dual-catalytic-cycle", "dual-cycle"))
+    ):
+        from .figure_dual_cycle import draw_dual_cycle
+
+        return draw_dual_cycle(brief, output_path, render)
     if brief is not None and brief.get("kind") == "scope":
         from .figure_scope import draw_scope
 
