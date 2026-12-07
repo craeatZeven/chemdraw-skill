@@ -369,10 +369,14 @@
 - **function**, line 832: `brief_house(brief: dict) -> HouseStyle | None` - The brief's house style, or None when ``style`` is a measurement preset or absent.
 - **function**, line 840: `brief_style(brief: dict) -> tuple[str, float]` - The brief's preset slug (a house style's base preset) and the factor from ACS geometry to it.
 - **function**, line 94: `charge_errors(brief: dict) -> list[str]` - charges: how charges are drawn, superscript (the default) or circled.
-- **function**, line 1079: `draw_figure(brief: dict | str, output_path: str | None = None, render: bool = False) -> dict` - Draw a reaction scheme from a brief and check it, in one call.
+- **function**, line 1084: `draw_figure(brief: dict | str, output_path: str | None = None, render: bool = False) -> dict` - Draw a reaction scheme from a brief and check it, in one call.
 - **function**, line 821: `style_preset_error(style: Any) -> str | None` - Error text for a brief ``style`` that is neither a built-in preset nor a house style, else None.
 - **function**, line 856: `style_report(slug: str, house: HouseStyle | None = None, applied: list[str] | None = None, skipped: list[str] | None = None) -> dict` - No public docstring in the audited version.
 - **function**, line 847: `styled(cdxml: Any, slug: str) -> Any` - Apply a preset to a document laid out at ACS geometry; ACS documents are unchanged.
+
+## `mcp_runtime.figure_dual_cycle`
+
+- **function**, line 285: `draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict` - Draw two coupled catalytic cycles side-by-side with central transfer/redox bridges.
 
 ## `mcp_runtime.figure_editing`
 
@@ -428,7 +432,7 @@
 
 ## `mcp_runtime.figure_panels`
 
-- **function**, line 363: `draw_panels(brief: dict, output_path: str | None, render: bool) -> dict` - Draw each panel with draw_figure, then arrange them (stacked or side_by_side) on one page.
+- **function**, line 654: `draw_panels(brief: dict, output_path: str | None, render: bool) -> dict` - Draw each panel with draw_figure, then arrange them (stacked or side_by_side) on one page.
 
 ## `mcp_runtime.figure_scope`
 

@@ -216,6 +216,24 @@ class DistributionTests(unittest.TestCase):
         # Thin re-export modules were removed; the toolkit package is imported directly.
         self.assertEqual(sorted(p.name for p in (SKILL / "scripts").glob("test_*.py")), [])
 
+    def test_drawing_guides_stay_modular_and_on_demand(self) -> None:
+        # Drawing references stay split into lean, task-scoped one-level modules routed directly
+        # from SKILL.md so agents inject only the module matching the current request.
+        skill_text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        modules = [
+            "scheme-drawing.md",
+            "draw-mechanism.md",
+            "draw-catalytic-cycles.md",
+            "draw-scope-and-tables.md",
+            "draw-panels-and-toc.md",
+        ]
+        for name in modules:
+            path = SKILL / "references" / name
+            self.assertTrue(path.is_file(), f"Missing modular drawing reference: {name}")
+            self.assertIn(f"references/{name}", skill_text, f"SKILL.md must route directly to {name}")
+            size_kb = path.stat().st_size / 1024.0
+            self.assertLessEqual(size_kb, 24.0, f"{name} is {size_kb:.1f} KB; keep modular guides <= 24 KB")
+
     def test_agent_names_only_appear_in_installation_documents(self) -> None:
         # The Skill is client-neutral; agents are named only where users pick an install target.
         brands = re.compile(r"\b(co" + r"dex|open" + r"ai|gemini|copilot|opencode)\b", re.IGNORECASE)
