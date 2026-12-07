@@ -287,3 +287,38 @@ def test_toc_graphical_abstract_preset_border_banner_and_auto_fit(tmp_path):
     assert len(rects) >= 1, "Expected TOC frame/banner rectangle"
 
 
+def test_table_header_abbreviate_creates_native_superatom_fragment(tmp_path):
+    """Table header `abbreviate` must contract substituents into native Fragment nodes."""
+    brief = {
+        "kind": "table",
+        "title": "Optimization with abbreviated ester",
+        "header": {
+            "substrates": [
+                {"smiles": "CCOC(=O)c1ccc(Br)cc1", "label": "1", "abbreviate": ["CO2Et"]},
+                {"text": "CF2HCO2K"},
+            ],
+            "products": [
+                {"smiles": "CCOC(=O)c1ccc(C(F)F)cc1", "label": "2", "abbreviate": ["CO2Et"]},
+            ],
+            "above": ["Fe(OTf)2 (15 mol%)"],
+            "below": ["DMSO, r.t., 12 h"],
+        },
+        "columns": [
+            {"key": "entry", "label": "Entry", "align": "center"},
+            {"key": "yld", "label": "Yield (%)", "align": "center"},
+        ],
+        "rows": [
+            {"entry": "1", "yld": "84"},
+        ],
+    }
+    rep = draw_figure(brief, output_path=str(tmp_path / "table_abbr.cdxml"))
+    assert rep["ok"] is True, rep.get("errors")
+    assert rep["checks_passed"] is True, rep.get("check")
+    root = _root(rep)
+    frag_nodes = [n for n in root.iter("n") if n.get("NodeType") == "Fragment"]
+    assert len(frag_nodes) >= 2, "Expected native Fragment superatom nodes for CO2Et in substrate & product"
+    frag_texts = ["".join(n.find("t").itertext()) for n in frag_nodes if n.find("t") is not None]
+    assert any("CO2Et" in t or "EtO2C" in t for t in frag_texts), f"Unexpected fragment labels: {frag_texts}"
+
+
+

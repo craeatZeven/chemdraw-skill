@@ -440,7 +440,7 @@
 
 ## `mcp_runtime.figure_table`
 
-- **function**, line 476: `draw_table(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a publication-grade optimization or screening table (``kind: "table"``).
+- **function**, line 477: `draw_table(brief: dict, output_path: str | None, render: bool) -> dict` - Draw a publication-grade optimization or screening table (``kind: "table"``).
 
 ## `mcp_runtime.figure_tools`
 

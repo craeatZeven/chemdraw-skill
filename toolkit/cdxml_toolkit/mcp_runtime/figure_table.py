@@ -27,6 +27,7 @@ from ..chemdraw.style_presets import style_preset, style_preset_as_manifest_styl
 from ..publication.caption_format import _wrap_caption
 from ..publication.house_styles import HouseStyle
 from ..publication.layout import (
+    _apply_header_styling,
     caption_runs,
     header_identities,
     header_objects,
@@ -647,10 +648,12 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
 
     drawn_header: list[dict[str, Any]] = []
     header_width = 0.0
+    header_contracts: dict[str, Any] = {}
     if header:
         h_scale = float(header.get("bond_scale") or 1.0)
         drawn_header, header_bottom, header_right, _ = header_objects(
-            {"header": header}, layout_style, margin, y, bond_scale=h_scale
+            {"header": header}, layout_style, margin, y, bond_scale=h_scale,
+            contracts_out=header_contracts,
         )
         header_width = header_right - margin
         y = header_bottom + size * 0.9
@@ -930,7 +933,7 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
                 "objects": objects,
             }
             manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
-            compose_chemical_figure(str(manifest_path), str(staged_cdxml))
+            compose_result = compose_chemical_figure(str(manifest_path), str(staged_cdxml))
 
             tree = ET.parse(staged_cdxml)
             root = tree.getroot()
@@ -941,6 +944,21 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
                     lsize = f"{min(max(bond / float(cap) / 0.716, 6.0), 14.0):.3g}"
                     root.set("LabelSize", lsize)
             page = root.find("page")
+            if page is not None and header:
+                obj_ids = (compose_result.get("metadata") or {}).get("object_ids") or {}
+                next_id = max(
+                    (int(el.get("id", "0")) for el in root.iter() if str(el.get("id", "")).isdigit()),
+                    default=0,
+                ) + 1
+                _apply_header_styling(
+                    page,
+                    obj_ids,
+                    header,
+                    root,
+                    next_id,
+                    key_prefix="header_",
+                    contracts=header_contracts,
+                )
             bbox = f"0 0 {page_w:g} {page_h:g}"
             root.set("BoundingBox", bbox)
             if page is not None:
