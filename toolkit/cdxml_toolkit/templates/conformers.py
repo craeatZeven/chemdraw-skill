@@ -260,6 +260,10 @@ def _build_fragment_and_cdxml(
         if display2:
             attrs.append(f'Display2="{display2}"')
 
+        double_pos = b.get("double_position")
+        if double_pos:
+            attrs.append(f'DoublePosition="{double_pos}"')
+
         crossing = b.get("crossing_bonds") or []
         if crossing:
             crossed_xml_ids = " ".join(str(bond_id_map[int(c)]) for c in crossing if int(c) in bond_id_map)
@@ -737,17 +741,23 @@ def zimmerman_traxler_ts(
         for p in (partial_bonds if partial_bonds is not None else [[2, 3], [3, 4], [5, 6]])
     }
 
+    atom_xy = {int(a["index"]): (float(a["x"]), float(a["y"])) for a in atoms}
+
     for bond in bonds:
         pair = tuple(sorted((int(bond["atom1"]), int(bond["atom2"]))))
         if pair in dash_pairs:
             bond["order"] = 1
             bond["display"] = "Dash"
             bond.pop("display2", None)
+            bond.pop("double_position", None)
         elif pair in partial_pairs:
             bond["order"] = 2
             bond["display2"] = "Dash"
+            bx, by = atom_xy[int(bond["atom1"])]
+            ex, ey = atom_xy[int(bond["atom2"])]
+            cross = (ex - bx) * (cy - by) - (ey - by) * (cx - bx)
+            bond["double_position"] = "Left" if cross > 0 else "Right"
 
-    atom_xy = {int(a["index"]): (float(a["x"]), float(a["y"])) for a in atoms}
     ring_bonds = [b for b in bonds if b.get("is_ring_bond")]
     sub_bonds = [b for b in bonds if not b.get("is_ring_bond")]
     for sb in sub_bonds:

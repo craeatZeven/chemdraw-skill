@@ -103,7 +103,19 @@ def test_zimmerman_traxler_ts_conformer_with_dashed_and_partial_bonds_and_moves(
     root = _root(rep)
     bonds = list(root.iter("b"))
     assert any(b.get("Display") == "Dash" for b in bonds), "Expected dashed forming/coordinating TS bonds"
-    assert any(b.get("Display2") == "Dash" for b in bonds), "Expected partial-double TS bonds (Display2='Dash')"
+    partial_bonds = [b for b in bonds if b.get("Display2") == "Dash"]
+    assert len(partial_bonds) == 3, f"Expected 3 partial-double TS bonds (Display2='Dash'), got {len(partial_bonds)}"
+    # Every partial-double bond on the concave chair TS must declare DoublePosition toward the
+    # ring interior (Right for flip=False, Left for flip=True) so ChemDraw never places a
+    # dashed line on the outside of the 6-membered ring.
+    assert [b.get("DoublePosition") for b in partial_bonds] == ["Right", "Right", "Right"]
+
+    flipped = build_conformer({"template": "zimmerman_traxler", "flip": True})
+    flipped_root = ET.fromstring(flipped["cdxml"])
+    flipped_partial = [b for b in flipped_root.iter("b") if b.get("Display2") == "Dash"]
+    assert len(flipped_partial) == 3
+    assert [b.get("DoublePosition") for b in flipped_partial] == ["Left", "Left", "Left"]
+
     curved_arrows = [a for a in root.iter("arrow") if a.get("AngularSize")]
     assert len(curved_arrows) == 3, f"Expected 3 concerted curved arrows on ZT TS, got {len(curved_arrows)}"
 
