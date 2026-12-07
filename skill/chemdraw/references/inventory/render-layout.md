@@ -112,9 +112,9 @@
 - **function**, line 745: `charge_style(style: str)` - No public docstring in the audited version.
 - **function**, line 1543: `has_explicit_angle_orientation(orientation: Any) -> bool` - True when ``orientation`` explicitly pins a bond angle or arbitrary rotation.
 - **function**, line 1534: `is_valid_orientation(orientation: Any) -> bool` - True when ``orientation`` is a valid dihedral name, bond-angle/rotate object, or 1-3 step list.
-- **function**, line 5186: `render(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> str` - Render a scheme and retain per-fragment output-derived validation receipts.
-- **function**, line 5216: `render_to_file(scheme: SchemeDescriptor, output_path: str, yaml_dir: Optional[str] = None) -> None` - Render and write to a file.
-- **function**, line 5174: `render_with(build) -> str` - Build page content with ``build(ids) -> inner_xml`` and wrap it like a rendered scheme.
+- **function**, line 5189: `render(scheme: SchemeDescriptor, yaml_dir: Optional[str] = None) -> str` - Render a scheme and retain per-fragment output-derived validation receipts.
+- **function**, line 5219: `render_to_file(scheme: SchemeDescriptor, output_path: str, yaml_dir: Optional[str] = None) -> None` - Render and write to a file.
+- **function**, line 5177: `render_with(build) -> str` - Build page content with ``build(ids) -> inner_xml`` and wrap it like a rendered scheme.
 - **class**, line 151: `ResolvedFragment` - A structure that has been resolved to atom/bond data + XML.
 - **class**, line 166: `ResolvedStep` - A step with all structures resolved and laid out.
 
