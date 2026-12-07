@@ -119,6 +119,68 @@ def test_zimmerman_traxler_ts_conformer_with_dashed_and_partial_bonds_and_moves(
     curved_arrows = [a for a in root.iter("arrow") if a.get("AngularSize")]
     assert len(curved_arrows) == 3, f"Expected 3 concerted curved arrows on ZT TS, got {len(curved_arrows)}"
 
+    # Every curved arrow must have a legible chord (no collapsed 4 pt comma in the acute Li-O2-C3 corner)
+    # and must never cross any partial-double bond's interior dashed line.
+    import math
+    from cdxml_toolkit.mcp_runtime.figure_mechanism import _bond_stroke_profile, _segment_distance
+
+    node_xy = {}
+    for n in root.iter("n"):
+        if n.get("id") and n.get("p"):
+            parts = n.get("p").split()
+            node_xy[n.get("id")] = (float(parts[0]), float(parts[1]))
+
+    partial_rails = []
+    for pb in partial_bonds:
+        pa, pc = node_xy[pb.get("B")], node_xy[pb.get("E")]
+        prof = _bond_stroke_profile(pa, pc, 2, pb.get("DoublePosition"))
+        partial_rails.extend(prof["rails"])
+        partial_rails.append((pa, pc))
+
+    for arr in curved_arrows:
+        hx, hy = map(float, arr.get("Head3D").split()[:2])
+        tx, ty = map(float, arr.get("Tail3D").split()[:2])
+        cx_a, cy_a = map(float, arr.get("Center3D").split()[:2])
+        mx_a, my_a = map(float, arr.get("MajorAxisEnd3D").split()[:2])
+        chord = math.hypot(hx - tx, hy - ty)
+        assert chord >= 7.0, f"Curved arrow collapsed to tiny chord {chord:.2f} pt"
+
+        r = math.hypot(mx_a - cx_a, my_a - cy_a)
+        ang_deg = float(arr.get("AngularSize"))
+        a0 = math.atan2(-(ty - cy_a), tx - cx_a)
+        sweep = math.radians(ang_deg)
+        pts = [
+            (cx_a + r * math.cos(a0 + sweep * k / 24), cy_a - r * math.sin(a0 + sweep * k / 24))
+            for k in range(25)
+        ]
+        # Interior body of each curved arrow must not slice across any partial-double rail
+        for p, q in zip(pts[2:-2], pts[3:-1]):
+            for ra, rb in partial_rails:
+                assert _segment_distance(p, q, ra, rb) > 0.5, (
+                    f"Curved arrow body slices partial-double bond/dashed rail ({ra}..{rb})"
+                )
+
+    # Explicit move.side option: accepts outside/inside/auto and rejects invalid values
+    bad_side = {
+        **brief,
+        "steps": [{
+            **brief["steps"][0],
+            "moves": [{**brief["steps"][0]["moves"][0], "side": "diagonal"}],
+        }],
+    }
+    bad_rep = draw_figure(bad_side, output_path=str(tmp_path / "bad_side.cdxml"))
+    assert bad_rep["ok"] is False
+
+    out_side = {
+        **brief,
+        "steps": [{
+            **brief["steps"][0],
+            "moves": [{**m, "side": "outside"} for m in brief["steps"][0]["moves"]],
+        }],
+    }
+    out_rep = draw_figure(out_side, output_path=str(tmp_path / "zt_outside.cdxml"))
+    assert out_rep["ok"] is True, out_rep.get("errors")
+
 
 def test_electrochemical_divided_cell_source_label_legend_color_and_multi_events(tmp_path):
     brief = {

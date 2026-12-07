@@ -68,7 +68,8 @@ STEP_KEYS = {
     "substrates", "hover_substrates", "products", "above", "below", "yield", "arrow", "moves",
     "ts_bracket", "direction", "above_arc", "side_arc", "cross_eq", "pill",
 }
-MOVE_KEYS = {"from", "to", "electrons", "color"}
+MOVE_KEYS = {"from", "to", "electrons", "color", "side"}
+MOVE_SIDES = ("auto", "outside", "inside")
 END_KEYS = {"species", "atom", "bond"}
 MECH_ARROWS = ("solid", "reversible", "resonance")
 MECH_WRAPS = ("repeat", "serpentine")
@@ -572,6 +573,8 @@ def _move_errors(number: int, index: int, move: Any, substrates: list[str], ids:
         errors.append(f"{where}: electrons must be 1 or 2.")
     if "color" in move and not (isinstance(move["color"], str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", move["color"])):
         errors.append(f"{where}: color must be a hex colour like #2E7D32.")
+    if move.get("side") not in (None, *MOVE_SIDES):
+        errors.append(f"{where}: side must be one of {list(MOVE_SIDES)}.")
     for side in ("from", "to"):
         errors += _end_errors(f"{where} {side}", move.get(side), ids)
         end = move.get(side)
@@ -2386,6 +2389,10 @@ def _bond_stroke_profile(
     ux, uy = _unit(pb[0] - pa[0], pb[1] - pa[1])
     nlx, nly = uy, -ux
     d = max(0.18 * blen, 2.4)
+    # In-ring / conformer bonds with explicit DoublePosition use ChemDraw's document BondSpacing
+    # (~2.6-3.1 pt) even when a TS conformer uses 26 pt bonds; acyclic stretched bonds keep 0.18*blen.
+    if double_pos in ("Left", "Right"):
+        d = min(d, 0.18 * ACS_BOND_LENGTH + 0.4)
     trim = min(0.15 * blen, 2.6)
     qa = (pa[0] + ux * trim, pa[1] + uy * trim)
     qb = (pb[0] - ux * trim, pb[1] - uy * trim)
@@ -2409,12 +2416,14 @@ def _bond_stroke_profile(
             "n_left": (nlx, nly), "left_ext": 0.5 * d, "right_ext": 0.5 * d, "d": d, "order": 2,
             "rails": [_rail(-0.5 * d), _rail(0.5 * d)],
         }
-    if double_pos == "Left":
+    # CDXML DoublePosition is defined in y-up math coordinates: in y-down screen space,
+    # "Right" draws the second bond along +n_left (screen-left) and "Left" along -n_left.
+    if double_pos == "Right":
         return {
             "n_left": (nlx, nly), "left_ext": d, "right_ext": 0.0, "d": d, "order": 2,
             "rails": [_rail(d)],
         }
-    if double_pos == "Right":
+    if double_pos == "Left":
         return {
             "n_left": (nlx, nly), "left_ext": 0.0, "right_ext": d, "d": d, "order": 2,
             "rails": [_rail(-d)],
@@ -2446,20 +2455,32 @@ def _offset_point_from_bond(
     chord_normal: tuple[float, float],
     profile: dict | None,
     clearance: float,
+    *,
+    use_chord_normal: bool = False,
 ) -> tuple[float, float]:
     """Offset a bond-midpoint endpoint along the bond's OWN normal outside its outermost rendered
-    stroke on the side facing ``other_pt`` (falling back to ``chord_normal`` when parallel)."""
+    stroke on the side facing ``other_pt`` (or along ``chord_normal`` when ``use_chord_normal`` is
+    True, enabling clean outer-face departure/arrival around acute vertices or interior pi rails)."""
     if profile is None:
         return (pt[0] + chord_normal[0] * clearance, pt[1] + chord_normal[1] * clearance)
     nlx, nly = profile["n_left"]
-    vx, vy = other_pt[0] - pt[0], other_pt[1] - pt[1]
-    vlen = math.hypot(vx, vy) or 1.0
-    dot_other = (vx * nlx + vy * nly) / vlen
-    if abs(dot_other) > 0.22:
-        s_dir = 1.0 if dot_other > 0.0 else -1.0
-    else:
+    if use_chord_normal:
         dot_cn = chord_normal[0] * nlx + chord_normal[1] * nly
-        s_dir = 1.0 if dot_cn >= 0.0 else -1.0
+        if abs(dot_cn) > 0.15:
+            s_dir = 1.0 if dot_cn >= 0.0 else -1.0
+        else:
+            vx, vy = other_pt[0] - pt[0], other_pt[1] - pt[1]
+            vlen = math.hypot(vx, vy) or 1.0
+            s_dir = 1.0 if ((vx * nlx + vy * nly) / vlen) >= 0.0 else -1.0
+    else:
+        vx, vy = other_pt[0] - pt[0], other_pt[1] - pt[1]
+        vlen = math.hypot(vx, vy) or 1.0
+        dot_other = (vx * nlx + vy * nly) / vlen
+        if abs(dot_other) > 0.22:
+            s_dir = 1.0 if dot_other > 0.0 else -1.0
+        else:
+            dot_cn = chord_normal[0] * nlx + chord_normal[1] * nly
+            s_dir = 1.0 if dot_cn >= 0.0 else -1.0
     ext = profile["left_ext"] if s_dir > 0.0 else profile["right_ext"]
     off = ext + clearance
     return (pt[0] + s_dir * nlx * off, pt[1] + s_dir * nly * off)
@@ -2477,6 +2498,7 @@ def _arc(
     to_bond_offset: bool = False,
     from_bond_profile: dict | None = None,
     to_bond_profile: dict | None = None,
+    use_chord_normal: bool = False,
 ) -> dict:
     """A circular arc from ``src`` to ``dst`` that bulges to ``side`` of the chord.
 
@@ -2490,11 +2512,11 @@ def _arc(
     src_clear = 2.20 if (from_bond_profile and from_bond_profile.get("order", 1) >= 2) else 1.55
     dst_clear = 2.20 if (to_bond_profile and to_bond_profile.get("order", 1) >= 2) else 1.60
     eff_src = (
-        _offset_point_from_bond(src, dst, (nx, ny), from_bond_profile, src_clear)
+        _offset_point_from_bond(src, dst, (nx, ny), from_bond_profile, src_clear, use_chord_normal=use_chord_normal)
         if from_bond_offset else src
     )
     eff_dst = (
-        _offset_point_from_bond(dst, src, (nx, ny), to_bond_profile, dst_clear)
+        _offset_point_from_bond(dst, src, (nx, ny), to_bond_profile, dst_clear, use_chord_normal=use_chord_normal)
         if to_bond_offset else dst
     )
     chord = max(math.dist(eff_src, eff_dst), 1.0)
@@ -2829,6 +2851,20 @@ def _endpoint_bond_hits(points, bonds: list[dict], moved_bonds: set) -> int:
     return hits
 
 
+def _moved_bond_self_crossings(points, bonds: list[dict], moved_bonds: set) -> int:
+    """Count if an arrow's interior body slices back across its own source/target bond or pi-rail."""
+    if not moved_bonds or len(points) < 5:
+        return 0
+    hits = 0
+    interior = points[2:-2]
+    for bond in bonds:
+        if bond["key"] not in moved_bonds:
+            continue
+        if any(_segment_distance(p, q, bond["a"], bond["b"]) < 0.85 for p, q in zip(interior, interior[1:])):
+            hits += 1
+    return hits
+
+
 def _choose_arc(
     src,
     src_r: float,
@@ -2854,6 +2890,7 @@ def _choose_arc(
     short_hook_other_key: tuple[int, int] | None = None,
     charge_spots: list[tuple[float, float]] = (),
     from_lone_pair: bool = False,
+    move_side: str | None = None,
 ) -> dict:
     """Select the cleanest curved arrow using a weighted cost over text boxes, bonds, atoms,
     other arrows, endpoint tangents, radial arrival alignment, endpoint-bond/own-label clearance,
@@ -2900,6 +2937,13 @@ def _choose_arc(
                     from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
                     from_bond_profile=from_bond_profile, to_bond_profile=to_bond_profile,
                 ), 0.0)]
+                if from_is_bond or to_is_bond:
+                    cand_arcs.append((_arc(
+                        src, eff_src_r, dst, dst_r, side, scale * bulge,
+                        from_bond_offset=from_is_bond, to_bond_offset=to_is_bond,
+                        from_bond_profile=from_bond_profile, to_bond_profile=to_bond_profile,
+                        use_chord_normal=True,
+                    ), 2.0))
                 if not to_is_bond and dst_r == CARBON_STANDOFF:
                     cand_arcs.append((_arc(
                         src, eff_src_r, dst, dst_r + 1.8, side, scale * bulge,
@@ -2927,6 +2971,7 @@ def _choose_arc(
                     points, chem_bonds, skip, moved_bonds=moved_bonds, endpoint_pts=ep_pts,
                     incident_crossing_only=True,
                 ))
+                n_self_cross = _moved_bond_self_crossings(points, chem_bonds, m_bonds) if short_hook is None else 0
                 n_bond_all = len(_bond_hits(points, chem_bonds, skip, moved_bonds=moved_bonds, endpoint_pts=ep_pts))
                 n_bond_graze = max(0, n_bond_all - n_bond_cross)
                 n_rarrow_cross = len(_bond_hits(
@@ -2961,13 +3006,27 @@ def _choose_arc(
                             db_angle_pen += 65.0
                 sweep_deg = abs(math.degrees(arc["sweep"]))
                 arc_len = arc["radius"] * abs(arc["sweep"])
+                eff_chord = math.dist(points[0], points[-1]) if len(points) >= 2 else 0.0
+                cramped_pen = 0.0
+                if short_hook is None and eff_chord < 7.0:
+                    cramped_pen += 90.0 * (7.0 - eff_chord) / 7.0 + (60.0 if eff_chord < 5.5 else 0.0)
                 mid = points[SAMPLES // 2]
+                side_pen = 0.0
                 if centre is not None:
-                    pref = -math.hypot(mid[0] - centre[0], mid[1] - centre[1])
+                    d_mid = math.hypot(mid[0] - centre[0], mid[1] - centre[1])
+                    pref = -d_mid
+                    if move_side in ("outside", "inside"):
+                        chord_mid = ((src[0] + dst[0]) / 2.0, (src[1] + dst[1]) / 2.0)
+                        d_chord = math.hypot(chord_mid[0] - centre[0], chord_mid[1] - centre[1])
+                        if move_side == "outside" and d_mid <= d_chord + 0.5:
+                            side_pen = 180.0
+                        elif move_side == "inside" and d_mid >= d_chord - 0.5:
+                            side_pen = 180.0
                 else:
                     pref = mid[1]
                 cost = (
                     240.0 * n_bond_cross
+                    + 240.0 * n_self_cross
                     + 190.0 * n_box
                     + 180.0 * arrow_hits
                     + 140.0 * n_own_box
@@ -2979,6 +3038,8 @@ def _choose_arc(
                     + 20.0 * n_tan
                     + arrival_cost
                     + db_angle_pen
+                    + cramped_pen
+                    + side_pen
                     + extra_pen
                     + (60.0 if sweep_deg > 175.0 else 0.0)
                     + (250.0 if sweep_deg > 195.0 else 0.0)
@@ -3034,7 +3095,9 @@ def _row_bonds(row: list[dict], y_arrow: float = 0.0) -> list[dict]:
                 rs = ring_sides.get((u_b, v_b))
                 if rs is not None and i > j:
                     rs = -rs
-                prof = _bond_stroke_profile(pa, pb, order, bond.get("double_pos"), in_ring_side=rs)
+                prof = _bond_stroke_profile(
+                    pa, pb, order, bond.get("double_pos") or bond.get("double_position"), in_ring_side=rs
+                )
                 for ra, rb in prof["rails"]:
                     found.append({
                         "key": bkey,
@@ -3176,6 +3239,29 @@ def _row_curves(
             skip = src_keys | dst_keys
             from_is_bond = m_from.get("bond") is not None
             to_is_bond = m_to.get("bond") is not None
+            # For two long bonds meeting at a sharp acute vertex (< ~68 deg, e.g. Li-O-C in a chair TS),
+            # shifting anchors slightly past the midpoint away from the shared vertex prevents the
+            # bond-normal offsets from collapsing the chord to a tiny 4 pt hook.
+            if src_inst is dst_inst and from_is_bond and to_is_bond:
+                f_pair, t_pair = list(m_from["bond"]), list(m_to["bond"])
+                shared_v = set(f_pair) & set(t_pair)
+                if len(shared_v) == 1:
+                    v_idx = next(iter(shared_v))
+                    o1 = f_pair[1] if f_pair[0] == v_idx else f_pair[0]
+                    o2 = t_pair[1] if t_pair[0] == v_idx else t_pair[0]
+                    atoms_s = src_inst.frag.atoms
+                    pv = (atoms_s[v_idx]["x"], atoms_s[v_idx]["y"])
+                    p1 = (atoms_s[o1]["x"], atoms_s[o1]["y"])
+                    p2 = (atoms_s[o2]["x"], atoms_s[o2]["y"])
+                    l1, l2 = math.dist(pv, p1), math.dist(pv, p2)
+                    if l1 >= 18.0 and l2 >= 18.0:
+                        u1 = ((p1[0] - pv[0]) / l1, (p1[1] - pv[1]) / l1)
+                        u2 = ((p2[0] - pv[0]) / l2, (p2[1] - pv[1]) / l2)
+                        if u1[0] * u2[0] + u1[1] * u2[1] > 0.375:
+                            sx = pv[0] + 0.64 * (p1[0] - pv[0])
+                            sy = pv[1] + 0.64 * (p1[1] - pv[1])
+                            tx = pv[0] + 0.64 * (p2[0] - pv[0])
+                            ty = pv[1] + 0.64 * (p2[1] - pv[1])
             from_lp = (
                 not from_is_bond
                 and m_from.get("atom") is not None
@@ -3196,7 +3282,7 @@ def _row_curves(
                             (atoms_b[bu]["x"], atoms_b[bu]["y"]),
                             (atoms_b[bv]["x"], atoms_b[bv]["y"]),
                             int(bd.get("order", 1)),
-                            bd.get("double_pos"),
+                            bd.get("double_pos") or bd.get("double_position"),
                             in_ring_side=rs,
                         )
                 return None
@@ -3266,6 +3352,7 @@ def _row_curves(
                 short_hook_other_key=short_hook_other_key,
                 charge_spots=charges_by_row[row],
                 from_lone_pair=from_lp,
+                move_side=move.get("side"),
             )
             curves[row].append({
                 "step": number, "move": index, "electrons": elec, "dst_keys": dst_keys,
