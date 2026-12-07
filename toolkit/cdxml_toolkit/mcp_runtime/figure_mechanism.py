@@ -2389,10 +2389,6 @@ def _bond_stroke_profile(
     ux, uy = _unit(pb[0] - pa[0], pb[1] - pa[1])
     nlx, nly = uy, -ux
     d = max(0.18 * blen, 2.4)
-    # In-ring / conformer bonds with explicit DoublePosition use ChemDraw's document BondSpacing
-    # (~2.6-3.1 pt) even when a TS conformer uses 26 pt bonds; acyclic stretched bonds keep 0.18*blen.
-    if double_pos in ("Left", "Right"):
-        d = min(d, 0.18 * ACS_BOND_LENGTH + 0.4)
     trim = min(0.15 * blen, 2.6)
     qa = (pa[0] + ux * trim, pa[1] + uy * trim)
     qb = (pb[0] - ux * trim, pb[1] - uy * trim)

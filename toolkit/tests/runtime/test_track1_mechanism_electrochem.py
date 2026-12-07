@@ -143,7 +143,7 @@ def test_zimmerman_traxler_ts_conformer_with_dashed_and_partial_bonds_and_moves(
         cx_a, cy_a = map(float, arr.get("Center3D").split()[:2])
         mx_a, my_a = map(float, arr.get("MajorAxisEnd3D").split()[:2])
         chord = math.hypot(hx - tx, hy - ty)
-        assert chord >= 7.0, f"Curved arrow collapsed to tiny chord {chord:.2f} pt"
+        assert chord >= 9.0, f"Curved arrow collapsed to tiny chord {chord:.2f} pt"
 
         r = math.hypot(mx_a - cx_a, my_a - cy_a)
         ang_deg = float(arr.get("AngularSize"))
@@ -153,11 +153,12 @@ def test_zimmerman_traxler_ts_conformer_with_dashed_and_partial_bonds_and_moves(
             (cx_a + r * math.cos(a0 + sweep * k / 24), cy_a - r * math.sin(a0 + sweep * k / 24))
             for k in range(25)
         ]
-        # Interior body of each curved arrow must not slice across any partial-double rail
-        for p, q in zip(pts[2:-2], pts[3:-1]):
+        # Every segment of each curved arrow (tail to tip) must keep >= 1.2 pt air gap from
+        # every partial-double solid bond and its true 0.18*L ChemDraw interior dashed rail.
+        for p, q in zip(pts, pts[1:]):
             for ra, rb in partial_rails:
-                assert _segment_distance(p, q, ra, rb) > 0.5, (
-                    f"Curved arrow body slices partial-double bond/dashed rail ({ra}..{rb})"
+                assert _segment_distance(p, q, ra, rb) >= 1.2, (
+                    f"Curved arrow touches/crosses partial-double bond/dashed rail ({ra}..{rb})"
                 )
 
     # Explicit move.side option: accepts outside/inside/auto and rejects invalid values

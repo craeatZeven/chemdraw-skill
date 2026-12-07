@@ -632,11 +632,12 @@ def zimmerman_traxler_ts(
     """
     L = float(bond_length)
     sign_y = -1.0 if flip else 1.0
-    # Open chair TS angles (-65 deg / +-15 deg) give generous vertical separation between
-    # C4-eq and C5-eq substituents and clean interior/exterior clearance for concerted arrows.
-    u = (L * math.cos(math.radians(-65.0)), sign_y * L * math.sin(math.radians(-65.0)))
-    v = (L * math.cos(math.radians(165.0)), sign_y * L * math.sin(math.radians(165.0)))
-    w = (L * math.cos(math.radians(-165.0)), sign_y * L * math.sin(math.radians(-165.0)))
+    # Open chair TS angles (-73 deg / +-10 deg) keep the authentic 3D chair silhouette while
+    # giving enough interior waist clearance between the 0.18*L partial-double dashed rails
+    # and clean corner room for concerted curved arrows without overlaps.
+    u = (L * math.cos(math.radians(-73.0)), sign_y * L * math.sin(math.radians(-73.0)))
+    v = (L * math.cos(math.radians(170.0)), sign_y * L * math.sin(math.radians(170.0)))
+    w = (L * math.cos(math.radians(-170.0)), sign_y * L * math.sin(math.radians(-170.0)))
 
     p1 = (cx - 0.5 * (u[0] + v[0] + w[0]), cy - 0.5 * (u[1] + v[1] + w[1]))
     p2 = (p1[0] + u[0], p1[1] + u[1])
