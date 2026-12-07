@@ -17,12 +17,13 @@ from typing import Any
 from . import artifact_safety, figure_house
 
 DUAL_CYCLE_KEYS = {
-    "kind", "title", "cycles", "bridges", "bridge_gap", "coupling", "legend", "style", "charges",
+    "kind", "title", "cycles", "bridges", "bridge_gap", "coupling", "variant", "legend", "style", "charges",
     "label_face", "max_width",
 }
 BRIDGE_KEYS = {"from_cycle", "to_cycle", "y_fraction", "label", "sublabel", "arrow", "color", "pill", "pill_style"}
 BRIDGE_ARROWS = ("solid", "dashed", "reversible", "none")
 COUPLING_MODES = ("bridge", "tangent")
+DUAL_CYCLE_VARIANTS = ("tangent_badge", "bridge_corridor", "stacked_vertical")
 PILL_STYLES = ("pastel", "solid")
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -54,6 +55,8 @@ def _validate(brief: dict) -> list[str]:
         errors.append(style_err)
     if brief.get("coupling", "bridge") not in COUPLING_MODES:
         errors.append(f"coupling must be one of {list(COUPLING_MODES)}.")
+    if brief.get("variant") is not None and brief.get("variant") not in DUAL_CYCLE_VARIANTS:
+        errors.append(f"variant must be one of {list(DUAL_CYCLE_VARIANTS)}.")
     cycles = brief.get("cycles")
     if not isinstance(cycles, list) or len(cycles) != 2:
         errors.append("cycles must be a list of exactly 2 catalytic cycle briefs [left_cycle, right_cycle].")
@@ -302,6 +305,118 @@ def _build_bridges_cdxml(
     return _wrap_cdxml_doc(elements, colors)
 
 
+def _build_vertical_bridges_cdxml(
+    x_center: float,
+    y_top: float,
+    y_bottom: float,
+    bridges: list[dict],
+) -> str:
+    """Build vertical transfer arrows/badges between Cycle 0 (top) and Cycle 1 (bottom)."""
+    from ..text_formatting import build_formatted_s_xml, normalize_condition_text
+    from ..publication.layout import style_settings, text_width
+
+    style = style_settings({})
+    colors: list[tuple[float, float, float]] = [
+        (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0),
+        (0.0, 1.0, 0.0), (0.0, 1.0, 1.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0),
+    ]
+    color_idx: dict[str, int] = {"#000000": 0, "#FFFFFF": 2}
+
+    def _cid(hex_col: str | None) -> int:
+        if not hex_col:
+            return 0
+        key = hex_col.upper()
+        if key not in color_idx:
+            colors.append(_hex_to_rgb(key))
+            color_idx[key] = len(colors) + 1
+        return color_idx[key]
+
+    nid = 5500
+
+    def _id() -> str:
+        nonlocal nid
+        nid += 1
+        return str(nid)
+
+    elements: list[str] = []
+    n_b = len(bridges)
+    spread = 76.0
+    xs = [x_center] if n_b == 1 else [x_center - spread * (n_b - 1) / 2.0 + spread * i for i in range(n_b)]
+    mid_y = (y_top + y_bottom) / 2.0
+
+    for idx, br in enumerate(bridges):
+        bx = xs[idx]
+        fc = int(br.get("from_cycle", 0))
+        tc = int(br.get("to_cycle", 1))
+        col_hex = br.get("color")
+        c_idx = _cid(col_hex)
+        pill = br.get("pill")
+        pill_style = str(br.get("pill_style") or "pastel")
+        arrow_kind = br.get("arrow") or "solid"
+        ay1, ay2 = (y_top, y_bottom) if fc < tc else (y_bottom, y_top)
+        y_lo, y_hi = min(ay1, ay2), max(ay1, ay2)
+
+        if arrow_kind == "reversible":
+            dx = 1.6
+            elements.append(
+                f'<arrow id="{_id()}" BoundingBox="{bx - dx - 2:.2f} {y_lo:.2f} {bx - dx + 2:.2f} {y_hi:.2f}" '
+                f'Z="{_id()}" color="{c_idx}" FillType="None" ArrowheadHead="HalfLeft" ArrowheadType="Solid" '
+                f'HeadSize="900" ArrowheadCenterSize="788" ArrowheadWidth="225" '
+                f'Head3D="{bx - dx:.2f} {y_hi:.2f} 0" Tail3D="{bx - dx:.2f} {y_lo:.2f} 0" LineWidth="0.60" />'
+            )
+            elements.append(
+                f'<arrow id="{_id()}" BoundingBox="{bx + dx - 2:.2f} {y_lo:.2f} {bx + dx + 2:.2f} {y_hi:.2f}" '
+                f'Z="{_id()}" color="{c_idx}" FillType="None" ArrowheadHead="HalfLeft" ArrowheadType="Solid" '
+                f'HeadSize="900" ArrowheadCenterSize="788" ArrowheadWidth="225" '
+                f'Head3D="{bx + dx:.2f} {y_lo:.2f} 0" Tail3D="{bx + dx:.2f} {y_hi:.2f} 0" LineWidth="0.60" />'
+            )
+        elif arrow_kind != "none":
+            ltype = ' LineType="Dashed"' if arrow_kind == "dashed" else ""
+            elements.append(
+                f'<arrow id="{_id()}" BoundingBox="{bx - 3.0:.2f} {y_lo:.2f} {bx + 3.0:.2f} {y_hi:.2f}" '
+                f'Z="{_id()}" color="{c_idx}" FillType="None"{ltype} ArrowheadHead="Full" ArrowheadType="Solid" '
+                f'HeadSize="950" ArrowheadCenterSize="831" ArrowheadWidth="238" '
+                f'Head3D="{bx:.2f} {ay2:.2f} 0" Tail3D="{bx:.2f} {ay1:.2f} 0" LineWidth="0.60" />'
+            )
+
+        lbl = br.get("label")
+        if lbl:
+            norm_lbl = normalize_condition_text(str(lbl))
+            lw = text_width(norm_lbl, style, bold=True)
+            lx = bx if arrow_kind == "none" else (bx + lw / 2.0 + (12.0 if pill else 8.0))
+            ly = mid_y + 3.2
+            text_color_idx = c_idx
+            if pill:
+                if pill_style == "solid":
+                    fill_hex = pill if isinstance(pill, str) else (col_hex or "#1A1A1A")
+                    text_color_idx = 2
+                else:
+                    fill_hex = pill if isinstance(pill, str) else _soft_tint(col_hex or "#1F4E9E", 0.86)
+                f_idx = _cid(fill_hex)
+                px1 = lx - lw / 2.0 - 5.5
+                px2 = lx + lw / 2.0 + 5.5
+                py1 = ly - 9.8
+                py2 = ly + 3.2
+                elements.append(
+                    f'<graphic id="{_id()}" BoundingBox="{px2:.2f} {py2:.2f} {px1:.2f} {py1:.2f}" '
+                    f'Z="{_id()}" color="{f_idx}" GraphicType="Rectangle" '
+                    f'RectangleType="RoundEdge Filled" CornerRadius="350" LineWidth="0.60" '
+                    f'Center3D="{(px1 + px2) / 2:.2f} {(py1 + py2) / 2:.2f} 0" '
+                    f'MajorAxisEnd3D="{px2:.2f} {(py1 + py2) / 2:.2f} 0" '
+                    f'MinorAxisEnd3D="{(px1 + px2) / 2:.2f} {py2:.2f} 0" />'
+                )
+            runs_xml = build_formatted_s_xml(norm_lbl, font="3", size="9.5", color=str(text_color_idx))
+            runs_xml = re.sub(r'face="(\d+)"', lambda m: f'face="{int(m.group(1)) | 1}"', runs_xml)
+            elements.append(
+                f'<t id="{_id()}" p="{lx:.2f} {ly:.2f}" '
+                f'BoundingBox="{lx - lw / 2:.2f} {ly - 8.5:.2f} {lx + lw / 2:.2f} {ly + 1.8:.2f}" '
+                f'Z="{_id()}" CaptionJustification="Center" Justification="Center" InterpretChemically="no">'
+                f'{runs_xml}</t>'
+            )
+
+    return _wrap_cdxml_doc(elements, colors)
+
+
 def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
     """Draw two coupled catalytic cycles side-by-side with central transfer/redox bridges."""
     from ..cdxml_check import check_cdxml
@@ -315,7 +430,14 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
         return _failure(errors, kind="dual_cycle")
 
     bridges = list(brief.get("bridges") or [])
-    coupling = str(brief.get("coupling") or "bridge")
+    variant = brief.get("variant")
+    if brief.get("coupling") is not None:
+        coupling = str(brief["coupling"])
+    elif variant == "tangent_badge":
+        coupling = "tangent"
+    else:
+        coupling = "bridge"
+
     style = style_settings({})
     max_lbl_w = 0.0
     for br in bridges:
@@ -324,10 +446,14 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
                 max_lbl_w = max(max_lbl_w, text_width(normalize_condition_text(str(br[key])), style, bold=(key == "label")))
     if brief.get("bridge_gap") is not None:
         bridge_gap = float(brief["bridge_gap"])
+    elif variant == "stacked_vertical":
+        bridge_gap = 46.0
+    elif variant == "tangent_badge":
+        bridge_gap = 10.0  # tight kiss so the solid badge sits cleanly across the facing tangent arcs
     elif coupling == "tangent":
-        bridge_gap = max(24.0, max_lbl_w + 18.0)
+        bridge_gap = max(18.0, max_lbl_w + 12.0)
     else:
-        bridge_gap = max(68.0, max_lbl_w + 34.0)
+        bridge_gap = max(56.0, max_lbl_w + 26.0)
 
     cycle_reports: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="dual-cycle-") as scratch:
@@ -338,6 +464,10 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
             inner = dict(raw_cyc)
             inner["kind"] = "scheme"
             inner.setdefault("layout", "catalytic-cycle")
+            inner.setdefault("compact", True)
+            if variant == "tangent_badge" and idx == 1:
+                inner.setdefault("direction", "ccw")
+                inner.setdefault("start_angle", -36)
             for inherited in ("style", "charges", "label_face"):
                 if brief.get(inherited) is not None:
                     inner.setdefault(inherited, brief[inherited])
@@ -379,7 +509,29 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
                 return ax1, ay1, ax2, ay2, el_boxes
             return 0.0, 0.0, bx2 - bx1, by2 - by1, el_boxes
 
-        if coupling == "tangent":
+        if variant == "stacked_vertical":
+            total_w = max(w0, w1)
+            x0 = (total_w - w0) / 2.0
+            x1 = (total_w - w1) / 2.0
+            y0 = 0.0
+            y1 = h0 + bridge_gap
+            total_h = y1 + h1
+            parts = [
+                {"file": str(cycle_paths[0]), "at": [x0, y0], "anchor": "top-left"},
+                {"file": str(cycle_paths[1]), "at": [x1, y1], "anchor": "top-left"},
+            ]
+            if bridges:
+                br_cdxml = _build_vertical_bridges_cdxml(
+                    x_center=total_w / 2.0,
+                    y_top=h0 + 4.0,
+                    y_bottom=y1 - 4.0,
+                    bridges=bridges,
+                )
+                br_path = work / "bridges.cdxml"
+                br_path.write_text(br_cdxml, encoding="utf-8")
+                br_box = content_box(list(parse_cdxml(str(br_path)).find("page")))
+                parts.append({"file": str(br_path), "at": [br_box[0], br_box[1]], "anchor": "top-left"})
+        elif coupling == "tangent":
             a0x1, a0y1, a0x2, a0y2, boxes0 = _ring_x_and_y(cycle_paths[0])
             a1x1, a1y1, a1x2, a1y2, boxes1 = _ring_x_and_y(cycle_paths[1])
             # Vertically align the centers of the two ring circles
@@ -394,16 +546,33 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
                 b0 = (bx0[0], bx0[1] + y0, bx0[2], bx0[3] + y0)
                 for bx1 in boxes1:
                     b1y1, b1y2 = bx1[1] + y1, bx1[3] + y1
-                    if b1y1 < b0[3] + 8.0 and b1y2 > b0[1] - 8.0:
-                        min_x1 = (b0[2] + 10.0) - bx1[0]
+                    if b1y1 < b0[3] + 6.0 and b1y2 > b0[1] - 6.0:
+                        min_x1 = (b0[2] + 8.0) - bx1[0]
                         if min_x1 > x1:
                             x1 = min_x1
-            bridge_x_left = a0x2 + 2.0
-            bridge_x_right = x1 + a1x1 - 2.0
+            bridge_x_left = a0x2
+            bridge_x_right = x1 + a1x1
             band_top = top_align - min(a0y2 - a0y1, a1y2 - a1y1) / 2.0
             band_h = min(a0y2 - a0y1, a1y2 - a1y1)
             total_w = max(w0, x1 + w1)
             total_h = max(y0 + h0, y1 + h1)
+            parts = [
+                {"file": str(cycle_paths[0]), "at": [0.0, y0], "anchor": "top-left"},
+                {"file": str(cycle_paths[1]), "at": [x1, y1], "anchor": "top-left"},
+            ]
+            if bridges:
+                br_cdxml = _build_bridges_cdxml(
+                    x_left=bridge_x_left,
+                    x_right=bridge_x_right,
+                    y_top_band=band_top,
+                    band_h=band_h,
+                    bridges=bridges,
+                    coupling=coupling,
+                )
+                br_path = work / "bridges.cdxml"
+                br_path.write_text(br_cdxml, encoding="utf-8")
+                br_box = content_box(list(parse_cdxml(str(br_path)).find("page")))
+                parts.append({"file": str(br_path), "at": [br_box[0], br_box[1]], "anchor": "top-left"})
         else:
             total_h = max(h0, h1)
             y0 = (total_h - h0) / 2.0
@@ -414,24 +583,23 @@ def draw_dual_cycle(brief: dict, output_path: str | None, render: bool) -> dict:
             bridge_x_right = x1 - 6.0
             band_top = max(y0, y1)
             band_h = min(h0, h1)
-
-        parts = [
-            {"file": str(cycle_paths[0]), "at": [0.0, y0], "anchor": "top-left"},
-            {"file": str(cycle_paths[1]), "at": [x1, y1], "anchor": "top-left"},
-        ]
-        if bridges:
-            br_cdxml = _build_bridges_cdxml(
-                x_left=bridge_x_left,
-                x_right=bridge_x_right,
-                y_top_band=band_top,
-                band_h=band_h,
-                bridges=bridges,
-                coupling=coupling,
-            )
-            br_path = work / "bridges.cdxml"
-            br_path.write_text(br_cdxml, encoding="utf-8")
-            br_box = content_box(list(parse_cdxml(str(br_path)).find("page")))
-            parts.append({"file": str(br_path), "at": [br_box[0], br_box[1]], "anchor": "top-left"})
+            parts = [
+                {"file": str(cycle_paths[0]), "at": [0.0, y0], "anchor": "top-left"},
+                {"file": str(cycle_paths[1]), "at": [x1, y1], "anchor": "top-left"},
+            ]
+            if bridges:
+                br_cdxml = _build_bridges_cdxml(
+                    x_left=bridge_x_left,
+                    x_right=bridge_x_right,
+                    y_top_band=band_top,
+                    band_h=band_h,
+                    bridges=bridges,
+                    coupling=coupling,
+                )
+                br_path = work / "bridges.cdxml"
+                br_path.write_text(br_cdxml, encoding="utf-8")
+                br_box = content_box(list(parse_cdxml(str(br_path)).find("page")))
+                parts.append({"file": str(br_path), "at": [br_box[0], br_box[1]], "anchor": "top-left"})
         if brief.get("title"):
             title_path = work / "title.cdxml"
             title_path.write_text(

@@ -45,7 +45,7 @@ ARROWS = ("solid", "dashed", "failed", "reversible", "resonance", "retro")
 # outside this set used to be dropped in silence, so a typo ("annotation", "yields", "zzz") lost
 # data without a word; they are refused now.
 SPECIES_KEYS = {
-    "id", "smiles", "name", "conformer", "label", "orientation", "generic_rings", "clashes",
+    "id", "smiles", "name", "conformer", "text", "label", "orientation", "generic_rings", "clashes",
     "ring_fills", "atom_halos", "highlight_atoms", "highlight_bonds", "ts_bracket",
     "multi_attachments", "bond_displays", "cip_labels", "atom_numbers",
     "annotation_offsets", "coordinates", "rotation", "bond_length",
@@ -55,7 +55,7 @@ SPECIES_KEYS = {
 
 BRIEF_KEYS = {"kind", "species", "steps", "max_width", "title", "panel_label", "style", "layout", "overlays",
               "wrap", "charges", "label_face", "connector_style", "cycle_center_text", "condition_pill",
-              "abbreviate", "condition_key", "direction", "start_angle"}
+              "abbreviate", "condition_key", "direction", "start_angle", "compact"}
 WRAPS = ("continue", "repeat", "serpentine")
 CONNECTOR_STYLES = ("straight", "curved")
 CYCLE_DIRECTIONS = ("cw", "ccw")
@@ -164,9 +164,9 @@ def _validate(brief: dict) -> list[str]:
         if ident in ids:
             errors.append(f"Species {ident}: duplicate id.")
         ids.add(ident)
-        given = [key for key in ("smiles", "name", "conformer") if entry.get(key)]
-        if not given or ("conformer" in given and len(given) != 1):
-            errors.append(f"Species {ident} needs exactly one source: smiles or a name, or conformer.")
+        given = [key for key in ("smiles", "name", "conformer", "text") if entry.get(key)]
+        if not given or ("conformer" in given and len(given) != 1) or ("text" in given and len(given) != 1):
+            errors.append(f"Species {ident} needs exactly one source: smiles, name, conformer, or text.")
         if entry.get("conformer") is not None:
             from ..render.conformer import conformer_errors
 
@@ -246,6 +246,16 @@ def _ground(species: list[dict]) -> tuple[list[dict], list[str]]:
     for entry in species:
         ident = str(entry["id"])
         record = {"id": ident, "label": entry.get("label"), "name": entry.get("name")}
+        if entry.get("text"):
+            grounded.append({
+                **record,
+                "smiles": None,
+                "source": "text",
+                "text": str(entry["text"]),
+                "text_color": entry.get("color"),
+                "inventory": [],
+            })
+            continue
         if entry.get("conformer"):
             from ..render.conformer import inventory
 
@@ -327,6 +337,7 @@ def _scheme(brief: dict, grounded: list[dict], max_width: float | None, gap_scal
             marks.setdefault(str(entry["id"]), []).extend(figure_house.generic_ring_marks(entry, smiles))
     structures = {
         g["id"]: StructureRef(id=g["id"], smiles=g["smiles"], conformer=g.get("conformer"),
+                              text=g.get("text"), text_color=g.get("text_color"),
                               label=(str(g["label"]) if g["label"] else None),
                               orientation=orientation.get(g["id"]),
                               overlays=tuple({k: m[k] for k in ("atoms", "shape", "away", "members") if k in m}
@@ -1277,7 +1288,7 @@ def _draw_figure(brief: dict | str, output_path: str | None, render: bool) -> di
             notes.append(f"species {item['id']} is not used in any step, so it is not drawn.")
 
     max_width = float(brief.get("max_width") or DEFAULT_MAX_WIDTH)
-    gap_scale = 1.0
+    gap_scale = 0.80 if brief.get("compact") else 1.0
     try:
         house = brief_house(brief)
         highlight = figure_house.add_highlight_fills(brief, grounded, house)

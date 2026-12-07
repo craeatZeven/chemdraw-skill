@@ -976,7 +976,58 @@ def _build_fragment(
     return fragment_xml, atom_id_map, frag_id
 
 
+def _parse_formula_node_runs(raw: str) -> Tuple[str, List[Tuple[str, int]]]:
+    """Parse catalyst/reagent formula markup (``Ir^{III*}``, ``Ni^{0}L_{n}``) into (plain, [(seg, face)])."""
+    import re as _re
+    tokens = _re.split(r'(\^\{[^}]+\}|_\{[^}]+\}|\^[0-9IVX+\-*]+)', str(raw))
+    runs: List[Tuple[str, int]] = []
+    plain_parts: List[str] = []
+    for tok in tokens:
+        if not tok:
+            continue
+        if tok.startswith('^{') and tok.endswith('}'):
+            body = tok[2:-1]
+            runs.append((body, 65))  # bold + superscript
+            plain_parts.append(body)
+        elif tok.startswith('_{') and tok.endswith('}'):
+            body = tok[2:-1]
+            runs.append((body, 33))  # bold + subscript
+            plain_parts.append(body)
+        elif tok.startswith('^'):
+            body = tok[1:]
+            runs.append((body, 65))  # bold + superscript
+            plain_parts.append(body)
+        else:
+            runs.append((tok, 1))    # bold
+            plain_parts.append(tok)
+    return "".join(plain_parts), runs
+
+
+def _build_formula_node_xml(frag: ResolvedFragment, ids: _IDGen) -> Tuple[str, Dict[int, int], int]:
+    """Emit a crisp bold (optionally colored) formula-text <t> node for a text-only cycle species."""
+    from xml.sax.saxutils import escape as _xml_escape
+    plain_txt, runs = _parse_formula_node_runs(frag.ref.text or "")
+    tid, zid = ids.next(), ids.next()
+    color_attr = frag.ref.text_color if (frag.ref.text_color and str(frag.ref.text_color).startswith("#")) else "0"
+    size = 10.5
+    s_xml = "".join(
+        f'<s font="3" size="{size:.1f}" color="{color_attr}" face="{face}">{_xml_escape(seg)}</s>'
+        for seg, face in runs
+    )
+    x1, y1, x2, y2 = frag.bbox
+    ty = frag.cy + 3.6
+    xml = (
+        f'<t id="{tid}" p="{frag.cx:.2f} {ty:.2f}" '
+        f'BoundingBox="{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f}" '
+        f'Z="{zid}" CaptionJustification="Center" Justification="Center" InterpretChemically="no">'
+        f'{s_xml}</t>'
+    )
+    return xml, {}, tid
+
+
 def _build_resolved_fragment(frag: ResolvedFragment, ids: _IDGen) -> Tuple[str, Dict[int, int], int]:
+    if getattr(frag.ref, "text", None) and not frag.ref.smiles and not getattr(frag, "conformer", None):
+        return _build_formula_node_xml(frag, ids)
     if getattr(frag, "conformer", None):
         from xml.etree import ElementTree as ET
         from .conformer import xml
@@ -1607,6 +1658,18 @@ def _resolve_structure_unoriented(
     """
     smiles = ref.smiles
     label = ref.label
+    if ref.text and not smiles and not ref.conformer:
+        plain_txt, _ = _parse_formula_node_runs(ref.text)
+        tw = max(_estimate_text_width([plain_txt]) * 1.08, 16.0)
+        th = 12.0
+        atoms = [{
+            "x": center_x,
+            "y": center_y,
+            "symbol": "C",
+            "reach": [(-tw / 2.0, -th / 2.0), (tw / 2.0, th / 2.0)],
+        }]
+        bbox = (center_x - tw / 2.0, center_y - th / 2.0, center_x + tw / 2.0, center_y + th / 2.0)
+        return ResolvedFragment(ref=ref, atoms=atoms, bonds=[], bbox=bbox, cx=center_x, cy=center_y)
     if ref.conformer:
         from .conformer import fragment
 
@@ -4252,7 +4315,9 @@ def _layout_catalytic_cycle(
     if entry_steps:
         cy = 310.0  # leave comfortable headroom above 12 o'clock for pre-catalyst entry
     gap_scale = max(float(getattr(scheme, "gap_scale", 1.0) or 1.0), 0.5)
-    radius = max(90.0, n_steps * 32.0) * gap_scale
+    has_multi_side = any(len(s.substrates) >= 3 or len(s.products) >= 3 for s in steps)
+    base_r = max(90.0 if has_multi_side else 68.0, n_steps * 22.0)
+    radius = base_r * gap_scale
     connector_style = getattr(scheme, "connector_style", "straight") or "straight"
 
     # Identify each step's true ring intermediate regardless of substrate list order:
@@ -4293,7 +4358,7 @@ def _layout_catalytic_cycle(
     step_ang = 2.0 * math.pi / n_steps
 
     # Ensure radius is large enough that structures do not overlap and chord arrows fit cleanly
-    for _ in range(24):
+    for _ in range(32):
         angles = [base_angle + dir_sign * step_ang * k for k in range(n_steps)]
         centers = [(cx + radius * math.cos(a), cy + radius * math.sin(a)) for a in angles]
         boxes: List[Tuple[float, float, float, float]] = []
@@ -4331,7 +4396,7 @@ def _layout_catalytic_cycle(
                 break
         if not any_struct_overlap and arrows_ok:
             break
-        radius += 8.0
+        radius += 6.0
 
     # Ensure comfortable top/left canvas margins even after radius growth
     min_cy_needed = radius + (115.0 if entry_steps else 70.0)
@@ -4775,9 +4840,11 @@ def _layout_catalytic_cycle(
                     sx0, sy0 = sx0 / s_norm, sy0 / s_norm
                     cf, sf = math.cos(fan_rad), math.sin(fan_rad)
                     sx, sy = sx0 * cf - sy0 * sf, sx0 * sf + sy0 * cf
-                    dist = radius * 0.48 + 34.0 + 18.0 * j
+                    f_hw = _bbox_width(frag.bbox) / 2.0
+                    f_hh = _bbox_height(frag.bbox) / 2.0
+                    dist = max(26.0, min(radius * 0.24, 22.0) + max(f_hw, f_hh) * 0.55 + 16.0) + 14.0 * j
                     px_, py_ = ax + sx * dist, ay + sy * dist
-                    arc_tan_k = (-sy0, sx0)  # clockwise unit tangent on the cycle circle (y-down)
+                    arc_tan_k = (-dir_sign * sy0, dir_sign * sx0)  # unit tangent along cycle travel direction (y-down)
                     label_above = ay > py_
                     if not frag.ref.label:
                         label_dy = None
@@ -4863,7 +4930,7 @@ def _layout_catalytic_cycle(
                 # connector arrow between the species and its arc, from its nearest atom
                 ex, ey = _connector_near_end(frag.atoms, (ax, ay))
                 if connector_style == "curved":
-                    arc_tan = (-sy0, sx0)  # clockwise unit tangent on the cycle circle (y-down)
+                    arc_tan = (-dir_sign * sy0, dir_sign * sx0)  # unit tangent along cycle travel direction (y-down)
                     if kind == "in":
                         conn_xml, conn_id = _build_cycle_connector_arc((ex, ey), (ax, ay), arc_tan, True, ids)
                         arc_pts = _sample_connector_arc((ex, ey), (ax, ay), arc_tan, True, steps=6)
@@ -4931,7 +4998,7 @@ def _layout_catalytic_cycle(
                 # Connector endpoint clipped just outside the text box along the ray toward the arc
                 edge_pad = max(tw / 2.0 * abs(rx_t), (th / 2.0) * abs(ry_t)) + 4.0
                 ex, ey = lx - rx_t * edge_pad, ly - ry_t * edge_pad
-                arc_tan = (-sy0, sx0)
+                arc_tan = (-dir_sign * sy0, dir_sign * sx0)
                 if connector_style == "curved":
                     conn_xml, _ = (
                         _build_cycle_connector_arc((ex, ey), (ax, ay), arc_tan, True, ids)
@@ -5068,6 +5135,27 @@ def _wrap_document(inner_xml: str, ids: _IDGen) -> str:
     palette = palette_xml(inner_xml)
     if palette:
         header = header.replace("</colortable>", palette + "</colortable>", 1)
+
+    # Resolve any inline color="#RRGGBB" attributes (e.g. colored formula catalyst nodes) into <colortable>
+    if 'color="#' in inner_xml:
+        import re as _re
+        existing_colors = len(_re.findall(r'<color\s', header))
+        hex_map: Dict[str, int] = {}
+        extra_ct: List[str] = []
+
+        def _sub_hex(m: Any) -> str:
+            hx = m.group(1).upper()
+            if hx not in hex_map:
+                r = int(hx[1:3], 16) / 255.0
+                g = int(hx[3:5], 16) / 255.0
+                b = int(hx[5:7], 16) / 255.0
+                hex_map[hx] = 2 + existing_colors + len(extra_ct)
+                extra_ct.append(f'<color r="{r:.4f}" g="{g:.4f}" b="{b:.4f}"/>')
+            return f'color="{hex_map[hx]}"'
+
+        inner_xml = _re.sub(r'color="(#[0-9A-Fa-f]{6})"', _sub_hex, inner_xml)
+        if extra_ct:
+            header = header.replace("</colortable>", "".join(extra_ct) + "</colortable>", 1)
 
     doc_parts = [
         header,

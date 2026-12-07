@@ -26,6 +26,8 @@ class StructureRef:
     overlays: tuple = ()
     conformer: Optional[dict] = None   # deterministic conformer template instead of a SMILES structure
     explicit_hydrogens: tuple = ()     # 0-based heavy-atom indices whose implicit H should be drawn explicitly
+    text: Optional[str] = None         # formula-text catalyst/reagent node (e.g. "Ir^{III}", "Ni^{0}L_{n}")
+    text_color: Optional[str] = None   # optional #RRGGBB color for a text node
 
 
 @dataclass

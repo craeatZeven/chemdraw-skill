@@ -463,5 +463,84 @@ def test_energy_profile_terminal_ts_and_curved_side_arrows(tmp_path):
     assert any("CP5" in s for s in texts), texts
 
 
+def test_dual_cycle_variants_and_compact_formula_nodes(tmp_path):
+    """Dual cycle supports colored formula-text catalyst nodes and 3 compact journal variants."""
+    base_cycles = [
+        {
+            "cycle_center_text": ["Photoredox", "cycle"],
+            "connector_style": "curved",
+            "species": [
+                {"id": "ir2", "text": "Ir^{II}", "color": "#0072B2", "label": "B"},
+                {"id": "ir3", "text": "Ir^{III}", "color": "#0072B2"},
+                {"id": "ir3s", "text": "Ir^{III*}", "color": "#0072B2", "label": "A"},
+                {"id": "acid2", "smiles": "CCC(=O)NCC(=O)O", "label": "2"},
+                {"id": "radC", "smiles": "CCC(=O)N[CH2]", "label": "C"},
+            ],
+            "steps": [
+                {"substrates": ["ir2"], "products": ["ir3"]},
+                {"substrates": ["ir3"], "products": ["ir3s"], "above": ["hν"]},
+                {"substrates": ["ir3s", "acid2"], "products": ["ir2", "radC"], "above": ["SET"], "below": ["−H⁺, −CO₂"]},
+            ],
+        },
+        {
+            "cycle_center_text": ["Nickel", "catalytic cycle"],
+            "connector_style": "curved",
+            "species": [
+                {"id": "ni1", "text": "Ni^{I}L_{n}Br", "color": "#D55E00", "label": "H"},
+                {"id": "ni0", "text": "Ni^{0}L_{n}", "color": "#D55E00", "label": "D"},
+                {"id": "intE", "smiles": "C=CCCc1ccccc1[Ni]Br", "label": "E"},
+                {"id": "intF", "smiles": "Br[Ni]CC1CCc2ccccc21", "label": "F"},
+                {"id": "intG", "smiles": "CCC(=O)NC[Ni](Br)CC1CCc2ccccc21", "label": "G"},
+                {"id": "alk1", "smiles": "C=CCCc1ccccc1Br", "label": "1"},
+                {"id": "prod3", "smiles": "CCC(=O)NCCC1CCc2ccccc21", "label": "3"},
+            ],
+            "steps": [
+                {"substrates": ["ni1"], "products": ["ni0"]},
+                {"substrates": ["ni0", "alk1"], "products": ["intE"]},
+                {"substrates": ["intE"], "products": ["intF"]},
+                {"substrates": ["intF"], "products": ["intG"], "enter_text": ["C"]},
+                {"substrates": ["intG"], "products": ["ni1", "prod3"]},
+            ],
+        },
+    ]
+
+    # 1. Nature-style tangent_badge: compact width & height, auto CCW right ring, bold superscript formula nodes
+    rep_tan = draw_figure(
+        {
+            "kind": "dual_cycle",
+            "variant": "tangent_badge",
+            "cycles": base_cycles,
+            "bridges": [{"label": "SET", "pill": "#1A1A1A", "pill_style": "solid"}],
+        },
+        output_path=str(tmp_path / "dual_var_tangent.cdxml"),
+    )
+    assert rep_tan["ok"] is True, rep_tan.get("errors")
+    assert rep_tan["checks_passed"] is True, rep_tan.get("check")
+    from cdxml_toolkit.cdxml_compose import content_box
+    r_tan = _root(rep_tan)
+    tx1, ty1, tx2, ty2 = content_box(list(r_tan.find("page")))
+    assert (tx2 - tx1) < 620.0, f"tangent_badge too wide: {tx2 - tx1:.1f} pt"
+    assert (ty2 - ty1) < 470.0, f"tangent_badge too tall: {ty2 - ty1:.1f} pt"
+    sup_runs = [s for s in r_tan.iter("s") if int(s.get("face", "0")) & 64 and s.text in ("II", "III", "III*", "0", "I")]
+    assert len(sup_runs) >= 4, f"Expected superscript oxidation states in formula nodes, got {len(sup_runs)}"
+
+    # 2. Angew/Single-column stacked_vertical: taller than wide, cycles stacked vertically
+    rep_stack = draw_figure(
+        {
+            "kind": "dual_cycle",
+            "variant": "stacked_vertical",
+            "cycles": base_cycles,
+            "bridges": [{"label": "SET (e⁻)", "color": "#1F4E9E", "pill": True, "arrow": "dashed"}],
+        },
+        output_path=str(tmp_path / "dual_var_stacked.cdxml"),
+    )
+    assert rep_stack["ok"] is True, rep_stack.get("errors")
+    assert rep_stack["checks_passed"] is True, rep_stack.get("check")
+    r_stk = _root(rep_stack)
+    sx1, sy1, sx2, sy2 = content_box(list(r_stk.find("page")))
+    assert (sy2 - sy1) > (sx2 - sx1), f"stacked_vertical should be taller than wide: {sx2-sx1:.1f}x{sy2-sy1:.1f}"
+
+
+
 
 
