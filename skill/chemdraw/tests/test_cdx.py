@@ -278,8 +278,10 @@ def _isolated_copy(tmp_path):
     scripts = tmp_path / 'skills' / 'chemdraw' / 'scripts'
     scripts.mkdir(parents=True)
     (scripts / 'cdx.py').write_bytes((SKILL_ROOT / 'scripts' / 'cdx.py').read_bytes())
-    env = {k: v for k, v in os.environ.items() if k not in ('CHEMDRAW_MCP_PYTHON', cdx.REEXEC_FLAG)}
-    env.update(USERPROFILE=str(tmp_path), HOME=str(tmp_path), LOCALAPPDATA=str(tmp_path / 'data'),
+    # Keep explicit, local, shared and Conda runtime discovery inside the empty test tree.
+    env = {k: v for k, v in os.environ.items() if k.upper() != cdx.REEXEC_FLAG}
+    env.update(CHEMDRAW_MCP_PYTHON=str(tmp_path / 'missing-python'),
+               USERPROFILE=str(tmp_path), HOME=str(tmp_path), LOCALAPPDATA=str(tmp_path / 'data'),
                XDG_DATA_HOME=str(tmp_path / 'data'))
     return scripts / 'cdx.py', env
 
@@ -288,7 +290,7 @@ def test_without_runtime_the_message_names_the_search_locations(tmp_path):
     script, env = _isolated_copy(tmp_path)
     proc = subprocess.run([sys.executable, '-I', '-S', str(script), 'tools'],
                           capture_output=True, text=True, env=env)
-    assert proc.returncode == 2
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
     assert 'CHEMDRAW_MCP_PYTHON' in proc.stderr and 'chemdraw-venv' in proc.stderr
 
 
@@ -314,7 +316,7 @@ def test_sig_and_help_work_without_a_runtime(tmp_path):
 def test_without_runtime_doctor_explains_how_to_install_one(tmp_path):
     script, env = _isolated_copy_with_references(tmp_path)
     proc = subprocess.run([sys.executable, '-I', '-S', str(script), 'doctor'], capture_output=True, text=True, env=env)
-    assert proc.returncode == 2
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
     report = json.loads(proc.stdout)
     assert report['runtime'] == 'missing' and report['searched']
     text = json.dumps(report)
