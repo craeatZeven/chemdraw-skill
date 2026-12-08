@@ -112,12 +112,16 @@ Load this module only when drawing substrate-scope panels (`kind: "scope"`) or c
 
 ### Table features
 
-- **`panel_label` & `title`**: bold title/panel header aligned with the table.
-- **Centered `header` & inline `ligands` strip**: `header` renders a centered general reaction scheme (honoring `header.bond_scale`, native `abbreviate` contractions including `CO2Et`/`CF3`/`CF2H`/`CHF2`, and styled text-only reagents like `{"text": "CF2HCO2K", "color": "#1F4E9E", "bold": true}`); `ligands` renders a horizontal row of editable ligand/catalyst structures at full 14.4 pt ACS bond length with bold labels and full RDKit chemical readback between the header and table.
+- **`variant` (journal layout presets for the same chemistry brief)**:
+  - `"nature_compact"` (*Nature / Nature Communications* single-column compact style): compact header (`bond_scale: 0.85`, 8.5 pt conditions), tight column spacing (`Entry` snugly beside `Variation`, extra width absorbed into left-aligned description columns), heavy outer / thin inner booktabs rules, soft pastel `#EBF3FB` highlighted optimal row, and title/footnote wrapping aligned to the table width.
+  - `"jacs_booktabs"` (*JACS / Org. Lett. / JOC* classic ACS style): monochrome three-line academic booktabs (`1.15 pt` heavy outer rules, solid subtle dividers, generous classic vertical rhythm, bold-black optimal row without background fills unless explicitly overridden).
+  - `"angew_banded"` (*Angew. Chem. / Chem. Sci. / Wiley* modern banded style): soft navy-slate `#E8EEF5` tinted column-header band with `#163A5F` rules and bold headings, subtle `#F7F9FC` alternating zebra rows for wide-table readability, and `#DCEBFA` optimal-row fill.
+- **`panel_label` & `title`**: bold title/panel header word-wrapped cleanly to the table width.
+- **Centered `header` & inline `ligands` strip**: `header` renders a centered general reaction scheme (honoring `header.bond_scale`, `rotation`, native `abbreviate` contractions including `CO2Et`/`CF3`/`CF2H`/`CHF2`, `bond_colors` / `atom_colors` with `"bold": true` for newly formed bonds and accented functional groups, and styled text-only reagents like `{"text": "CF2HCO2K", "color": "#1F4E9E", "bold": true}`); `ligands` renders a horizontal row of editable ligand/catalyst structures at full 14.4 pt ACS bond length with bold labels and full RDKit chemical readback between the header and table.
 - **`column_groups` + `cmidrule`**: grouped super-headers spanning contiguous columns with trimmed booktabs `cmidrule` lines underneath.
 - **Sections, dividers & highlighting**:
   - `{"section": "Ligand screening"}` draws a bold-italic subheading banner row.
   - `{"divider": true | "dashed"}` draws a subtle horizontal rule between row blocks.
-  - Row `"highlight"`: `"shaded"` (soft pastel background fill + bold coloured text), `"boxed"` (crisp border frame), `"bold"`, `"color"`, or explicit `"#RRGGBB"`.
+  - Row `"highlight"`: `true` (follows `variant` default), `"shaded"` (soft pastel background fill + bold coloured text), `"boxed"` (crisp border frame), `"bold"`, `"color"`, or explicit `"#RRGGBB"`.
   - Per-cell overrides: `{"text": "95^b", "bold": true, "italic": false, "color": "#005AB5"}`.
-- **Wrapping, chemistry formatting & footnotes**: multi-line cells (`\n`) and automatic word-aware column wrapping fit `max_width`; chemical formulas (`K2CO3`, `Cs2CO3`) subscript automatically; `^a`/`^b` render as italic superscripts; footnotes word-wrap cleanly below the heavy bottom rule.
+- **Wrapping, chemistry typography & footnotes**: multi-line cells (`\n`) and automatic word-aware column wrapping fit `max_width`; chemical formulas (`K2CO3`, `Cs2CO3`) subscript automatically; `_{...}` sets explicit subscripts (`*E*_{cell}`), `^{...}` sets explicit superscripts (`^{19}F`, `*^{t}*Bubpy`), `*text*` sets italics, and `^a`/`^b` render as italic superscripts; footnotes word-wrap cleanly below the heavy bottom rule.
