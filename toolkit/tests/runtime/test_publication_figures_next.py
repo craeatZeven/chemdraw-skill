@@ -971,6 +971,45 @@ def test_dual_cycle_v6_reversible_hv_on_arc_set_node_angles_and_matched_density(
                 assert not (lb[0] <= p_a[0] <= lb[2] and lb[1] <= p_a[1] <= lb[3]), (
                     f"Side connector arrow hits compound label {txt!r} at {p_a} (box {lb})"
                 )
+    # 10. Paired SET arrowhead clears C's radical p-orbital lobe (>= 11.0 pt from radical carbon center,
+    #     beyond the 8.6 pt shaded lobe tip)
+    rad_centers = []
+    for frag_el in root.iter("fragment"):
+        for n_el in frag_el.findall("n"):
+            if n_el.get("Radical") == "Doublet" and n_el.get("p"):
+                rx_c, ry_c = [float(v) for v in n_el.get("p").split()[:2]]
+                rad_centers.append((rx_c, ry_c))
+    assert len(rad_centers) == 2
+    paired_arrow = min(side_arcs, key=lambda a: min(math.dist(p, (rot_cx, rot_cy)) for p in _sample_arrow_pts(a)))
+    p_head = [float(v) for v in (paired_arrow.get("Head3D") if paired_arrow.get("ArrowheadHead") == "Full" else paired_arrow.get("Tail3D")).split()[:2]]
+    min_rad_head_dist = min(math.dist(p_head, rc) for rc in rad_centers)
+    assert min_rad_head_dist >= 11.0, f"Paired SET arrowhead stabs C's radical lobe (only {min_rad_head_dist:.1f} pt from radical C)"
+    # 11. Both C amide radicals share ACS carbonyl-upright (vertical C=O) horizontal backbone style
+    co_vertical_ok = []
+    for _fid, fm in frags_out:
+        if fm.GetNumConformers() == 0:
+            continue
+        has_rad = any(at.GetNumRadicalElectrons() > 0 for at in fm.GetAtoms())
+        if not has_rad:
+            continue
+        conf = fm.GetConformer()
+        for b in fm.GetBonds():
+            if b.GetBondType() == Chem.BondType.DOUBLE:
+                syms = {b.GetBeginAtom().GetAtomicNum(), b.GetEndAtom().GetAtomicNum()}
+                if syms == {6, 8}:
+                    p1, p2 = conf.GetAtomPosition(b.GetBeginAtomIdx()), conf.GetAtomPosition(b.GetEndAtomIdx())
+                    bl = math.hypot(p2.x - p1.x, p2.y - p1.y) or 1.0
+                    co_vertical_ok.append(abs(p2.x - p1.x) / bl)
+    assert len(co_vertical_ok) == 2 and max(co_vertical_ok) < 0.30, (
+        f"Radical amide C=O bonds not vertical/uniform across left & right C: {co_vertical_ok}"
+    )
+    # 12. Expelled byproducts (-H+ / -CO2) sit snugly inside the concave crook of the SET arc (<= 38 pt from SET badge)
+    co2_texts = [t for t in root.iter("t") if "CO" in "".join(t.itertext()) and t.get("BoundingBox")]
+    assert co2_texts, "Expected -CO2 leave_text caption"
+    cb = [float(v) for v in co2_texts[0].get("BoundingBox").split()]
+    co2_cx, co2_cy = (cb[0] + cb[2]) / 2.0, (cb[1] + cb[3]) / 2.0
+    co2_dist = math.dist((co2_cx, co2_cy), (rot_cx, rot_cy))
+    assert co2_dist <= 38.0, f"-H+/-CO2 drifted too far from SET curve crook ({co2_dist:.1f} pt > 38 pt)"
 
 
 

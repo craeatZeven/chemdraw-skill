@@ -4523,10 +4523,15 @@ def _place_near_arc(
 
 
 def _atom_label_box(atom: Dict, dx: float = 0.0, dy: float = 0.0) -> Tuple[float, float, float, float]:
-    """Conservative visual bounding box around a single atom (including OH/NH/CO2H/Br overhang)."""
+    """Conservative visual bounding box around a single atom (including OH/NH/CO2H/Br/radical lobe overhang)."""
     ax, ay = atom["x"] + dx, atom["y"] + dy
     labelled = atom.get("symbol", "C") != "C" or atom.get("charge") or atom.get("is_abbreviation") or atom.get("isotope")
+    is_rad = bool(atom.get("radical") or atom.get("num_radical_electrons"))
     if not labelled:
+        if is_rad:
+            # Reserve the native two-lobe p-orbital radical graphic (~8.6 pt each way vertically)
+            # so entering/leaving arrowheads stop cleanly outside the shaded lobe.
+            return (ax - 5.2, ay - 9.8, ax + 5.2, ay + 9.8)
         return (ax - 3.5, ay - 3.5, ax + 3.5, ay + 3.5)
     over = _label_overhang(atom)
     hw = 4.5 + over
@@ -4611,10 +4616,37 @@ def _orient_side_fragment_toward_anchor(
     cx_m = sum(p[0] for p in orig_pts) / len(orig_pts)
     cy_m = sum(p[1] for p in orig_pts) / len(orig_pts)
     mirrors = (1.0,) if has_stereo else (1.0, -1.0)
+    idx_map = {a.get("index", i + 1): i for i, a in enumerate(frag.atoms)}
+    co_pairs: List[Tuple[int, int]] = []
+    for b in frag.bonds:
+        if b.get("order") == 2:
+            i1 = idx_map.get(b.get("atom1"))
+            i2 = idx_map.get(b.get("atom2"))
+            if i1 is None or i2 is None:
+                continue
+            s1, s2 = frag.atoms[i1].get("symbol", "C"), frag.atoms[i2].get("symbol", "C")
+            if s1 == "C" and s2 == "O":
+                co_pairs.append((i1, i2))
+            elif s1 == "O" and s2 == "C":
+                co_pairs.append((i2, i1))
     best_score = -1e9
     best_pts = orig_pts
+    # When an acyclic side reagent carries a C=O bond (e.g. amide/ketone radical), align the candidate
+    # rotation angles so its primary C=O sits strictly vertical (+/-90 deg), eliminating any residual
+    # 12-20 deg tilt inherited from MCS alignment to a 5-membered ring product.
+    base_deg_offset = 0.0
+    if co_pairs and len(frag.bonds) < len(frag.atoms):  # tree (acyclic)
+        ic0, io0 = co_pairs[0]
+        dx0 = orig_pts[io0][0] - orig_pts[ic0][0]
+        dy0 = orig_pts[io0][1] - orig_pts[ic0][1]
+        if math.hypot(dx0, dy0) > 1e-3:
+            ang0 = math.degrees(math.atan2(dy0, dx0))  # y-down: -90 is straight UP
+            base_deg_offset = (-90.0 - ang0) % 60.0
+            if base_deg_offset > 30.0:
+                base_deg_offset -= 60.0
     for mx in mirrors:
-        for deg in range(0, 360, 60):
+        for deg_step in range(0, 360, 60):
+            deg = deg_step + (base_deg_offset if mx > 0 else -base_deg_offset)
             rad = math.radians(deg)
             ca, sa = math.cos(rad), math.sin(rad)
             cand: List[Tuple[float, float]] = []
@@ -4634,7 +4666,16 @@ def _orient_side_fragment_toward_anchor(
             span_x = max(p[0] for p in cand) - min(p[0] for p in cand)
             span_y = max(p[1] for p in cand) - min(p[1] for p in cand)
             horiz_bonus = 0.45 * (span_x - span_y)
-            score = proj_a - 1.4 * overshoot + horiz_bonus - (0.05 if mx < 0 else 0.0)
+            # ACS carbonyl-upright convention for acyclic amides/ketones/acids: keep C=O strictly vertical (+/-90 deg),
+            # with O pointing UP (y-down -> cdy < 0) so identical reagents share one uniform horizontal backbone.
+            co_bonus = 0.0
+            for ic, io in co_pairs:
+                cdx = cand[io][0] - cand[ic][0]
+                cdy = cand[io][1] - cand[ic][1]
+                clen = math.hypot(cdx, cdy) or 1.0
+                if abs(cdx) < 0.25 * clen:
+                    co_bonus += 24.0 + (6.0 if cdy < 0.0 else 0.0)
+            score = proj_a - 1.4 * overshoot + horiz_bonus + co_bonus - (0.05 if mx < 0 else 0.0)
             if score > best_score:
                 best_score = score
                 best_pts = cand
@@ -5574,26 +5615,31 @@ def _layout_catalytic_cycle(
                     ]
                     if len(rad_atoms) == 1:
                         eff_anchor = rad_atoms[0]
-                # Upstream-outward ray for entering ("in") and downstream-outward ray for leaving ("out")
-                # measured directly from the SET kiss midpoint so angle(e_in - kiss, e_out - kiss) >= 105 deg
-                # and the 3-point circumcircle passes dead-center through (mx_k, my_k) with AngularSize <= 150 deg.
-                sx0 = 0.58 * rmx + t_dir_s * 0.81 * tmx
-                sy0 = 0.58 * rmy + t_dir_s * 0.81 * tmy
+                # Outward-balanced upstream/downstream rays measured directly from the SET kiss midpoint so
+                # angle(e_in - kiss, e_out - kiss) >= 108 deg, the 3-point circumcircle passes dead-center
+                # through (mx_k, my_k) with AngularSize <= 144 deg, and the outgoing curve peels cleanly
+                # away from the downstream cycle arc.
+                sx0 = 0.56 * rmx + t_dir_s * 0.83 * tmx
+                sy0 = 0.56 * rmy + t_dir_s * 0.83 * tmy
                 sn0 = math.hypot(sx0, sy0) or 1.0
                 sx0, sy0 = sx0 / sn0, sy0 / sn0
                 if eff_anchor is not None and not getattr(struct, "orientation", None):
                     _orient_side_fragment_toward_anchor(frag, int(eff_anchor), (-sx0, -sy0))
                 ring = _overlay_box(frag.atoms, getattr(struct, "overlays", ()), frag.bonds)
                 f_hw, f_hh = _bbox_width(frag.bbox) / 2.0, _bbox_height(frag.bbox) / 2.0
-                label_dy = (_snug_label_y(frag, ring) - frag.cy) if frag.ref.label else None
+                if frag.ref.label:
+                    lx_p0, ly_p0 = _snug_label_pos(frag, ring)
+                    label_dy = ly_p0 - frag.cy
+                else:
+                    lx_p0, ly_p0, label_dy = frag.cx, frag.bbox[3], None
                 bottom = (frag.cy + label_dy + _DESCENT) if label_dy is not None else frag.bbox[3]
                 base_box = _union_box((frag.bbox[0] - 2.0, frag.bbox[1] - 2.0, frag.bbox[2] + 2.0, bottom + 2.0), ring)
                 lbl_rel_box = None
                 if frag.ref.label and label_dy is not None:
                     lw_p = max(_estimate_text_width([frag.ref.label]), 8.0)
-                    ly_p = frag.cy + label_dy
-                    lbl_rel_box = (frag.cx - lw_p / 2.0 - 2.0, ly_p - _CAP_HEIGHT - 1.0, frag.cx + lw_p / 2.0 + 2.0, ly_p + _DESCENT + 1.0)
+                    lbl_rel_box = (lx_p0 - lw_p / 2.0 - 2.0, ly_p0 - _CAP_HEIGHT - 1.0, lx_p0 + lw_p / 2.0 + 2.0, ly_p0 + _DESCENT + 1.0)
                 dist0 = max(18.0, abs(sx0) * f_hw + abs(sy0) * f_hh + 12.0)
+                far_cycle_k = [op for op in arrow_paths[k] if math.dist(op, (mx_k, my_k)) > 15.0]
                 placed_pair = None
                 best_pair_cost = float("inf")
                 for ang_off in (0.0, 0.16, -0.16, 0.32, -0.32, 0.48, -0.48):
@@ -5623,12 +5669,20 @@ def _layout_catalytic_cycle(
                             cos_k = (vx1 * vx2 + vy1 * vy2) / (n1 * n2)
                             # Require obtuse angle >= 108 deg at kiss_pt (cos <= -0.31) so circumcircle stays <= 144 deg
                             if cos_k > -0.31:
-                                ang_pen = 120.0 * (cos_k + 0.31)
+                                ang_pen = 300.0 * (cos_k + 0.31)
+                            _, _, k_preview = _build_paired_kiss_arc(paired_ends["in"], (mx_k, my_k), (ex_p, ey_p), _IDGen(99000))
                             if lbl_rel_box is not None:
-                                _, _, k_preview = _build_paired_kiss_arc(paired_ends["in"], (mx_k, my_k), (ex_p, ey_p), _IDGen(99000))
                                 lbox_cand = (lbl_rel_box[0] + ox, lbl_rel_box[1] + oy, lbl_rel_box[2] + ox, lbl_rel_box[3] + oy)
                                 if any(_segment_hits_box(k_preview[pi], k_preview[pi + 1], lbox_cand) for pi in range(len(k_preview) - 1)):
                                     continue
+                            # Prefer paired kiss arc cleanly separated from the cycle arc outside the SET badge
+                            if any(
+                                math.dist(kp, op) < 4.5
+                                for kp in k_preview[1:-1]
+                                if math.dist(kp, (mx_k, my_k)) > 15.0
+                                for op in far_cycle_k
+                            ):
+                                ang_pen += 20.0
                         cost_p = d_kiss + 14.0 * abs(ang_off) + ang_pen
                         if cost_p < best_pair_cost:
                             best_pair_cost = cost_p
@@ -5647,9 +5701,11 @@ def _layout_catalytic_cycle(
                 frag_xml, _, fid = _build_resolved_fragment(frag, ids)
                 xml_parts.append(frag_xml)
                 box_y2 = frag.bbox[3]
+                lbl_x_p = frag.cx
                 if frag.ref.label:
-                    lbl_y = frag.cy + label_dy if label_dy is not None else _snug_label_y(frag, ring)
-                    lbl_xml, _ = _build_label_element(frag.ref.label, frag.cx, lbl_y, ids)
+                    lbl_x_p, lbl_y_snug = _snug_label_pos(frag, ring)
+                    lbl_y = frag.cy + label_dy if label_dy is not None else lbl_y_snug
+                    lbl_xml, _ = _build_label_element(frag.ref.label, lbl_x_p, lbl_y, ids)
                     xml_parts.append(lbl_xml)
                     box_y2 = lbl_y + _DESCENT
                 fbox = _union_box((frag.bbox[0] - 2.0, frag.bbox[1] - 2.0, frag.bbox[2] + 2.0, box_y2 + 2.0), ring)
@@ -5658,7 +5714,7 @@ def _layout_catalytic_cycle(
                 lbl_box_p = None
                 if frag.ref.label:
                     lw_p2 = max(_estimate_text_width([frag.ref.label]), 8.0)
-                    lbl_box_p = (frag.cx - lw_p2 / 2.0 - 2.0, lbl_y - _CAP_HEIGHT, frag.cx + lw_p2 / 2.0 + 2.0, lbl_y + _DESCENT)
+                    lbl_box_p = (lbl_x_p - lw_p2 / 2.0 - 2.0, lbl_y - _CAP_HEIGHT, lbl_x_p + lw_p2 / 2.0 + 2.0, lbl_y + _DESCENT)
                 p_subs = _frag_sub_boxes(frag, 0.0, 0.0, ring, lbl_box_p) or [fbox]
                 side_sub_boxes.extend(p_subs)
                 non_ring_obs.extend(p_subs)
@@ -5674,34 +5730,37 @@ def _layout_catalytic_cycle(
                     paired_ends["in"], (mx_k, my_k), paired_ends["out"], ids
                 )
                 xml_parts.append(kiss_xml)
-                kiss_box = (
-                    min(p[0] for p in kiss_pts) - 2.0, min(p[1] for p in kiss_pts) - 2.0,
-                    max(p[0] for p in kiss_pts) + 2.0, max(p[1] for p in kiss_pts) + 2.0,
-                )
-                placed_boxes.append(kiss_box)
-                non_ring_obs.append(kiss_box)
-                # Stack any leave_text (e.g. "-H+, -CO2") cleanly beside the outer side of the kiss arc (no extra stub!)
+                # Stack any leave_text (e.g. "-H+, -CO2") snugly inside the concave crook of the kiss arc
+                # BEFORE adding kiss_box (check against actual curve segments + atom/label sub-boxes so the
+                # outer rectangle of the curve never pushes byproducts far out into empty space!).
                 if leave_texts:
                     split_lines = [part.strip() for lt in leave_texts for part in lt.split(",") if part.strip()]
                     if not split_lines:
                         split_lines = leave_texts
                     tw_l = max(_estimate_text_width(split_lines), 16.0)
                     bh_l = max(0, len(split_lines) - 1) * _LINE_ADVANCE + _CAP_HEIGHT + _DESCENT
-                    # Anchor tightly beside the kiss arc's outer side between entering & leaving species
                     k_mid = kiss_pts[len(kiss_pts) // 2]
+                    lt_obs = ring_sub_boxes + non_ring_obs
                     placed_lt = None
-                    for ang_l in (0.0, -0.25, 0.25, -0.50, 0.50, -0.78, 0.78):
+                    best_lt_cost = float("inf")
+                    for ang_l in (0.0, -0.22, 0.22, -0.44, 0.44, -0.68, 0.68):
                         ca, sa = math.cos(ang_l), math.sin(ang_l)
                         dx_l, dy_l = rmx * ca - rmy * sa, rmx * sa + rmy * ca
-                        for d_l in range(14, 96, 3):
+                        for d_l in range(12, 86, 2):
+                            cand_lt_cost = d_l + 6.0 * abs(ang_l)
+                            if cand_lt_cost >= best_lt_cost:
+                                break
                             lx_c = k_mid[0] + dx_l * d_l
                             ly_c = k_mid[1] + dy_l * d_l
                             by_l = ly_c - bh_l / 2.0 + _CAP_HEIGHT
                             tb_l = (lx_c - tw_l / 2.0 - 2.0, by_l - _CAP_HEIGHT - 2.0, lx_c + tw_l / 2.0 + 2.0, by_l + max(0, len(split_lines) - 1) * _LINE_ADVANCE + _DESCENT + 2.0)
-                            if not any(_boxes_overlap(tb_l, ob) for ob in placed_boxes):
-                                placed_lt = (lx_c, by_l, tb_l)
-                                break
-                        if placed_lt is not None:
+                            tb_l_pad = (tb_l[0] - 3.0, tb_l[1] - 3.0, tb_l[2] + 3.0, tb_l[3] + 3.0)
+                            if any(_boxes_overlap(tb_l_pad, ob) for ob in lt_obs):
+                                continue
+                            if any(_segment_hits_box(kiss_pts[pi], kiss_pts[pi + 1], tb_l_pad) for pi in range(len(kiss_pts) - 1)):
+                                continue
+                            placed_lt = (lx_c, by_l, tb_l)
+                            best_lt_cost = cand_lt_cost
                             break
                     if placed_lt is not None:
                         lx_c, by_l, tb_l = placed_lt
@@ -5710,6 +5769,12 @@ def _layout_catalytic_cycle(
                         placed_boxes.append(tb_l)
                         non_ring_obs.append(tb_l)
                         lowest_y = max(lowest_y, tb_l[3])
+                kiss_box = (
+                    min(p[0] for p in kiss_pts) - 2.0, min(p[1] for p in kiss_pts) - 2.0,
+                    max(p[0] for p in kiss_pts) + 2.0, max(p[1] for p in kiss_pts) + 2.0,
+                )
+                placed_boxes.append(kiss_box)
+                non_ring_obs.append(kiss_box)
                 continue
 
         for kind, sids in (("in", entering), ("out", leaving)):
