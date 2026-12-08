@@ -774,9 +774,15 @@ _DRAW_SCHEMAS = {
             'required': ['kind', 'pathways'],
             'properties': {
                 'kind': {'const': 'energy_profile'},
+                'variant': {'enum': ['nature_levels', 'jacs_classic', 'angew_smooth'], 'description': 'Journal energy-profile preset'},
                 'style': {'type': 'string', 'description': 'Preset or house style (supplies pathway_colors, unit, level_style)'},
                 'palette': {'type': 'string', 'description': 'Named semantic palette (okabe_ito, nature, acs_jacs, ...)'},
                 'profile_style': {'enum': ['levels', 'smooth']},
+                'axis_style': {'enum': ['arrows', 'minimal_y']},
+                'connector_style': {'enum': ['auto', 'dashed', 'solid']},
+                'legend_position': {'enum': ['auto', 'inside_top_right', 'inside_top_left', 'top_inline', 'outside_right', 'none']},
+                'bar_thickness': {'type': 'number'},
+                'zero_line': {'type': 'boolean'},
                 'unit': {'type': 'string', 'description': 'kcal/mol, kJ/mol, eV'},
                 'title': {'type': 'string'},
                 'pathways': {

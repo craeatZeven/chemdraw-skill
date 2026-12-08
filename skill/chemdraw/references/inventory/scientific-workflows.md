@@ -32,27 +32,27 @@
 
 - **function**, line 143: `boxes_overlap(a, b, gap = 0.0)` - No public docstring in the audited version.
 - **class**, line 147: `Canvas` - A :class:`Drawing` that tracks its extent and writes rich captions.
-- **method**, line 207: `Canvas.arrow(tail, head, color = None, dashed = False, head_style = 'Full', tail_style = None, head_size = 1000, parent = None)` - A straight arrow. ``head_style``/``tail_style``: ``Full``, ``HalfLeft``, ``HalfRight`` or ``None``.
-- **method**, line 327: `Canvas.block(box, pad = 1.0)` - Reserve ``box`` so that :meth:`place` keeps captions out of it.
-- **method**, line 333: `Canvas.block_path(points, pad = 1.5)` - Reserve the ink of a polyline: small boxes along each segment.
-- **method**, line 365: `Canvas.choose(candidates, markup, size = None)` - The first free candidate ``(xy, align, valign)``, or the least crowded one.
-- **method**, line 224: `Canvas.circle(center, radius, fill = None, outline = BLACK, dashed = False, parent = None)` - A circle; ``fill`` paints the disc first so it hides what lies behind it.
+- **method**, line 210: `Canvas.arrow(tail, head, color = None, dashed = False, head_style = 'Full', tail_style = None, head_size = 1000, parent = None)` - A straight arrow. ``head_style``/``tail_style``: ``Full``, ``HalfLeft``, ``HalfRight`` or ``None``.
+- **method**, line 330: `Canvas.block(box, pad = 1.0)` - Reserve ``box`` so that :meth:`place` keeps captions out of it.
+- **method**, line 336: `Canvas.block_path(points, pad = 1.5)` - Reserve the ink of a polyline: small boxes along each segment.
+- **method**, line 368: `Canvas.choose(candidates, markup, size = None)` - The first free candidate ``(xy, align, valign)``, or the least crowded one.
+- **method**, line 227: `Canvas.circle(center, radius, fill = None, outline = BLACK, dashed = False, parent = None)` - A circle; ``fill`` paints the disc first so it hides what lies behind it.
 - **property**, line 173: `Canvas.extent` - No public docstring in the audited version.
-- **method**, line 410: `Canvas.finish(margin = 12.0)` - Move the content to ``margin`` from the page origin and size the page around it.
-- **method**, line 349: `Canvas.is_free(box) -> bool` - Whether ``box`` meets no reserved ink and no caption drawn so far.
-- **method**, line 278: `Canvas.label(xy, markup, size = None, align = 'Left', valign = 'baseline', color = None, bold = False, parent = None)` - Rich caption at ``xy``. Returns its estimated box ``(x1, y1, x2, y2)``.
-- **method**, line 316: `Canvas.measure(xy, markup, size = None, align = 'Left', valign = 'baseline')` - The box :meth:`label` would report, without drawing anything.
-- **method**, line 401: `Canvas.overlapping_labels(gap = 0.5)` - Pairs of captions whose estimated boxes overlap: a layout warning, not a proof.
-- **method**, line 193: `Canvas.path(points: Iterable[Sequence[float]], color = None, dashed = False, closed = False, filled = False, parent = None)` - A polyline through ``points`` (an editable curve with degenerate handles).
-- **method**, line 354: `Canvas.path_is_free(points, step = 1.0) -> bool` - Whether a polyline would cross no caption drawn so far (a leader or connector).
-- **method**, line 380: `Canvas.place(candidates, markup, size = None, color = None, bold = False, parent = None, knockout = False)` - Draw ``markup`` at the first candidate ``(xy, align, valign)`` that is free.
-- **method**, line 239: `Canvas.rect(x1, y1, x2, y2, color = None, dashed = False, rounded = False, fill = None, parent = None)` - A rectangle outline, optionally over a solid fill.
+- **method**, line 413: `Canvas.finish(margin = 12.0)` - Move the content to ``margin`` from the page origin and size the page around it.
+- **method**, line 352: `Canvas.is_free(box) -> bool` - Whether ``box`` meets no reserved ink and no caption drawn so far.
+- **method**, line 281: `Canvas.label(xy, markup, size = None, align = 'Left', valign = 'baseline', color = None, bold = False, parent = None)` - Rich caption at ``xy``. Returns its estimated box ``(x1, y1, x2, y2)``.
+- **method**, line 319: `Canvas.measure(xy, markup, size = None, align = 'Left', valign = 'baseline')` - The box :meth:`label` would report, without drawing anything.
+- **method**, line 404: `Canvas.overlapping_labels(gap = 0.5)` - Pairs of captions whose estimated boxes overlap: a layout warning, not a proof.
+- **method**, line 194: `Canvas.path(points: Iterable[Sequence[float]], color = None, dashed = False, closed = False, filled = False, line_width = None, parent = None)` - A polyline through ``points`` (an editable curve with degenerate handles).
+- **method**, line 357: `Canvas.path_is_free(points, step = 1.0) -> bool` - Whether a polyline would cross no caption drawn so far (a leader or connector).
+- **method**, line 383: `Canvas.place(candidates, markup, size = None, color = None, bold = False, parent = None, knockout = False)` - Draw ``markup`` at the first candidate ``(xy, align, valign)`` that is free.
+- **method**, line 242: `Canvas.rect(x1, y1, x2, y2, color = None, dashed = False, rounded = False, fill = None, parent = None)` - A rectangle outline, optionally over a solid fill.
 - **method**, line 164: `Canvas.see(x, y, pad = 0.0)` - No public docstring in the audited version.
 - **method**, line 169: `Canvas.see_box(box)` - No public docstring in the audited version.
-- **method**, line 187: `Canvas.segment(a, b, color = None, dashed = False, parent = None)` - A straight line from ``a`` to ``b``.
-- **method**, line 442: `Canvas.to_string()` - No public docstring in the audited version.
-- **method**, line 256: `Canvas.wavy(a, b, color = None, amplitude = 2.2, wavelength = 7.0, arrow = True, parent = None)` - A wavy line from ``a`` to ``b`` (a non-radiative transition), ending in an arrowhead.
-- **method**, line 447: `Canvas.write(output = None, margin = 12.0)` - Finish the page and save it; returns ``(saved path or None, CDXML text)``.
+- **method**, line 187: `Canvas.segment(a, b, color = None, dashed = False, line_width = None, parent = None)` - A straight line from ``a`` to ``b``.
+- **method**, line 445: `Canvas.to_string()` - No public docstring in the audited version.
+- **method**, line 259: `Canvas.wavy(a, b, color = None, amplitude = 2.2, wavelength = 7.0, arrow = True, parent = None)` - A wavy line from ``a`` to ``b`` (a non-radiative transition), ending in an arrowhead.
+- **method**, line 450: `Canvas.write(output = None, margin = 12.0)` - Finish the page and save it; returns ``(saved path or None, CDXML text)``.
 - **function**, line 122: `caption_box(x, baseline, markup, size = FONT_SIZE, align = 'Left')` - Box of a caption whose first baseline is at ``baseline``, as ChemDraw measures it.
 - **function**, line 78: `parse_markup(markup)` - ``'E{sub:a}'`` -> ``[('E', 0), ('a', 32)]`` (text, CDXML face bits).
 - **function**, line 92: `plain(markup)` - The text of a markup string without its formatting tokens.
@@ -65,10 +65,10 @@
 - **class**, line 23: `Drawing` - No public docstring in the audited version.
 - **method**, line 75: `Drawing.add(kind, attrs, parent = None)` - No public docstring in the audited version.
 - **method**, line 37: `Drawing.color(rgb_hex: str) -> str` - No public docstring in the audited version.
-- **method**, line 102: `Drawing.curve(points, parent = None, closed = False, filled = False, color: str | None = None, dashed: bool = False)` - No public docstring in the audited version.
-- **method**, line 120: `Drawing.filled_rect(x1, y1, x2, y2, *, fill_color: str, border_color: str | None = None, parent = None) -> ET.Element` - No public docstring in the audited version.
-- **method**, line 92: `Drawing.line(a, b, parent = None, color: str | None = None, dashed: bool = False)` - No public docstring in the audited version.
-- **method**, line 152: `Drawing.save(output)` - No public docstring in the audited version.
+- **method**, line 120: `Drawing.curve(points, parent = None, closed = False, filled = False, color: str | None = None, dashed: bool = False, line_width: float | None = None)` - No public docstring in the audited version.
+- **method**, line 143: `Drawing.filled_rect(x1, y1, x2, y2, *, fill_color: str, border_color: str | None = None, parent = None) -> ET.Element` - No public docstring in the audited version.
+- **method**, line 92: `Drawing.line(a, b, parent = None, color: str | None = None, dashed: bool = False, line_width: float | None = None)` - No public docstring in the audited version.
+- **method**, line 175: `Drawing.save(output)` - No public docstring in the audited version.
 - **method**, line 80: `Drawing.text(xy, value, size = 10, parent = None, color: str | None = None)` - No public docstring in the audited version.
 - **function**, line 8: `number(value, name, low = None, high = None)` - No public docstring in the audited version.
 - **function**, line 17: `point(value)` - No public docstring in the audited version.
@@ -99,10 +99,10 @@
 
 ## `scientific.energy`
 
-- **function**, line 959: `energy_cycle(spec: Mapping[str, Any], output = None) -> dict[str, Any]` - Enthalpy-level diagram with stepwise arrows: Born-Haber and Hess cycles.
-- **function**, line 452: `energy_profile(spec: Mapping[str, Any], output = None) -> dict[str, Any]` - Reaction energy profile (potential energy against reaction coordinate).
+- **function**, line 1239: `energy_cycle(spec: Mapping[str, Any], output = None) -> dict[str, Any]` - Enthalpy-level diagram with stepwise arrows: Born-Haber and Hess cycles.
+- **function**, line 501: `energy_profile(spec: Mapping[str, Any], output = None) -> dict[str, Any]` - Reaction energy profile (potential energy against reaction coordinate).
 - **function**, line 97: `from_species_spec(spec: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]` - Translate the species-list energy-profile format into this builder's pathway format.
-- **function**, line 1113: `jablonski(spec: Mapping[str, Any], output = None) -> dict[str, Any]` - Jablonski diagram: electronic states with vibrational levels and their transitions.
+- **function**, line 1393: `jablonski(spec: Mapping[str, Any], output = None) -> dict[str, Any]` - Jablonski diagram: electronic states with vibrational levels and their transitions.
 
 ## `scientific.hexagonal`
 
