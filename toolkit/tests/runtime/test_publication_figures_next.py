@@ -1012,6 +1012,154 @@ def test_dual_cycle_v6_reversible_hv_on_arc_set_node_angles_and_matched_density(
     assert co2_dist <= 38.0, f"-H+/-CO2 drifted too far from SET curve crook ({co2_dist:.1f} pt > 38 pt)"
 
 
+def test_energy_profile_three_journal_variants_thick_bars_inplot_legend_and_label_polarity(tmp_path):
+    """3 journal DFT energy-profile variants: thick bars, in-plot legend, consistent decimals, non-inverted labels."""
+    base_brief = {
+        "kind": "energy_profile",
+        "unit": "kcal/mol",
+        "energy_symbol": "ΔG",
+        "y_label": "ΔG (M06-2X, kcal/mol)",
+        "x_label": "Reaction Coordinate",
+        "show_values": True,
+        "label_bold": True,
+        "ts_marker": "dagger",
+        "pathways": [
+            {
+                "label": "Path Z-E (favored)",
+                "color": "#2E7D32",
+                "points": [
+                    {"id": "CP1", "label": "CP1", "energy": 0.0, "x": 0.0, "structure": {"smiles": "COP(=O)(O)OC"}},
+                    {"id": "CP3", "label": "CP3", "energy": -0.7, "x": 0.1429},
+                    {"id": "TS1Z", "label": "TS1-Z", "kind": "ts", "energy": 17.6, "x": 0.2857, "leave": "H2O"},
+                    {"id": "CP4Z", "label": "CP4-Z", "energy": 6.3, "x": 0.4286, "enter": "CP5",
+                     "structure": {"smiles": "c1ccc(-c2ccc[nH]2)cc1"}},
+                    {"id": "TS2ZE", "label": "TS2-Z-E", "kind": "ts", "energy": 13.1, "x": 0.5714},
+                    {"id": "CP6E", "label": "CP6-E", "energy": 3.4, "x": 0.7143},
+                    {"id": "TS3E", "label": "TS3-E", "kind": "ts", "energy": 13.0, "x": 0.8571, "leave": "CP7-E"},
+                    {"id": "PROD", "label": "CP1", "energy": -4.9, "x": 1.0},
+                ],
+            },
+            {
+                "label": "Path E-E (disfavored)",
+                "color": "#B83A2D",
+                "dashed": True,
+                "points": [
+                    {"id": "CP1_e", "label": "CP1", "energy": 0.0, "x": 0.0},
+                    {"id": "CP3_e", "label": "CP3", "energy": -0.7, "x": 0.1429},
+                    {"id": "TS1E", "label": "TS1-E", "kind": "ts", "energy": 17.8, "x": 0.2857},
+                    {"id": "CP4E", "label": "CP4-E", "energy": 8.3, "x": 0.4286},
+                    {"id": "TS2EE", "label": "TS2-E-E", "kind": "ts", "energy": 20.0, "x": 0.5714},
+                ],
+            },
+            {
+                "label": "Path Z-Z",
+                "color": "#1F4E9E",
+                "dashed": True,
+                "points": [
+                    {"id": "CP4Z_b", "label": "CP4-Z", "energy": 6.3, "x": 0.4286},
+                    {"id": "TS2ZZ", "label": "TS2-Z-Z", "kind": "ts", "energy": 18.2, "x": 0.5714},
+                    {"id": "CP6Z", "label": "CP6-Z", "energy": 6.1, "x": 0.7143},
+                    {"id": "TS3Z", "label": "TS3-Z", "kind": "ts", "energy": 12.1, "x": 0.8571},
+                    {"id": "PROD_b", "label": "CP1", "energy": -4.9, "x": 1.0},
+                ],
+            },
+        ],
+        "arrows": [
+            {"pathway": 2, "from": "TS2ZE", "to": "TS2ZZ", "label": "ΔΔG{sup:‡} = 5.1"},
+        ],
+    }
+
+    bad = draw_figure({**base_brief, "variant": "nonexistent_variant"}, output_path=str(tmp_path / "bad.cdxml"))
+    assert bad["ok"] is False
+
+    def _caption_y(root, needle: str) -> float:
+        for t in root.iter("t"):
+            txt = "".join(t.itertext())
+            if needle in txt and t.get("p"):
+                return float(t.get("p").split()[1])
+        raise AssertionError(f"Caption {needle!r} not found")
+
+    def _color_table(root) -> dict[str, tuple[float, float, float]]:
+        ct = root.find("colortable")
+        if ct is None:
+            return {}
+        return {
+            str(i + 2): (float(c.get("r", 0)), float(c.get("g", 0)), float(c.get("b", 0)))
+            for i, c in enumerate(ct.findall("color"))
+        }
+
+    for variant in ("nature_levels", "jacs_classic", "angew_smooth"):
+        rep = draw_figure({**base_brief, "variant": variant}, output_path=str(tmp_path / f"{variant}.cdxml"))
+        assert rep["ok"] is True, f"{variant} failed: {rep.get('errors')}"
+        assert rep["checks_passed"] is True, f"{variant} check failed: {rep.get('check')}"
+        assert not [w for w in rep["check"]["warnings"] if w.get("code") == "text_over_ink"], (
+            f"{variant} text_over_ink: {rep['check']['warnings']}"
+        )
+        root = _root(rep)
+        all_texts = ["".join(t.itertext()) for t in root.iter("t")]
+
+        # 1. Consistent 1-decimal precision (0.0, 20.0, 13.0 instead of 0, 20, 13)
+        assert any("0.0" in s for s in all_texts), f"{variant}: missing 0.0 in {all_texts}"
+        assert any("20.0" in s for s in all_texts), f"{variant}: missing 20.0 in {all_texts}"
+        assert any("13.0" in s for s in all_texts), f"{variant}: missing 13.0 in {all_texts}"
+
+        # 2. Non-inverted stacked-plateau polarity: higher energy label sits strictly higher (smaller y)
+        y_ts1e = _caption_y(root, "TS1-E")
+        y_ts1z = _caption_y(root, "TS1-Z")
+        assert y_ts1e < y_ts1z, f"{variant}: TS1-E (17.8) y={y_ts1e:.1f} must sit above TS1-Z (17.6) y={y_ts1z:.1f}"
+        y_ts2ee = _caption_y(root, "TS2-E-E")
+        y_ts2zz = _caption_y(root, "TS2-Z-Z")
+        y_ts2ze = _caption_y(root, "TS2-Z-E")
+        assert y_ts2ee < y_ts2zz < y_ts2ze, (
+            f"{variant}: TS2 stack inverted: E-E={y_ts2ee:.1f}, Z-Z={y_ts2zz:.1f}, Z-E={y_ts2ze:.1f}"
+        )
+
+        # 3. Compact legend: legend captions stay within horizontal canvas (no bloated 130+ pt right margin)
+        bb = [float(v) for v in root.get("BoundingBox").split()]
+        canvas_w = bb[2] - bb[0]
+        assert canvas_w <= 640.0, f"{variant}: canvas width bloated to {canvas_w:.1f} pt (legend outside?)"
+
+        # 4. Variant-specific geometry
+        if variant in ("nature_levels", "jacs_classic"):
+            thick_bars = [
+                a for a in root.iter("arrow")
+                if a.get("ArrowheadHead") == "None"
+                and a.get("ArrowheadTail") in (None, "None")
+                and float(a.get("LineWidth", "0.6")) >= 1.8
+            ]
+            assert len(thick_bars) >= 12, f"{variant}: expected >=12 thick horizontal level bars, got {len(thick_bars)}"
+            # Shared CP1 bar (leftmost thick bar) must keep Pathway 0 green (#2E7D32), not overpainted red
+            cmap = _color_table(root)
+            left_bar = min(thick_bars, key=lambda a: float(a.get("Tail3D").split()[0]))
+            rgb = cmap.get(left_bar.get("color", ""), (0, 0, 0))
+            assert rgb[1] > rgb[0] and rgb[1] > rgb[2], f"{variant}: shared CP1 bar overpainted rgb={rgb}"
+
+            connectors = [
+                a for a in root.iter("arrow")
+                if a.get("ArrowheadHead") == "None"
+                and a.get("ArrowheadTail") in (None, "None")
+                and float(a.get("LineWidth", "0.6")) < 1.5
+                and abs(float(a.get("Head3D").split()[0]) - float(a.get("Tail3D").split()[0])) > 10.0
+                and abs(float(a.get("Head3D").split()[1]) - float(a.get("Tail3D").split()[1])) > 1.0
+            ]
+            if variant == "nature_levels":
+                # Favored pathway has solid connectors; disfavored pathways have dashed connectors
+                solid_conns = [a for a in connectors if a.get("LineType") != "Dashed"]
+                dashed_conns = [a for a in connectors if a.get("LineType") == "Dashed"]
+                assert len(solid_conns) >= 5 and len(dashed_conns) >= 5, (
+                    f"nature_levels: expected solid favored & dashed disfavored connectors, "
+                    f"got solid={len(solid_conns)}, dashed={len(dashed_conns)}"
+                )
+            else:
+                # jacs_classic: all diagonal connectors dashed
+                assert connectors and all(a.get("LineType") == "Dashed" for a in connectors)
+        else:
+            # angew_smooth: smooth curves with bold stroke (>= 1.2 pt)
+            smooth_curves = [c for c in root.iter("curve") if float(c.get("LineWidth", "0.6")) >= 1.2]
+            assert len(smooth_curves) >= 3, f"angew_smooth: expected >=3 smooth curves, got {len(smooth_curves)}"
+
+
+
 
 
 

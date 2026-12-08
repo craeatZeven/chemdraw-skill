@@ -89,33 +89,56 @@ class Drawing:
         ET.SubElement(node,'s',s_attrs).text=str(value)
         return node
 
-    def line(self, a, b, parent=None, color: str | None = None, dashed: bool = False):
-        a,b=point(a),point(b)
-        attrs = {'GraphicType':'Line','BoundingBox':' '.join(map(str,(*a,*b)))}
+    def line(self, a, b, parent=None, color: str | None = None, dashed: bool = False,
+             line_width: float | None = None):
+        a, b = point(a), point(b)
         c_idx = self._resolve_color(color)
+        if line_width is not None:
+            lw = number(line_width, 'line_width', 0.1, 20.0)
+            attrs = {
+                'FillType': 'None',
+                'ArrowheadHead': 'None',
+                'ArrowheadTail': 'None',
+                'ArrowheadWidth': '0',
+                'LineWidth': f'{lw:g}',
+                'Tail3D': f'{a[0]} {a[1]} 0',
+                'Head3D': f'{b[0]} {b[1]} 0',
+                'BoundingBox': f'{min(a[0], b[0])} {min(a[1], b[1])} {max(a[0], b[0])} {max(a[1], b[1])}',
+            }
+            if c_idx is not None:
+                attrs['color'] = c_idx
+            if dashed:
+                attrs['LineType'] = 'Dashed'
+            return self.add('arrow', attrs, parent)
+        attrs = {'GraphicType': 'Line', 'BoundingBox': ' '.join(map(str, (*a, *b)))}
         if c_idx is not None:
             attrs['color'] = c_idx
         if dashed:
             attrs['LineType'] = 'Dashed'
-        return self.add('graphic',attrs,parent)
+        return self.add('graphic', attrs, parent)
 
-    def curve(self, points, parent=None, closed=False, filled=False, color: str | None = None, dashed: bool = False):
-        pts=[point(p) for p in points]
-        if len(pts)<2:raise ValueError('A curve needs at least two points')
+    def curve(self, points, parent=None, closed=False, filled=False, color: str | None = None,
+              dashed: bool = False, line_width: float | None = None):
+        pts = [point(p) for p in points]
+        if len(pts) < 2:
+            raise ValueError('A curve needs at least two points')
         # Degenerate cubic handles produce an editable polyline.
-        native=[q for p in pts for q in (p,p,p)]
+        native = [q for p in pts for q in (p, p, p)]
         attrs = {
-            'CurvePoints':' '.join(str(c) for p in native for c in p),
-            'Closed':'yes' if closed else 'no',
-            'FillType':'Solid' if filled else 'None',
-            'CurveType':(1 if closed else 0)+(128 if filled else 0),
+            'CurvePoints': ' '.join(str(c) for p in native for c in p),
+            'Closed': 'yes' if closed else 'no',
+            'FillType': 'Solid' if filled else 'None',
+            'CurveType': (1 if closed else 0) + (128 if filled else 0),
         }
         c_idx = self._resolve_color(color)
         if c_idx is not None:
             attrs['color'] = c_idx
         if dashed:
             attrs['LineType'] = 'Dashed'
-        return self.add('curve',attrs,parent)
+        if line_width is not None:
+            lw = number(line_width, 'line_width', 0.1, 20.0)
+            attrs['LineWidth'] = f'{lw:g}'
+        return self.add('curve', attrs, parent)
 
     def filled_rect(
         self,

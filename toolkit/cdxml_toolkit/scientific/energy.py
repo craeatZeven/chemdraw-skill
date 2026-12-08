@@ -407,7 +407,7 @@ def _draw_profile_side_arc(
                 ((ox, oy - 6.0 if ny < 0 else oy + 10.0), 'Center', 'baseline'),
                 ((ox + (6.0 if nx >= 0 else -6.0), oy + (-8.0 if ny < 0 else 12.0)), align, 'middle'),
             ]
-            _, lbl_clear = c.choose(cands, markup, size=8.5)
+            _, lbl_clear = c.choose(cands, markup, size=8.0)
             score = (0 if (arc_free and lbl_clear) else 1, 0 if lbl_clear else 1, 0 if arc_free else 1, n_idx)
             if best is None or score < best[0]:
                 best = (score, pts, turn, total, ccx, ccy, radius, cands)
@@ -445,15 +445,66 @@ def _draw_profile_side_arc(
     c.add('arrow', attrs)
     c.see_box((min(xs), min(ys), max(xs), max(ys)))
     c.block_path(pts, 1.5)
-    _, clear = c.place(cands, markup, size=8.5, color=color)
+    _, clear = c.place(cands, markup, size=8.0, color=color)
     return clear
+
+
+ENERGY_PROFILE_VARIANTS: dict[str, dict[str, Any]] = {
+    'nature_levels': {
+        'style': 'levels',
+        'bar_thickness': 2.4,
+        'connector_width': 0.9,
+        'connector_style': 'auto',
+        'axis_style': 'minimal_y',
+        'value_brackets': False,
+        'legend_position': 'top_inline',
+        'zero_line': False,
+        'step': 64.0,
+        'height': 178.0,
+    },
+    'jacs_classic': {
+        'style': 'levels',
+        'bar_thickness': 2.0,
+        'connector_width': 0.8,
+        'connector_style': 'dashed',
+        'axis_style': 'arrows',
+        'value_brackets': True,
+        'legend_position': 'inside_top_right',
+        'zero_line': False,
+        'step': 66.0,
+        'height': 180.0,
+    },
+    'angew_smooth': {
+        'style': 'smooth',
+        'curve_width': 1.5,
+        'axis_style': 'arrows',
+        'value_brackets': False,
+        'legend_position': 'top_inline',
+        'zero_line': False,
+        'step': 64.0,
+        'height': 186.0,
+    },
+}
+
+
+def _auto_value_format(energies: list[float]) -> str:
+    """Infer consistent decimal formatting across all stationary-point energies."""
+    max_dec = 0
+    for e in energies:
+        if abs(e - round(e)) > 1e-9:
+            s = f'{e:.2f}'.rstrip('0')
+            dec = len(s.split('.')[1]) if '.' in s else 0
+            max_dec = max(max_dec, min(dec, 2))
+    return f'{{:.{max_dec}f}}' if max_dec > 0 else '{:g}'
 
 
 def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
     """Reaction energy profile (potential energy against reaction coordinate).
 
     ``style`` is ``"smooth"`` (one continuous curve through the stationary points) or
-    ``"levels"`` (a bar per species joined by dashed lines). ``pathways`` is a list of
+    ``"levels"`` (a bar per species joined by connectors). Optional ``variant`` selects a
+    journal preset: ``"nature_levels"``, ``"jacs_classic"``, or ``"angew_smooth"``.
+    ``pathways`` is a list of
     ``{"label", "color", "dashed", "points": [{"label", "energy", "id", "kind", "x"}]}``;
     a point with no ``kind`` is a transition state when it lies above both neighbours.
     ``arrows`` mark energy differences: ``{"from", "to", "label", "pathway", "heads", "x"}``.
@@ -463,6 +514,19 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
     legacy_ignored = None
     if spec.get('species') is not None:
         spec, legacy_ignored = from_species_spec(spec)
+    variant = spec.get('variant')
+    if variant is not None:
+        vkey = str(variant).strip().lower()
+        if vkey not in ENERGY_PROFILE_VARIANTS:
+            raise ValueError(
+                f'Unknown energy_profile variant {variant!r}: choose one of '
+                f'{", ".join(sorted(ENERGY_PROFILE_VARIANTS))}'
+            )
+        merged = dict(ENERGY_PROFILE_VARIANTS[vkey])
+        for k, v in spec.items():
+            if v is not None:
+                merged[k] = v
+        spec = merged
     house_applied: list[str] = []
     series_colors: tuple[str, ...] = tuple(SERIES_COLORS)
     default_style = 'smooth'
@@ -602,56 +666,95 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
     c = Canvas()
     axis_y = plot_h
     show_axis = spec.get('axis', True)
+    axis_style = str(spec.get('axis_style') or 'arrows').lower()
+    if axis_style not in ('arrows', 'minimal_y'):
+        raise ValueError('axis_style must be "arrows" or "minimal_y"')
     unit = spec.get('unit')
     if show_axis:
-        c.arrow((axis_x, axis_y), (axis_x, 2.0))
-        c.arrow((axis_x, axis_y), (axis_x + plot_w + 14.0, axis_y))
-        c.block((axis_x, 2.0, axis_x, axis_y), 2.0)
-        c.block((axis_x, axis_y, axis_x + plot_w + 14.0, axis_y), 2.0)
         y_label = spec.get('y_label', (f'Energy / ({unit})' if '/' in str(unit) else f'Energy / {unit}')
                            if unit else 'Energy')
         x_label = spec.get('x_label', 'Reaction coordinate')
-        if y_label:
-            box = c.label((axis_x - 6.0, -4.0), y_label, align='Left')
-            c.block(box)
-        if x_label:
-            box = c.label((axis_x + plot_w + 14.0, axis_y + 13.0), x_label, align='Right')
-            c.block(box)
-        if spec.get('y_ticks'):
-            span = e_max - e_min
-            raw_step = span / 4
-            mag = 10 ** math.floor(math.log10(raw_step))
-            tick = min((m * mag for m in (1, 2, 2.5, 5, 10)), key=lambda v: abs(v - raw_step))
-            value = math.ceil(e_min / tick) * tick
-            while value <= e_max + 1e-9:
-                ty = y_of(value)
-                c.segment((axis_x - 3.0, ty), (axis_x, ty))
-                c.block(c.label((axis_x - 5.0, ty), _fmt(value), align='Right', valign='middle'))
-                value += tick
+        if axis_style == 'minimal_y':
+            c.arrow((axis_x, 30.0), (axis_x, 2.0), head_size=850)
+            c.block((axis_x, 2.0, axis_x, 30.0), 2.0)
+            if y_label:
+                box = c.label((axis_x + 7.0, 12.0), y_label, align='Left', valign='middle')
+                c.block(box)
+        else:
+            c.arrow((axis_x, axis_y), (axis_x, 2.0))
+            c.arrow((axis_x, axis_y), (axis_x + plot_w + 14.0, axis_y))
+            c.block((axis_x, 2.0, axis_x, axis_y), 2.0)
+            c.block((axis_x, axis_y, axis_x + plot_w + 14.0, axis_y), 2.0)
+            if y_label:
+                box = c.label((axis_x - 6.0, -4.0), y_label, align='Left')
+                c.block(box)
+            if x_label:
+                box = c.label((axis_x + plot_w + 14.0, axis_y + 13.0), x_label, align='Right')
+                c.block(box)
+            if spec.get('y_ticks'):
+                e_span = e_max - e_min
+                raw_step = e_span / 4
+                mag = 10 ** math.floor(math.log10(raw_step))
+                tick = min((m * mag for m in (1, 2, 2.5, 5, 10)), key=lambda v: abs(v - raw_step))
+                value = math.ceil(e_min / tick) * tick
+                while value <= e_max + 1e-9:
+                    ty = y_of(value)
+                    c.segment((axis_x - 3.0, ty), (axis_x, ty))
+                    c.block(c.label((axis_x - 5.0, ty), _fmt(value), align='Right', valign='middle'))
+                    value += tick
+
+    if spec.get('zero_line') and e_min < 0.0 < e_max:
+        y0 = y_of(0.0)
+        zseg = [(axis_x + 4.0, y0), (axis_x + plot_w, y0)]
+        c.segment(*zseg, color='#808080', dashed=True, line_width=0.55)
+        c.block_path(_subdivide(zseg, 8), 1.0)
 
     # ---- curves first, so captions can avoid every pathway
+    bar_thickness = float(spec.get('bar_thickness', 2.0)) if style == 'levels' else None
+    connector_width = float(spec.get('connector_width', 0.8)) if style == 'levels' else None
+    connector_style = str(spec.get('connector_style') or 'dashed').lower()
+    if connector_style not in ('auto', 'dashed', 'solid'):
+        raise ValueError('connector_style must be "auto", "dashed" or "solid"')
+    curve_width = float(spec['curve_width']) if spec.get('curve_width') is not None else None
+    drawn_bars: set[tuple[int, int]] = set()
+    drawn_links: set[tuple[int, int, int, int]] = set()
     for p in paths:
         pts = p['points']
         if style == 'levels':
             for i, pt in enumerate(pts):
                 seg = [(pt['px'] - half, pt['py']), (pt['px'] + half, pt['py'])]
-                c.segment(*seg, color=p['color'])
-                c.block_path(seg, 2.0)
+                bar_key = (round(pt['px'] * 2), round(pt['py'] * 2))
+                if bar_key not in drawn_bars:
+                    c.segment(*seg, color=p['color'], line_width=bar_thickness)
+                    c.block_path(seg, max(2.2, (bar_thickness or 2.0) * 0.75 + 1.0))
+                    drawn_bars.add(bar_key)
                 if i + 1 < len(pts):
                     nxt = pts[i + 1]
                     link = [(pt['px'] + half, pt['py']), (nxt['px'] - half, nxt['py'])]
-                    c.segment(*link, color=p['color'], dashed=True)
-                    c.block_path(_subdivide(link, 8), 1.0)
+                    link_key = (
+                        round(link[0][0] * 2), round(link[0][1] * 2),
+                        round(link[1][0] * 2), round(link[1][1] * 2),
+                    )
+                    if link_key not in drawn_links:
+                        is_dashed = True if connector_style == 'dashed' else bool(p['dashed'])
+                        c.segment(*link, color=p['color'], dashed=is_dashed, line_width=connector_width)
+                        c.block_path(_subdivide(link, 8), 1.0)
+                        drawn_links.add(link_key)
         else:
-            samples = [(pts[0]['px'] - lead, pts[0]['py'])]
+            start_at_edge = pts[0]['px'] <= axis_x + pad_left + 1.0
+            end_at_edge = pts[-1]['px'] >= axis_x + pad_left + span - 1.0
+            samples = [(pts[0]['px'] - lead, pts[0]['py'])] if start_at_edge else []
             for a, b in zip(pts, pts[1:]):
                 for k in range(25):
                     t = k / 24
                     samples.append((a['px'] + (b['px'] - a['px']) * t,
                                     a['py'] + (b['py'] - a['py']) * (1 - math.cos(math.pi * t)) / 2))
-            samples.append((pts[-1]['px'] + lead, pts[-1]['py']))
-            c.path(samples, color=p['color'], dashed=p['dashed'])
-            c.block_path(samples, 1.5)
+            if end_at_edge:
+                samples.append((pts[-1]['px'] + lead, pts[-1]['py']))
+            elif pts[-1]['kind'] == 'ts':
+                samples.append((pts[-1]['px'] + 6.0, pts[-1]['py']))
+            c.path(samples, color=p['color'], dashed=p['dashed'], line_width=curve_width)
+            c.block_path(samples, max(1.5, (curve_width or 1.0) * 0.8 + 0.8))
 
     # ---- energy-difference arrows
     by_path = [{pt['id']: pt for pt in p['points']} for p in paths]
@@ -729,11 +832,12 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
                 warnings.append(f'the label of arrow {a_idx + 1} ({plain(label)}) overlaps other ink')
         arrow_report.append({'from': src['id'], 'to': dst['id'], 'pathway': paths[p_idx]['name'], 'difference': delta})
 
-    # ---- species captions
+    # ---- species captions (polarity-aware for vertically stacked pathways)
     show_values = bool(spec.get('show_values', False))
-    pattern = str(spec.get('value_format', '{:g}'))
+    pattern = str(spec['value_format']) if spec.get('value_format') is not None else _auto_value_format(energies)
     ts_marker = spec.get('ts_marker', True)
-    drawn = set()
+    drawn: set[tuple[float, float]] = set()
+    caption_items: list[dict[str, Any]] = []
     for p in paths:
         for pt in p['points']:
             text = pt['label']
@@ -746,41 +850,127 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
                 text = f'{text}\n{shown}' if text else value
             if not text:
                 continue
-            key = (round(pt['px'], 1), round(pt['py'], 1), text)
-            if key in drawn:
+            pos_key = (round(pt['px'], 1), round(pt['py'], 1))
+            if pos_key in drawn:
                 continue
-            drawn.add(key)
-            lines = text.count('\n') + 1
-            above = ((pt['px'], pt['py'] - 6.0 - (lines - 1) * 12.0), 'Center', 'baseline')
-            below = ((pt['px'], pt['py'] + 13.0), 'Center', 'baseline')
-            shift = half + 4.0 if style == 'levels' else 8.0
-            right = ((pt['px'] + shift, pt['py']), 'Left', 'middle')
-            left = ((pt['px'] - shift, pt['py']), 'Right', 'middle')
+            drawn.add(pos_key)
+            caption_items.append({'p': p, 'pt': pt, 'text': text, 'stack_role': None,
+                                  'upper_py': None, 'lower_py': None})
+
+    # Cluster stationary points that share an x-column so higher-energy bars always claim
+    # the upper label slot and never invert vertical order with a lower-energy competitor.
+    col_tol = max(half * 1.4, 18.0)
+    columns: list[list[dict[str, Any]]] = []
+    for item in caption_items:
+        placed_col = False
+        for col in columns:
+            if abs(col[0]['pt']['px'] - item['pt']['px']) <= col_tol:
+                col.append(item)
+                placed_col = True
+                break
+        if not placed_col:
+            columns.append([item])
+
+    ordered_items: list[dict[str, Any]] = []
+    for col in columns:
+        if len(col) == 1:
+            ordered_items.append(col[0])
+            continue
+        col.sort(key=lambda it: it['pt']['py'])  # smallest py = highest energy first
+        for idx_c, it in enumerate(col):
+            if idx_c == 0:
+                it['stack_role'] = 'top'
+                it['lower_item'] = col[1]
+            elif idx_c == len(col) - 1:
+                it['stack_role'] = 'bottom'
+                it['upper_item'] = col[-2]
+            else:
+                it['stack_role'] = 'middle'
+                it['upper_item'] = col[idx_c - 1]
+                it['lower_item'] = col[idx_c + 1]
+        # Place top first, bottom second, then middle entries so extremes anchor cleanly.
+        ordered_items.append(col[0])
+        ordered_items.append(col[-1])
+        ordered_items.extend(col[1:-1])
+
+    for item in ordered_items:
+        p, pt, text = item['p'], item['pt'], item['text']
+        role = item['stack_role']
+        lines = text.count('\n') + 1
+        above = ((pt['px'], pt['py'] - 6.0 - (lines - 1) * 12.0), 'Center', 'baseline')
+        below = ((pt['px'], pt['py'] + 13.0), 'Center', 'baseline')
+        shift = half + 5.0 if style == 'levels' else 9.0
+        right = ((pt['px'] + shift, pt['py']), 'Left', 'middle')
+        left = ((pt['px'] - shift, pt['py']), 'Right', 'middle')
+        if role == 'top':
+            order = [above, right, left, below]
+        elif role == 'bottom':
+            if style == 'smooth' and pt['kind'] == 'ts':
+                # Inside a smooth peak arch, try deeper centered positions right under the crest
+                # before drifting sideways away from the peak.
+                below_deep = ((pt['px'], pt['py'] + 20.0), 'Center', 'baseline')
+                below_deeper = ((pt['px'], pt['py'] + 27.0), 'Center', 'baseline')
+                order = [below, below_deep, below_deeper, right, left, above]
+            else:
+                order = [below, right, left, above]
+        elif role == 'middle':
+            # Keep middle stacked labels flush beside their own bar (slightly above downward TS slopes),
+            # never jumping above the upper bar's caption.
+            lower_py = item['lower_item']['pt']['py']
+            room_below = lower_py - pt['py']
+            order = [left, right, below] if room_below >= 28.0 else [left, right]
+        else:
             order = [above, below, right, left] if pt['kind'] == 'ts' else [below, above, right, left]
-            named = {'above': above, 'below': below, 'right': right, 'left': left}
-            if pt['side'] is not None:
-                if pt['side'] not in named:
-                    raise ValueError(f'label_side must be one of {", ".join(named)}')
-                order = [named[pt['side']]] + [cand for cand in order if cand is not named[pt['side']]]
-            # Then the same sides further out and shifted sideways, for crowded crossings.
-            extra = []
-            for dist in (9.0, 18.0):
-                for (x, y), align, valign in order:
-                    vertical = align == 'Center'
-                    sign = -1.0 if y < pt['py'] else 1.0
-                    if vertical:
-                        for dx in (0.0, 14.0, -14.0):
-                            extra.append(((x + dx, y + sign * dist), align, valign))
-                    else:
-                        side = 1.0 if x > pt['px'] else -1.0
-                        for dy in (-dist, dist):
-                            extra.append(((x + side * 4.0, y + dy), align, valign))
-            box, clear = c.place(order + extra, text, color=p['color'] if len(paths) > 1 else None,
-                                 bold=bool(spec.get('label_bold', False)))
-            if not clear:
-                warnings.append(f'the label of {pt["id"]} in {p["name"]} overlaps other ink; set "label_side" '
-                                'or move the point with "x"')
-            pt['label_box'] = box
+        named = {'above': above, 'below': below, 'right': right, 'left': left}
+        if pt['side'] is not None:
+            if pt['side'] not in named:
+                raise ValueError(f'label_side must be one of {", ".join(named)}')
+            order = [named[pt['side']]] + [cand for cand in order if cand is not named[pt['side']]]
+        # Then the same sides further out and shifted sideways, for crowded crossings.
+        extra = []
+        for dist in (6.0, 12.0, 20.0):
+            for (x, y), align, valign in order:
+                vertical = align == 'Center'
+                sign = -1.0 if y < pt['py'] else 1.0
+                if vertical:
+                    for dx in (0.0, 14.0, -14.0, 24.0, -24.0):
+                        extra.append(((x + dx, y + sign * dist), align, valign))
+                else:
+                    side = 1.0 if x > pt['px'] else -1.0
+                    for dy in (0.0, -4.0, -8.0, 5.0, -13.0, 12.0):
+                        extra.append(((x + side * dist, y + dy), align, valign))
+        all_cands = order + extra
+        if role is not None and pt['side'] is None:
+            # Enforce chemical vertical polarity: a lower state's caption must sit strictly
+            # below an upper state's caption (or bar if not yet placed), and vice versa.
+            upper_it = item.get('upper_item')
+            lower_it = item.get('lower_item')
+            upper_bound = None
+            if upper_it is not None:
+                ubox = upper_it['pt'].get('label_box')
+                upper_bound = (ubox[1] + ubox[3]) / 2.0 + 4.0 if ubox else (upper_it['pt']['py'] + 1.0)
+            lower_bound = None
+            if lower_it is not None:
+                lbox = lower_it['pt'].get('label_box')
+                lower_bound = (lbox[1] + lbox[3]) / 2.0 - 4.0 if lbox else (lower_it['pt']['py'] - 1.0)
+
+            def _respects_polarity(cand):
+                (_, cy), _, valign = cand
+                est_mid = cy if valign == 'middle' else (cy + (lines - 1) * 6.0 - 4.0)
+                if upper_bound is not None and est_mid < upper_bound:
+                    return False
+                if lower_bound is not None and est_mid > lower_bound:
+                    return False
+                return True
+            filtered = [cand for cand in all_cands if _respects_polarity(cand)]
+            if filtered:
+                all_cands = filtered
+        box, clear = c.place(all_cands, text, color=p['color'] if len(paths) > 1 else None,
+                             bold=bool(spec.get('label_bold', False)))
+        if not clear:
+            warnings.append(f'the label of {pt["id"]} in {p["name"]} overlaps other ink; set "label_side" '
+                            'or move the point with "x"')
+        pt['label_box'] = box
     for pt in structures:
         # Place each stationary-point structure cleanly away from curves, bars, arrows, and labels.
         width, height = pt['structure_size']
@@ -871,14 +1061,104 @@ def energy_profile(spec: Mapping[str, Any], output=None) -> dict[str, Any]:
                     f_i = min(0.8, max(0.2, frac + item_i * 0.16))
                     _draw_profile_side_arc(c, p0, p1, is_enter, str(txt), p['color'], base_frac=f_i)
 
-    # ---- legend for several pathways
+    # ---- legend for several pathways (in-plot / top-inline compact placement)
     legend = [p for p in paths if p['label']]
-    if len(paths) > 1 and legend and spec.get('legend', True):
-        lx, ly = axis_x + plot_w + 26.0, 20.0
-        for p in legend:
-            c.segment((lx, ly), (lx + 18.0, ly), color=p['color'], dashed=p['dashed'])
-            c.label((lx + 23.0, ly), str(p['label']), valign='middle', color=p['color'])
-            ly += 15.0
+    legend_pos = str(spec.get('legend_position') or 'auto').lower()
+    if legend_pos not in ('auto', 'inside_top_right', 'inside_top_left', 'top_inline', 'outside_right', 'none'):
+        raise ValueError(
+            'legend_position must be "auto", "inside_top_right", "inside_top_left", '
+            '"top_inline", "outside_right" or "none"'
+        )
+    if len(paths) > 1 and legend and spec.get('legend', True) and legend_pos != 'none':
+        leg_size = 8.0
+        swatch_w = 16.0
+        swatch_gap = 5.0
+        row_h = 12.5
+
+        def _leg_overlap(tbox: tuple[float, float, float, float]) -> float:
+            area = 0.0
+            for a in c.obstacles:
+                ox = min(a[2], tbox[2]) - max(a[0], tbox[0])
+                oy = min(a[3], tbox[3]) - max(a[1], tbox[1])
+                if ox > 0 and oy > 0:
+                    area += ox * oy
+            return area
+
+        def _draw_swatch(sx: float, sy: float, p_item: dict[str, Any]):
+            if style == 'levels':
+                if connector_style == 'dashed' or p_item['dashed']:
+                    c.segment((sx, sy), (sx + swatch_w, sy), color=p_item['color'],
+                              dashed=True, line_width=max(connector_width or 0.9, 1.0))
+                else:
+                    c.segment((sx, sy), (sx + swatch_w, sy), color=p_item['color'],
+                              line_width=min(bar_thickness or 2.0, 2.0))
+            else:
+                c.segment((sx, sy), (sx + swatch_w, sy), color=p_item['color'],
+                          dashed=p_item['dashed'], line_width=curve_width or 1.2)
+
+        def _try_inside_box(corner: str) -> bool:
+            max_tw = max(text_width(str(p['label']), leg_size) for p in legend)
+            pad_x, pad_y = 6.0, 5.0
+            bw = swatch_w + swatch_gap + max_tw + 2 * pad_x
+            bh = len(legend) * row_h + 2 * pad_y - 2.0
+            if corner == 'right':
+                xs_try = [axis_x + plot_w + 14.0 - bw, axis_x + plot_w - bw + 6.0, axis_x + plot_w - bw - 6.0]
+            else:
+                xs_try = [axis_x + 10.0, axis_x + 22.0]
+            for bx1 in xs_try:
+                for by1 in (-6.0, 2.0, 10.0, 20.0):
+                    tbox = (bx1 - 2.0, by1 - 2.0, bx1 + bw + 2.0, by1 + bh + 2.0)
+                    if _leg_overlap(tbox) == 0.0:
+                        c.rect(bx1, by1, bx1 + bw, by1 + bh, color='#808080', rounded=True)
+                        lx = bx1 + pad_x
+                        ly = by1 + pad_y + row_h * 0.45
+                        for p in legend:
+                            _draw_swatch(lx, ly, p)
+                            c.label((lx + swatch_w + swatch_gap, ly), str(p['label']),
+                                    size=leg_size, valign='middle', color=p['color'])
+                            ly += row_h
+                        c.block((bx1, by1, bx1 + bw, by1 + bh), 2.0)
+                        return True
+            return False
+
+        def _draw_top_inline():
+            item_gap = 14.0
+            widths = [swatch_w + swatch_gap + text_width(str(p['label']), leg_size) for p in legend]
+            total_w = sum(widths) + item_gap * (len(legend) - 1)
+            x_end = axis_x + plot_w + (10.0 if axis_style == 'arrows' else 4.0)
+            x0 = max(axis_x + 4.0, x_end - total_w)
+            # Align cleanly on the top y_label line when clear, else step upward above the tallest caption.
+            ly = 12.0 if axis_style == 'minimal_y' else -4.0
+            for _ in range(12):
+                tbox = (x0 - 3.0, ly - 7.0, x0 + total_w + 3.0, ly + 7.0)
+                if _leg_overlap(tbox) == 0.0:
+                    break
+                ly -= 13.0
+            cx = x0
+            for p, w_i in zip(legend, widths):
+                _draw_swatch(cx, ly, p)
+                c.label((cx + swatch_w + swatch_gap, ly), str(p['label']),
+                        size=leg_size, valign='middle', color=p['color'])
+                cx += w_i + item_gap
+            c.block((x0, ly - 6.0, x0 + total_w, ly + 6.0), 1.5)
+
+        if legend_pos == 'outside_right':
+            lx, ly = axis_x + plot_w + 26.0, 20.0
+            for p in legend:
+                _draw_swatch(lx, ly, p)
+                c.label((lx + swatch_w + swatch_gap, ly), str(p['label']), valign='middle', color=p['color'])
+                ly += 15.0
+        elif legend_pos == 'top_inline':
+            _draw_top_inline()
+        elif legend_pos == 'inside_top_right':
+            if not _try_inside_box('right'):
+                _draw_top_inline()
+        elif legend_pos == 'inside_top_left':
+            if not _try_inside_box('left'):
+                _draw_top_inline()
+        else:  # auto
+            if not (_try_inside_box('right') or _try_inside_box('left')):
+                _draw_top_inline()
 
     # ---- what the drawing says
     report_paths = []

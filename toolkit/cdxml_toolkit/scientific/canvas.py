@@ -184,13 +184,15 @@ class Canvas(Drawing):
         return attrs
 
     # ------------------------------------------------------------------ primitives
-    def segment(self, a, b, color=None, dashed=False, parent=None):
+    def segment(self, a, b, color=None, dashed=False, line_width=None, parent=None):
         """A straight line from ``a`` to ``b``."""
         a = (round(float(a[0]), 2), round(float(a[1]), 2)); b = (round(float(b[0]), 2), round(float(b[1]), 2))
         self.see(*a); self.see(*b)
-        return self.line(a, b, parent=parent, color=resolve_color(color) if color is not None else None, dashed=dashed)
+        return self.line(a, b, parent=parent, color=resolve_color(color) if color is not None else None,
+                         dashed=dashed, line_width=line_width)
 
-    def path(self, points: Iterable[Sequence[float]], color=None, dashed=False, closed=False, filled=False, parent=None):
+    def path(self, points: Iterable[Sequence[float]], color=None, dashed=False, closed=False, filled=False,
+             line_width=None, parent=None):
         """A polyline through ``points`` (an editable curve with degenerate handles)."""
         pts = [(round(float(x), 2), round(float(y), 2)) for x, y in points]
         if len(pts) < 2:
@@ -199,9 +201,10 @@ class Canvas(Drawing):
             self.see(*p)
         stroke = resolve_color(color) if color is not None else None
         if closed or len(pts) <= 250:
-            return [self.curve(pts, parent=parent, closed=closed, filled=filled, color=stroke, dashed=dashed)]
+            return [self.curve(pts, parent=parent, closed=closed, filled=filled, color=stroke,
+                               dashed=dashed, line_width=line_width)]
         # Long open paths are split: ChemDraw limits the control points of one curve.
-        return [self.curve(pts[i:i + 251], parent=parent, color=stroke, dashed=dashed)
+        return [self.curve(pts[i:i + 251], parent=parent, color=stroke, dashed=dashed, line_width=line_width)
                 for i in range(0, len(pts) - 1, 250)]
 
     def arrow(self, tail, head, color=None, dashed=False, head_style='Full', tail_style=None, head_size=1000,
