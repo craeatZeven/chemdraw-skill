@@ -51,6 +51,7 @@ from .figure_tools import compose_chemical_figure
 
 TABLE_KEYS = {
     "kind",
+    "variant",
     "title",
     "panel_label",
     "header",
@@ -70,6 +71,7 @@ CELL_KEYS = {"text", "bold", "italic", "color"}
 LIGAND_KEYS = {"id", "smiles", "name", "label", "color", "abbreviate"}
 ALIGNS = ("left", "center", "right")
 TABLE_STYLES = ("horizontal_rules", "grid", "none")
+TABLE_VARIANTS = ("nature_compact", "jacs_booktabs", "angew_banded")
 HIGHLIGHT_MODES = ("bold", "color", "shaded", "boxed")
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 MAX_ROWS = 200
@@ -162,6 +164,9 @@ def _validate(brief: dict) -> list[str]:
     ts = brief.get("table_style")
     if ts is not None and ts not in TABLE_STYLES:
         errors.append(f"table_style must be one of {list(TABLE_STYLES)}.")
+    variant = brief.get("variant")
+    if variant is not None and variant not in TABLE_VARIANTS:
+        errors.append(f"variant must be one of {list(TABLE_VARIANTS)}.")
     hc = brief.get("highlight_color")
     if hc is not None and not (isinstance(hc, str) and _HEX_RE.match(hc)):
         errors.append("highlight_color must be a hex colour like #800000.")
@@ -417,11 +422,12 @@ def _resolve_highlight_style(
     house: HouseStyle | None,
     palette: dict[str, Any],
     override_color: str | None,
+    variant: str | None = None,
 ) -> tuple[bool, str | None, str | None]:
     """Return (bold, text_color, box_mode) where box_mode is None, 'shaded', or 'boxed'."""
     if not row_hl:
         return False, None, None
-    accent = override_color or palette["primary"]
+    accent = override_color or ("#0D47A1" if variant == "angew_banded" else palette["primary"])
     if isinstance(row_hl, str) and _HEX_RE.match(row_hl):
         return True, row_hl.upper(), None
     if row_hl == "bold":
@@ -432,6 +438,12 @@ def _resolve_highlight_style(
         return True, accent, "shaded"
     if row_hl == "boxed":
         return True, accent, "boxed"
+    if variant == "nature_compact":
+        return True, accent, "shaded"
+    if variant == "jacs_booktabs":
+        return True, None, None
+    if variant == "angew_banded":
+        return True, accent, "shaded"
     entry_hl = house.figure_convention("optimization_table", "entry_highlight") if house else None
     if entry_hl == "bold_row":
         return True, None, None
@@ -511,8 +523,13 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
             applied.append(f"measured.bold_width={manifest_style['bold_width']:g} pt")
 
     size = float(manifest_style["font_size"])
+    variant = brief.get("variant")
     base_lw = float(manifest_style.get("line_width") or 0.6)
-    heavy_lw = round(max(base_lw * 1.6, 0.95), 2)
+    heavy_lw = round(max(base_lw * (1.85 if variant == "jacs_booktabs" else 1.65), 1.0), 2)
+    rule_color = "#163A5F" if variant == "angew_banded" else None
+    hdr_text_color = "#163A5F" if variant == "angew_banded" else None
+    hdr_band_fill = "#E8EEF5" if variant == "angew_banded" else None
+    zebra_fill = "#F7F9FC" if variant == "angew_banded" else None
     layout_style = {
         "font": manifest_style.get("font", "Arial"),
         "font_size": size,
@@ -526,6 +543,8 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
             table_style = hs_ts
             applied.append(f"optimization_table.table_style={hs_ts}")
     table_style = table_style or "horizontal_rules"
+    if variant:
+        applied.append(f"optimization_table.variant={variant}")
 
     if house is not None:
         hs_hl = house.figure_convention("optimization_table", "entry_highlight")
@@ -538,22 +557,23 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
         if isinstance(raw_row, list):
             parsed_rows.append({"kind": "data", "map": {c["key"]: v for c, v in zip(cols, raw_row)}, "highlight": False})
         elif "divider" in raw_row:
-            div_style = "dashed" if raw_row["divider"] == "dashed" else "line"
+            div_style = "line" if variant == "jacs_booktabs" else ("dashed" if raw_row["divider"] == "dashed" else "line")
             parsed_rows.append({"kind": "divider", "style": div_style})
         elif "section" in raw_row:
             parsed_rows.append({"kind": "section", "text": str(raw_row["section"]).strip()})
         else:
             parsed_rows.append({"kind": "data", "map": raw_row, "highlight": raw_row.get("highlight", False)})
 
-    max_w = float(brief.get("max_width") or DEFAULT_MAX_WIDTH)
-    margin = 16.0
-    inner_pad = 6.0
-    col_pad = max(14.0, size * 1.5)
+    default_max_w = 415.0 if variant == "nature_compact" else (475.0 if variant in ("jacs_booktabs", "angew_banded") else DEFAULT_MAX_WIDTH)
+    max_w = float(brief.get("max_width") or default_max_w)
+    margin = 14.0 if variant == "nature_compact" else 16.0
+    inner_pad = 5.0 if variant == "nature_compact" else 6.0
+    col_pad = max(12.0, size * 1.25) if variant == "nature_compact" else max(14.0, size * 1.45)
     override_hl_color = brief.get("highlight_color")
 
     def _measure_all(col_limits: list[float | None]):
         hdr_cells = [
-            _split_and_format_lines(c["label"], max_col_w=col_limits[i], layout_style=layout_style, bold=True)
+            _split_and_format_lines(c["label"], max_col_w=col_limits[i], layout_style=layout_style, bold=True, color=hdr_text_color)
             for i, c in enumerate(cols)
         ]
         widths = [
@@ -571,7 +591,7 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
             if prow["kind"] != "data":
                 fmt_rows.append(prow)
                 continue
-            bold, color, box_mode = _resolve_highlight_style(prow["highlight"], house, palette, override_hl_color)
+            bold, color, box_mode = _resolve_highlight_style(prow["highlight"], house, palette, override_hl_color, variant=variant)
             row_cells: list[list[tuple[str, list[dict] | None]]] = []
             for i, col in enumerate(cols):
                 lines_c = _split_and_format_lines(
@@ -624,7 +644,52 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
             "changed": [f"wrapped wide columns to fit max_width ({prev_w:.1f} pt -> {raw_table_w:.1f} pt)"],
         }
 
-    # Pre-build header & ligand strips to measure their widths before centering them over the table
+    # Pre-build header & ligand strips at y=0 to measure their widths BEFORE title wrapping & column layout
+    drawn_header: list[dict[str, Any]] = []
+    header_width = 0.0
+    header_height = 0.0
+    header_contracts: dict[str, Any] = {}
+    if header:
+        default_h_scale = 0.85 if variant == "nature_compact" else (0.92 if variant in ("jacs_booktabs", "angew_banded") else 1.0)
+        h_scale = float(header.get("bond_scale") or default_h_scale)
+        h_layout_style = {**layout_style, "font_size": min(size, 8.5)} if variant == "nature_compact" else layout_style
+        drawn_header, header_bottom_0, header_right_0, _ = header_objects(
+            {"header": header}, h_layout_style, margin, 0.0, bond_scale=h_scale,
+            contracts_out=header_contracts, compact=bool(variant),
+        )
+        header_width = header_right_0 - margin
+        header_height = header_bottom_0
+
+    drawn_ligands: list[dict[str, Any]] = []
+    lig_width = 0.0
+    lig_height = 0.0
+    if ligands:
+        drawn_ligands, lig_bottom_0, lig_right_0 = _build_ligand_strip(ligands, layout_style, margin, 0.0)
+        lig_width = lig_right_0 - margin
+        lig_height = lig_bottom_0
+
+    # Final table width aligns cleanly with header / ligand strip if either is wider.
+    # Absorb extra width into flexible left-aligned / wide description columns rather than inflating
+    # inter-column gaps into wide empty deserts (keeping Entry tightly paired with Variation).
+    table_w = max(raw_table_w, header_width, lig_width)
+    col_widths = list(col_widths)
+    if table_w > raw_table_w and len(cols) > 1:
+        extra_w = table_w - raw_table_w
+        flex_expand = [i for i, c in enumerate(cols) if c["align"] == "left"]
+        if not flex_expand:
+            flex_expand = [i for i, w in enumerate(col_widths) if w > 68.0]
+        if flex_expand:
+            # Keep inter-column gaps snug (at most +4 pt) and give the remainder to description column(s)
+            gap_bonus = min(4.0, (extra_w * 0.15) / (len(cols) - 1))
+            col_gap = col_pad + gap_bonus
+            rem_w = extra_w - gap_bonus * (len(cols) - 1)
+            for i in flex_expand:
+                col_widths[i] += rem_w / len(flex_expand)
+        else:
+            col_gap = col_pad + extra_w / (len(cols) - 1)
+    else:
+        col_gap = col_pad
+
     objects: list[dict[str, Any]] = []
     y = margin
     right_edge = margin
@@ -633,57 +698,35 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
     panel_label = brief.get("panel_label")
     if title_text or panel_label:
         full_title = f"{panel_label.strip()}  {title_text}" if (panel_label and title_text) else (title_text or panel_label)
-        title_plain, title_runs = _format_cell(full_title, bold=True)
-        objects.append({
-            "type": "text",
-            "id": "table_title",
-            "text": title_plain,
-            "position": [margin, y + size],
-            "size": size,
-            "align": "Left",
-            **({"runs": title_runs} if title_runs else {}),
-        })
-        right_edge = max(right_edge, margin + _measure_runs(title_plain, title_runs, layout_style, bold=True))
-        y += size * 1.8
-
-    drawn_header: list[dict[str, Any]] = []
-    header_width = 0.0
-    header_contracts: dict[str, Any] = {}
-    if header:
-        h_scale = float(header.get("bond_scale") or 1.0)
-        drawn_header, header_bottom, header_right, _ = header_objects(
-            {"header": header}, layout_style, margin, y, bond_scale=h_scale,
-            contracts_out=header_contracts,
-        )
-        header_width = header_right - margin
-        y = header_bottom + size * 0.9
-
-    drawn_ligands: list[dict[str, Any]] = []
-    lig_width = 0.0
-    if ligands:
-        drawn_ligands, lig_bottom, lig_right = _build_ligand_strip(ligands, layout_style, margin, y)
-        lig_width = lig_right - margin
-        y = lig_bottom + size * 0.9
-
-    # Final table width aligns cleanly with header / ligand strip if either is wider
-    table_w = max(raw_table_w, header_width, lig_width)
-    if table_w > raw_table_w and len(cols) > 1:
-        extra_per_gap = (table_w - raw_table_w) / (len(cols) - 1)
-        col_gap = col_pad + extra_per_gap
-    else:
-        col_gap = col_pad
+        title_wrap_w = max(table_w, min(max_w, 320.0))
+        title_lines = _wrap_caption(full_title, title_wrap_w, layout_style).splitlines() or [full_title]
+        for tl_i, tline in enumerate(title_lines):
+            title_plain, title_runs = _format_cell(tline, bold=True)
+            objects.append({
+                "type": "text",
+                "id": "table_title" if tl_i == 0 else f"table_title_{tl_i}",
+                "text": title_plain,
+                "position": [margin, y + size],
+                "size": size,
+                "align": "Left",
+                **({"runs": title_runs} if title_runs else {}),
+            })
+            right_edge = max(right_edge, margin + _measure_runs(title_plain, title_runs, layout_style, bold=True))
+            y += size * (1.35 if tl_i < len(title_lines) - 1 else 1.65)
 
     # Center header reaction scheme and ligand strip horizontally over the table!
     if drawn_header:
-        if table_w > header_width + 1.0:
-            _shift_manifest_objects(drawn_header, (table_w - header_width) / 2.0, 0.0)
+        hx_shift = (table_w - header_width) / 2.0 if table_w > header_width + 1.0 else 0.0
+        _shift_manifest_objects(drawn_header, hx_shift, y)
         objects.extend(drawn_header)
         right_edge = max(right_edge, margin + max(table_w, header_width))
+        y += header_height + size * (0.65 if variant == "nature_compact" else 0.85)
     if drawn_ligands:
-        if table_w > lig_width + 1.0:
-            _shift_manifest_objects(drawn_ligands, (table_w - lig_width) / 2.0, 0.0)
+        lx_shift = (table_w - lig_width) / 2.0 if table_w > lig_width + 1.0 else 0.0
+        _shift_manifest_objects(drawn_ligands, lx_shift, y)
         objects.extend(drawn_ligands)
         right_edge = max(right_edge, margin + max(table_w, lig_width))
+        y += lig_height + size * (0.75 if variant == "nature_compact" else 0.90)
 
     col_lefts: list[float] = []
     cx = margin + inner_pad
@@ -696,6 +739,24 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
 
     # Top booktabs rule (heavier outer rule in booktabs mode)
     top_rule_y = y
+    line_lead = size * (1.26 if variant == "nature_compact" else 1.32)
+    cur_y = top_rule_y
+
+    # Pre-compute header band bottom so angew_banded can place its soft background tint BEFORE header text
+    hdr_max_lines = max(len(c_lines) for c_lines in header_cells)
+    grp_height = (size * 1.75) if col_groups else 0.0
+    hdr_top_baseline_est = top_rule_y + grp_height + size * (1.24 if variant == "nature_compact" else 1.32)
+    mid_rule_y_est = hdr_top_baseline_est + (hdr_max_lines - 1) * line_lead + size * (0.52 if variant == "nature_compact" else 0.60)
+    if hdr_band_fill:
+        objects.append({
+            "type": "rectangle",
+            "start": [table_left + 0.6, top_rule_y + 0.5],
+            "end": [table_right - 0.6, mid_rule_y_est - 0.5],
+            "color": hdr_band_fill,
+            "fill_type": "solid",
+            "background": True,
+        })
+
     if table_style in ("horizontal_rules", "grid"):
         objects.append({
             "type": "line",
@@ -703,10 +764,8 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
             "end": [table_right, top_rule_y],
             "style": "line",
             **({"line_width": heavy_lw} if table_style == "horizontal_rules" else {}),
+            **({"color": rule_color} if rule_color else {}),
         })
-
-    line_lead = size * 1.32
-    cur_y = top_rule_y
 
     # Optional grouped / spanned column header row with trimmed booktabs cmidrules
     if col_groups:
@@ -716,7 +775,7 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
             idxs = sorted(col_idx_by_key[k] for k in grp["columns"])
             gx1 = col_lefts[idxs[0]]
             gx2 = col_lefts[idxs[-1]] + col_widths[idxs[-1]]
-            gplain, gruns = _format_cell(grp["label"], bold=True)
+            gplain, gruns = _format_cell(grp["label"], bold=True, color=hdr_text_color)
             objects.append({
                 "type": "text",
                 "id": f"col_group_{g_idx}",
@@ -734,12 +793,12 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
                     "end": [gx2 - inset, cmid_y],
                     "style": "line",
                     "line_width": base_lw,
+                    **({"color": rule_color} if rule_color else {}),
                 })
         cur_y = cmid_y
 
     # Main column headers (supporting multi-line headers like "ee\n(%)")
-    hdr_max_lines = max(len(c_lines) for c_lines in header_cells)
-    hdr_top_baseline = cur_y + size * 1.32
+    hdr_top_baseline = cur_y + size * (1.24 if variant == "nature_compact" else 1.32)
     for idx, (col, c_lines) in enumerate(zip(cols, header_cells)):
         align = col["align"]
         if align == "left":
@@ -761,7 +820,7 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
                 **({"runs": runs} if runs else {}),
             })
 
-    mid_rule_y = hdr_top_baseline + (hdr_max_lines - 1) * line_lead + size * 0.62
+    mid_rule_y = hdr_top_baseline + (hdr_max_lines - 1) * line_lead + size * (0.52 if variant == "nature_compact" else 0.60)
     if table_style in ("horizontal_rules", "grid"):
         objects.append({
             "type": "line",
@@ -769,29 +828,30 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
             "end": [table_right, mid_rule_y],
             "style": "line",
             "line_width": base_lw,
+            **({"color": rule_color} if rule_color else {}),
         })
 
     # Data rows, dividers, and section headers with dynamic multi-line row heights
-    row_top_y = mid_rule_y + size * 0.35
-    row_vpad = size * 0.38
+    row_top_y = mid_rule_y + size * (0.24 if variant == "nature_compact" else 0.32)
+    row_vpad = size * (0.22 if variant == "nature_compact" else (0.36 if variant == "jacs_booktabs" else 0.28))
     data_row_count = 0
     for r_idx, row_rec in enumerate(formatted_rows):
         rkind = row_rec["kind"]
         if rkind == "divider":
-            div_y = row_top_y + size * 0.25
+            div_y = row_top_y + size * 0.22
             objects.append({
                 "type": "line",
                 "start": [table_left, div_y],
                 "end": [table_right, div_y],
                 "style": row_rec["style"],
                 "line_width": base_lw,
-                "color": "#666666",
+                "color": "#999999" if variant == "jacs_booktabs" else "#777777",
             })
-            row_top_y = div_y + size * 0.45
+            row_top_y = div_y + size * (0.34 if variant == "nature_compact" else 0.42)
             continue
         if rkind == "section":
-            sec_baseline = row_top_y + size * 1.15
-            sec_plain, sec_runs = _format_cell(row_rec["text"], bold=True, italic=True)
+            sec_baseline = row_top_y + size * 1.12
+            sec_plain, sec_runs = _format_cell(row_rec["text"], bold=True, italic=True, color=hdr_text_color)
             objects.append({
                 "type": "text",
                 "id": f"section_{r_idx}",
@@ -801,7 +861,7 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
                 "align": "Left",
                 **({"runs": sec_runs} if sec_runs else {}),
             })
-            row_top_y = sec_baseline + size * 0.60
+            row_top_y = sec_baseline + size * (0.45 if variant == "nature_compact" else 0.56)
             continue
 
         data_row_count += 1
@@ -809,13 +869,13 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
         color = row_rec["color"]
         box_mode = row_rec["box_mode"]
         max_lines = max(len(c_lines) for c_lines in cells)
-        first_baseline = row_top_y + size * 1.18
+        first_baseline = row_top_y + size * 1.14
         last_line_baseline = first_baseline + (max_lines - 1) * line_lead
-        box_top = first_baseline - size * 1.18
-        box_bottom = last_line_baseline + size * 0.50
+        box_top = first_baseline - size * 1.14
+        box_bottom = last_line_baseline + size * 0.46
 
         if box_mode == "shaded":
-            tint = _soft_tint(color or palette["primary"], white_mix=0.87)
+            tint = _soft_tint(color or palette["primary"], white_mix=0.85 if variant == "angew_banded" else 0.87)
             objects.append({
                 "type": "rectangle",
                 "start": [table_left + 0.8, box_top],
@@ -831,6 +891,15 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
                 "end": [table_right - 1.0, box_bottom],
                 "color": color or palette["primary"],
                 "fill_type": "none",
+            })
+        elif zebra_fill and (data_row_count % 2 == 0):
+            objects.append({
+                "type": "rectangle",
+                "start": [table_left + 0.8, box_top],
+                "end": [table_right - 0.8, box_bottom],
+                "color": zebra_fill,
+                "fill_type": "solid",
+                "background": True,
             })
 
         for c_idx, (col, c_lines) in enumerate(zip(cols, cells)):
@@ -872,6 +941,7 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
             "end": [table_right, bottom_rule_y],
             "style": "line",
             **({"line_width": heavy_lw} if table_style == "horizontal_rules" else {}),
+            **({"color": rule_color} if rule_color else {}),
         })
 
     # Vertical grid rules in grid mode (left border, column boundaries, right border)
@@ -894,8 +964,8 @@ def draw_table(brief: dict, output_path: str | None, render: bool) -> dict:
     if footnotes:
         foot_size = min(size, 8.0)
         foot_style = {**layout_style, "font_size": foot_size}
-        cursor_y += foot_size * 1.55
-        wrap_w = max(table_w, min(max_w, 360.0))
+        cursor_y += foot_size * 1.45
+        wrap_w = table_w if variant else max(table_w, min(max_w, 360.0))
         for f_idx, raw_line in enumerate(footnotes):
             wrapped_lines = _wrap_caption(raw_line, wrap_w, foot_style).splitlines() or [raw_line]
             for w_idx, wline in enumerate(wrapped_lines):

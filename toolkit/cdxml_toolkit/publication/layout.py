@@ -349,12 +349,12 @@ def _spread_crowded_header_labels(mol, xy, custom_labels, bond_length, style, si
 
 
 def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, key_prefix='header_',
-                   ref_mol=None, contracts_out=None):
+                   ref_mol=None, contracts_out=None, compact=False):
     """The general reaction drawn over a scope grid (BJOC 22-127 scheme 2) or a bottom sub_scheme:
     substrates joined by "+", the arrow with its conditions, products, and optional alongside
     reference molecules with their labels."""
     header = spec['header'] if header_dict is None else header_dict
-    size = style['font_size']; gap = size * 1.2
+    size = style['font_size']; gap = size * (0.58 if compact else 1.2)
     tpl_mol = _template_mol(spec['core_template']) if spec.get('core_template') else None
     def shape(item, side='substrates', fallback_ref=None):
         lbl_text = item.get('label') or ''
@@ -420,10 +420,6 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
                     for step_n, k in enumerate(match[1:], 1):
                         xy[k] = (rx + ux * 0.6 * step_n, ry + uy * 0.6 * step_n)
                         dropped_tail.add(k)
-                    rest_on_left = ox <= rx
-                    lbl = grp['left_label'] if rest_on_left else grp['right_label']
-                    reach = text_width(lbl, style, size) + 2
-                    extra_pts.append((rx + (reach if rest_on_left else -reach), ry))
                 mol = full_mol
             else:
                 if ref is None and fallback_ref is not None and side in ('substrates', 'alongside') and full_mol.GetRingInfo().NumRings() > 0:
@@ -473,6 +469,16 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
         if marks:
             xy = _upright_ring(xy, marks)
             marks = _ring_edge_marks(xy, mol, header_bond, style)
+        for grp in contracted:
+            match = grp['atoms']
+            if len(match) <= 1:
+                continue
+            rx, ry = xy[match[0]]
+            ox, oy = xy[grp['outside']]
+            rest_on_left = ox <= rx
+            lbl = grp['left_label'] if rest_on_left else grp['right_label']
+            reach = text_width(lbl, style, size) + 2
+            extra_pts.append((rx + (reach if rest_on_left else -reach), ry))
         kept_pts = [xy[k] for k in range(len(xy)) if k not in dropped_tail]
         xs = [p[0] for p in kept_pts] + [p[0] for p in extra_pts]
         ys = [p[1] for p in kept_pts] + [p[1] for p in extra_pts]
@@ -537,7 +543,7 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
     arrow_badges = header.get('arrow_badges') or []
     badge_radii = [round(float(b.get('radius') or (size * 0.955)), 2) for b in arrow_badges]
     max_badge_r = max(badge_radii, default=0.0)
-    line = size * 1.48
+    line = size * (1.34 if compact else 1.48)
     above_h = len(above) * line + (max_badge_r + 8.0 if arrow_badges else 6.0)
     tallest = max(s['h'] for s in subs + prods + alongs)
     rxn_tallest = max((s['h'] for s in subs + prods), default=tallest)
@@ -549,8 +555,8 @@ def header_objects(spec, style, left, top, *, bond_scale=1.7, header_dict=None, 
     badge_gap = 3.2
     stem_l, stem_r, badge_edge_pad = 15.0, 16.5, 3.8
     badges_total_w = (sum(2.0 * r for r in badge_radii) + badge_gap * max(0, len(badge_radii) - 1)) if arrow_badges else 0.0
-    min_arrow_w = (stem_l + stem_r + 2.0 * badge_edge_pad + badges_total_w) if arrow_badges else (4.8 * style['bond_length'] + 14.0)
-    arrow_len = max([text_width(p, style) + 14.0 for p, _ in above + below] + [min_arrow_w])
+    min_arrow_w = (stem_l + stem_r + 2.0 * badge_edge_pad + badges_total_w) if arrow_badges else (4.8 * style['bond_length'] + (8.0 if compact else 14.0))
+    arrow_len = max([text_width(p, style) + (10.0 if compact else 14.0) for p, _ in above + below] + [min_arrow_w])
     objects = []; x = left; bottom = mid
     hidden_marks = {}
 
@@ -932,15 +938,22 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
                     if not b.get('color') or b.get('color') == '0':
                         _paint_el(b, base_cidx)
 
+        bold_atom_ids = set()
         for spec_col in item.get('atom_colors') or []:
             cidx = _ensure_cdxml_color(root, spec_col.get('color'))
             if not cidx:
                 continue
+            is_bold_ac = bool(spec_col.get('bold'))
             chosen_ids = set()
             for idx in spec_col.get('atoms') or []:
                 if 0 <= idx < n_atoms:
                     _paint_el(atoms[idx], cidx)
-                    chosen_ids.add(atoms[idx].get('id'))
+                    aid_str = atoms[idx].get('id')
+                    chosen_ids.add(aid_str)
+                    if is_bold_ac and aid_str:
+                        bold_atom_ids.add(aid_str)
+                        for s_el in atoms[idx].iter('s'):
+                            s_el.set('face', str(int(s_el.get('face', '0') or '0') | 1))
             for pair, b in bonds_by_pair.items():
                 if pair <= chosen_ids and len(pair) == 2:
                     _paint_el(b, cidx)
@@ -949,11 +962,14 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
             cidx = _ensure_cdxml_color(root, spec_col.get('color'))
             if not cidx:
                 continue
+            is_bold_bc = bool(spec_col.get('bold'))
             for pair_idx in spec_col.get('bonds') or []:
                 if len(pair_idx) == 2 and 0 <= pair_idx[0] < n_atoms and 0 <= pair_idx[1] < n_atoms:
                     b = bonds_by_pair.get(frozenset((atoms[pair_idx[0]].get('id'), atoms[pair_idx[1]].get('id'))))
                     if b is not None:
                         _paint_el(b, cidx)
+                        if is_bold_bc:
+                            b.set('Display', 'Bold')
 
         atom_labels = item.get('atom_labels') or {}
         if atom_labels:
@@ -1036,6 +1052,24 @@ def _apply_header_styling(page, object_ids, header, root, next_id, *, key_prefix
             if nodes is not None:
                 ids_gen = _new_ids(root)
                 _abbreviate(fragment, src_mol, nodes, contracts[key]['abbreviate'], ids_gen, colors=_Colors(root))
+                if bold_atom_ids:
+                    for n_el in fragment.findall('n'):
+                        if n_el.get('id') in bold_atom_ids:
+                            for s_el in n_el.iter('s'):
+                                s_el.set('face', str(int(s_el.get('face', '0') or '0') | 1))
+                # Preserve explicit bond_colors/bold overrides on bonds attached to contracted abbreviations
+                for spec_col in item.get('bond_colors') or []:
+                    cidx = _ensure_cdxml_color(root, spec_col.get('color'))
+                    if not cidx:
+                        continue
+                    is_bold_bc = bool(spec_col.get('bold'))
+                    for pair_idx in spec_col.get('bonds') or []:
+                        if len(pair_idx) == 2 and 0 <= pair_idx[0] < n_atoms and 0 <= pair_idx[1] < n_atoms:
+                            b = bonds_by_pair.get(frozenset((atoms[pair_idx[0]].get('id'), atoms[pair_idx[1]].get('id'))))
+                            if b is not None:
+                                _paint_el(b, cidx)
+                                if is_bold_bc:
+                                    b.set('Display', 'Bold')
                 next_id = max(
                     next_id,
                     max((int(n.get('id')) for n in fragment.iter() if n.get('id') and n.get('id').isdigit()), default=next_id) + 1,

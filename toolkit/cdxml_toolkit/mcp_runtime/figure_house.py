@@ -597,8 +597,8 @@ def species_style_errors(entry: Mapping) -> list[str]:
             if not ok:
                 shape = "atom indices" if item_key == "atoms" else "[i, j] pairs of atom indices"
                 errors.append(f"Species {ident}: {key}.{item_key} must be a list of {shape} (SMILES order, from 0).")
-            if key == "bond_colors" and "bold" in item and not isinstance(item["bold"], bool):
-                errors.append(f"Species {ident}: bond_colors.bold must be a boolean.")
+            if "bold" in item and not isinstance(item["bold"], bool):
+                errors.append(f"Species {ident}: {key}.bold must be a boolean.")
     if "disconnections" in entry:
         for item in _as_list(entry.get("disconnections")):
             if not isinstance(item, Mapping):

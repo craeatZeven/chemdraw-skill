@@ -172,3 +172,127 @@ def test_optimization_table_grid_style_draws_vertical_rules(tmp_path):
         if abs(x2 - x1) <= 1.0 and abs(y2 - y1) >= 20.0:
             vert_lines.append(a)
     assert len(vert_lines) >= 4, f"Expected >= 4 vertical grid rules for 3 columns, got {len(vert_lines)}"
+
+
+def _natcomm_opt_table_brief(variant: str) -> dict:
+    return {
+        "kind": "table",
+        "variant": variant,
+        "style": "acs1996",
+        "panel_label": "Table 1.",
+        "title": "Reaction Discovery and Optimization (Fe/Ni Dual Electrocatalysis)",
+        "header": {
+            "substrates": [
+                {
+                    "smiles": "CCOC(=O)c1ccc(Br)cc1",
+                    "label": "1",
+                    "abbreviate": ["CO2Et"],
+                    "color": "#2E7D32",
+                    "rotation": 150,
+                },
+                {"text": "CF2HCO2K", "color": "#1F4E9E", "bold": True},
+            ],
+            "products": [
+                {
+                    "smiles": "CCOC(=O)c1ccc(C(F)F)cc1",
+                    "label": "2",
+                    "abbreviate": ["CO2Et", "CF2H"],
+                    "color": "#2E7D32",
+                    "rotation": 150,
+                    "atom_colors": [{"atoms": [9, 10, 11], "color": "#1F4E9E", "bold": True}],
+                    "bond_colors": [{"bonds": [[8, 9]], "color": "#C00000", "bold": True}],
+                }
+            ],
+            "above": [
+                "Fe(OTf)2 (15 mol%)",
+                "NiBr2·diglyme (15 mol%)",
+                "*^{t}*Bubpy (15 mol%)",
+            ],
+            "below": [
+                "phthalimide (1.0 equiv)",
+                "TBABr (1.5 equiv), DMSO, C(+)|C(-)",
+                "*E*_{cell} = 2.3 V, 400 nm LEDs, r.t., 12 h",
+            ],
+        },
+        "columns": [
+            {"key": "entry", "label": "Entry", "align": "center"},
+            {"key": "dev", "label": "Variation from above conditions", "align": "left"},
+            {"key": "yld", "label": "Yield (%)^a", "align": "center"},
+        ],
+        "rows": [
+            {"entry": "1", "dev": "none", "yld": {"text": "84 (80)^b", "bold": True}, "highlight": True},
+            {"entry": "2", "dev": "no phthalimide", "yld": "20"},
+            {"entry": "3", "dev": "TBABF4 as electrolyte", "yld": "40"},
+            {"entry": "4", "dev": "no TBABr", "yld": "42"},
+            {"entry": "5", "dev": "*E*_{cell} = 2.0 V", "yld": "51"},
+            {"entry": "6", "dev": "FeCl2 or FeBr2 instead of Fe(OTf)2", "yld": "54, 44"},
+            {"divider": "dashed"},
+            {"section": "Control experiments"},
+            {"entry": "7", "dev": "no iron catalyst", "yld": "0"},
+            {"entry": "8", "dev": "no nickel catalyst", "yld": "0"},
+            {"entry": "9", "dev": "no electricity", "yld": "0"},
+            {"entry": "10", "dev": "no light", "yld": "0"},
+        ],
+        "footnotes": [
+            "^a Yields determined by ^{19}F NMR using PhCF3 as internal standard (Nat. Commun. 2025, 16, 10734, Table 1).",
+            "^b Isolated yield in parentheses.",
+        ],
+    }
+
+
+def test_optimization_table_three_journal_variants_compact_gaps_typography_and_bold_header_bonds(tmp_path):
+    # Unknown variant is rejected cleanly
+    bad = _natcomm_opt_table_brief("bogus_journal")
+    rep_bad = draw_figure(bad, str(tmp_path / "bad.cdxml"), render=False)
+    assert rep_bad["ok"] is False
+
+    # 1. nature_compact: compact single-column width, tight Entry->Variation gap, shaded optimal row,
+    #    crisp superscript/subscript typography (19F, tBubpy, Ecell), bold crimson forming bond & bold blue CF2H
+    rep_nat = draw_figure(_natcomm_opt_table_brief("nature_compact"), str(tmp_path / "var_nature.cdxml"), render=False)
+    assert rep_nat["ok"] is True, rep_nat.get("errors")
+    assert rep_nat["checks_passed"] is True, rep_nat.get("warnings")
+    assert rep_nat["readback"]["status"] == "matched", rep_nat["readback"]
+    assert rep_nat["lint"]["width_pt"] <= 440.0, f"nature_compact too wide: {rep_nat['lint']['width_pt']} pt"
+    assert not any("exceeds max_width" in w for w in rep_nat["warnings"]), rep_nat["warnings"]
+
+    root_nat = _root(rep_nat)
+    page_nat = root_nat.find("page")
+    # Tight Entry -> Variation column gap (no 140 pt dead void!)
+    entry_t = next(t for t in page_nat.findall("t") if "".join(t.itertext()).strip() == "Entry")
+    var_t = next(t for t in page_nat.findall("t") if "".join(t.itertext()).strip() == "Variation from above conditions")
+    entry_x = float(entry_t.get("p").split()[0])
+    var_x = float(var_t.get("p").split()[0])
+    assert var_x - entry_x <= 60.0, f"Entry->Variation gap too wide ({var_x - entry_x:.1f} pt)"
+
+    # Chemical typography: no raw ^{ / _{ / * markers left in rendered text; native sup/sub/italic runs present
+    all_runs = list(page_nat.iter("s"))
+    all_txt = "".join(s.text or "" for s in all_runs)
+    assert "^{" not in all_txt and "_{" not in all_txt and "*E*" not in all_txt, all_txt
+    assert any((s.text or "").strip() == "19" and (int(s.get("face", "0")) & 64) for s in all_runs), "Expected superscript 19 in 19F NMR"
+    assert any((s.text or "").strip() == "cell" and (int(s.get("face", "0")) & 32) for s in all_runs), "Expected subscript cell in E_cell"
+    assert any((s.text or "").strip() == "t" and (int(s.get("face", "0")) & 64) for s in all_runs), "Expected superscript t in tBubpy"
+
+    # Bold newly formed crimson C-C bond & bold blue CF2H in header product
+    bold_bonds = [b for b in page_nat.iter("b") if b.get("Display") == "Bold"]
+    assert len(bold_bonds) >= 1, "Expected bold newly formed bond in header product"
+    ct_cols = list(root_nat.find("colortable").findall("color"))
+    b_col = ct_cols[int(bold_bonds[0].get("color")) - 2]
+    assert float(b_col.get("r", "0")) > 0.6 and float(b_col.get("b", "0")) < 0.2, f"Bold forming bond should stay crimson red after abbreviation, got {b_col.attrib}"
+    cf2h_runs = [s for f in page_nat.findall("fragment") for s in f.iter("s") if "CF2H" in (s.text or "") or "HF2C" in (s.text or "")]
+    assert cf2h_runs and any(int(s.get("face", "0")) & 1 for s in cf2h_runs), f"Expected bold CF2H label, got {[s.attrib for s in cf2h_runs]}"
+
+    # 2. jacs_booktabs: pure monochrome three-line academic style (0 filled background rects)
+    rep_jacs = draw_figure(_natcomm_opt_table_brief("jacs_booktabs"), str(tmp_path / "var_jacs.cdxml"), render=False)
+    assert rep_jacs["ok"] is True, rep_jacs.get("errors")
+    assert rep_jacs["checks_passed"] is True, rep_jacs.get("warnings")
+    page_jacs = _root(rep_jacs).find("page")
+    filled_jacs = [g for g in page_jacs.findall("graphic") if g.get("GraphicType") == "Rectangle" and g.get("FillType") == "Solid"]
+    assert len(filled_jacs) == 0, f"jacs_booktabs should be clean monochrome booktabs without fills, got {len(filled_jacs)}"
+
+    # 3. angew_banded: tinted header band + zebra row stripes (>= 5 solid filled background rects with Center3D)
+    rep_ang = draw_figure(_natcomm_opt_table_brief("angew_banded"), str(tmp_path / "var_angew.cdxml"), render=False)
+    assert rep_ang["ok"] is True, rep_ang.get("errors")
+    assert rep_ang["checks_passed"] is True, rep_ang.get("warnings")
+    page_ang = _root(rep_ang).find("page")
+    filled_ang = [g for g in page_ang.findall("graphic") if g.get("GraphicType") == "Rectangle" and g.get("FillType") == "Solid" and g.get("Center3D")]
+    assert len(filled_ang) >= 5, f"angew_banded should emit tinted header band + zebra rows, got {len(filled_ang)}"

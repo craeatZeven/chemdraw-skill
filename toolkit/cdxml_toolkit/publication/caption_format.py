@@ -181,11 +181,11 @@ _LOCANT = re.compile(r'(?:(?<=^)|(?<=[\s(]))(?:(ortho|meta|para|ipso|cis|trans|s
 _STEREO_PREFIX = re.compile(r'^(cis|trans|rac|syn|anti|endo|exo|ent|epi|meso|E|Z)(-\s*)(.+)$')
 
 
-_SUBSCRIPT_SPAN = re.compile(r'_\{([^{}\n]+)\}')
+_SUBSCRIPT_SPAN = re.compile(r'([_^])\{([^{}\n]+)\}')
 
 
 def _chemical_and_sub_runs(text):
-    """Expand explicit _{...} subscripts and automatic chemical-formula digit subscripts."""
+    """Expand explicit _{...} subscripts, ^{...} superscripts, and automatic chemical-formula digit subscripts."""
     out = []
     plain_parts = []
     offset = 0
@@ -194,9 +194,12 @@ def _chemical_and_sub_runs(text):
             chunk = text[offset:m.start()]
             plain_parts.append(chunk)
             out += chemical_runs(chunk) or [{'text': chunk}]
-        sub_txt = m.group(1)
-        plain_parts.append(sub_txt)
-        out.append({'text': sub_txt, 'subscript': True})
+        marker, inner_txt = m.group(1), m.group(2)
+        plain_parts.append(inner_txt)
+        if marker == '_':
+            out.append({'text': inner_txt, 'subscript': True})
+        else:
+            out.append({'text': inner_txt, 'superscript': True})
         offset = m.end()
     if offset < len(text):
         tail = text[offset:]
@@ -294,13 +297,18 @@ def caption_runs(text, bold=False):
                 plain_parts.append(piece)
                 seg_runs += [{**r, 'bold': True} for r in chemical_runs(piece)]
             elif bold:
-                plain_parts.append(piece)
                 sm = _STEREO_PREFIX.match(piece)
                 if sm:
+                    plain_parts.append(piece)
                     seg_runs.append({'text': sm.group(1), 'italic': True})
                     seg_runs.append({'text': sm.group(2)})
                     seg_runs.append({'text': sm.group(3), 'bold': True})
+                elif any(tok in piece for tok in ('_{', '^{', '*')):
+                    p_text, p_runs = _plain_chemical_and_italic_runs(piece)
+                    plain_parts.append(p_text)
+                    seg_runs += [{**r, 'bold': True} for r in p_runs]
                 else:
+                    plain_parts.append(piece)
                     seg_runs.append({'text': piece, 'bold': True})
             else:
                 p_text, p_runs = _plain_chemical_and_italic_runs(piece)
