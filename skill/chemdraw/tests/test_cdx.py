@@ -280,7 +280,7 @@ def _isolated_copy(tmp_path):
     (scripts / 'cdx.py').write_bytes((SKILL_ROOT / 'scripts' / 'cdx.py').read_bytes())
     # Keep explicit, local, shared and Conda runtime discovery inside the empty test tree.
     env = {k: v for k, v in os.environ.items() if k.upper() != cdx.REEXEC_FLAG}
-    env.update(PYTHONIOENCODING='utf-8',   # 子进程的中文错误信息要按 UTF-8 输出，否则本机 GBK 控制台会解不开
+    env.update(PYTHONIOENCODING='utf-8',   # Force UTF-8 child stderr so non-ASCII Windows paths decode cleanly.
                CHEMDRAW_MCP_PYTHON=str(tmp_path / 'missing-python'),
                USERPROFILE=str(tmp_path), HOME=str(tmp_path), LOCALAPPDATA=str(tmp_path / 'data'),
                XDG_DATA_HOME=str(tmp_path / 'data'))
